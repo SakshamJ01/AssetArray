@@ -32,5 +32,6 @@ describe("Database readiness and required indexes", () => {
 
     expect(createIndex).toHaveBeenCalledWith({ firmId: 1, ownerId: 1 }, { unique: true });
     expect(createIndex).toHaveBeenCalledWith({ tenantId: 1, taskId: 1 }, { unique: true });
+    expect(createIndex).toHaveBeenCalledWith({ firmId: 1, createdAt: -1 });
   });
 });

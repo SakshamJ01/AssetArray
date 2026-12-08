@@ -122,6 +122,7 @@ class DatabaseManager {
 
         // Legacy Collections
         this.collections.broadcasts.createIndex({ campaignId: 1 }, { unique: true }),
+        this.collections.broadcasts.createIndex({ firmId: 1, createdAt: -1 }),
         this.collections.aiResearch.createIndex({ userId: 1, timestamp: -1 }),
         this.collections.workflowTasks.createIndex({ tenantId: 1, taskId: 1 }, { unique: true }),
         this.collections.workflowTasks.createIndex({ tenantId: 1, createdAt: -1 }),

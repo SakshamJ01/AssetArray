@@ -1363,7 +1363,7 @@ app.get("/api/sync/:ownerId", requireAuth, requirePermission(PERMISSIONS.SYNC_MA
   });
 });
 
-app.post("/api/broadcast", requireAuth, requireDb, async (req, res) => {
+app.post("/api/broadcast", requireAuth, requirePermission(PERMISSIONS.BROADCAST_WRITE), requireDb, async (req, res) => {
   const { ownerName, channel, message, clients, createdAt } = req.body || {};
   if (!message || !Array.isArray(clients) || clients.length === 0) {
     res.status(400).json({ error: "message and at least one client are required." });
@@ -1374,6 +1374,7 @@ app.post("/api/broadcast", requireAuth, requireDb, async (req, res) => {
   const skippedCount = deliveries.filter((item) => item.status === "skipped").length;
   const campaign = {
     campaignId: crypto.randomUUID(),
+    firmId: req.tenant.firmId,
     ownerName: ownerName || "Asset Array Owner",
     channel: channel || "Preferred",
     message,
@@ -1389,6 +1390,7 @@ app.post("/api/broadcast", requireAuth, requireDb, async (req, res) => {
   };
   await broadcastsCol.insertOne(campaign);
   await audit("broadcast.sent", {
+    firmId: campaign.firmId,
     campaignId: campaign.campaignId,
     totalClients: campaign.totalClients,
     queuedCount,
@@ -1408,10 +1410,15 @@ app.post("/api/broadcast", requireAuth, requireDb, async (req, res) => {
   });
 });
 
-app.get("/api/broadcast/history", requireAuth, requireDb, async (req, res) => {
-  const limit = Math.min(Math.max(Number(req.query.limit || 10), 1), 25);
+app.get("/api/broadcast/history", requireAuth, requirePermission(PERMISSIONS.BROADCAST_READ), requireDb, async (req, res) => {
+  const requestedLimit = req.query.limit ?? "10";
+  if (typeof requestedLimit !== "string" || !/^\d{1,8}$/.test(requestedLimit)) {
+    return res.status(400).json({ error: "Invalid history limit." });
+  }
+  const limit = Math.min(Math.max(Number(requestedLimit), 1), 25);
+  const { firmId } = req.tenant;
   const campaigns = await broadcastsCol
-    .find({})
+    .find({ firmId })
     .sort({ createdAt: -1 })
     .limit(limit)
     .project({
@@ -1429,6 +1436,7 @@ app.get("/api/broadcast/history", requireAuth, requireDb, async (req, res) => {
     .toArray();
 
   await audit("broadcast.history_read", {
+    firmId,
     limit,
     userId: req.user.id,
     by: req.user.username,

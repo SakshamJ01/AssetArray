@@ -77,4 +77,6 @@ The desktop browser check used a built app and an isolated MongoDB replica set. 
 
 The integration browser check verified the Account Aggregator unavailable screen and its handoff to statement import, the dashboard's custodian status, and completion of a labeled order simulation. The canonical portfolio and import records were unchanged. The production web bundle excluded the Account Aggregator, custodian, and broker fixture adapters.
 
+New broadcast campaigns carry the firm derived from the signed-in session. Campaign reads and writes require explicit broadcast permissions. History queries the authenticated firm and excludes legacy campaigns without verified ownership. Campaign delivery status and manual handoff remain open under AA-51.
+
 Live two-process MongoDB checks confirmed that v4 meeting notes and decisions survive restarts. A task write failed during meeting completion, then simultaneous retries produced exactly the two originally planned tasks. Concurrent approval and rejection produced one committed decision, and matching IDs in a second firm stayed isolated.

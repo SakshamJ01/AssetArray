@@ -214,3 +214,9 @@ Example preview body:
 ```
 
 Acquisition date is optional in `YYYY-MM-DD` form. Rows with unmapped fields, duplicate tickers, invalid number grouping, negative values, or currencies that differ from the portfolio are rejected. The desktop importer maps up to 500 rows from a CSV or TSV before sending them to the server. Users select a server portfolio, review the saved preview, resolve any conflicts by keeping existing positions, and commit the remaining new positions.
+
+## Broadcast campaign records
+
+`POST /api/broadcast` requires `broadcast:write`. The server assigns the authenticated firm's ID to the campaign. `GET /api/broadcast/history` requires `broadcast:read` and returns recent campaigns from that firm, with a default limit of 10 and a maximum of 25. Administrators, advisors, and operations staff have these permissions. Older records without a verified firm assignment stay out of campaign history.
+
+The legacy `queued` status reflects a stored campaign with contact details available. It provides no evidence of provider handoff or delivery.

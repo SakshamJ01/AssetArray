@@ -6,6 +6,16 @@
 const crypto = require("crypto");
 
 class AuditModel {
+  static computeSequencedHash(event) {
+    const payload = [
+      event.chainVersion, event.sequence, event.prevHash, event.id, event.timestamp,
+      event.firmId, event.actorId, event.actorUsername, event.actorRole, event.action,
+      event.entityType, event.entityId, event.beforeSnapshot, event.afterSnapshot,
+      event.reason, event.metadata, event.ipAddress,
+    ];
+    return crypto.createHash("sha256").update(JSON.stringify(payload)).digest("hex");
+  }
+
   /**
    * Generates a cryptographic SHA-256 hash for an audit record.
    */

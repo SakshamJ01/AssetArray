@@ -45,6 +45,7 @@ class DatabaseManager {
         workflowTasks: this.db.collection("workflow_tasks"),
         workflowMeetings: this.db.collection("workflow_meetings"),
         workflowDecisions: this.db.collection("workflow_decisions"),
+        workflowReports: this.db.collection("workflow_reports"),
         advisorTasks: this.db.collection("advisor_tasks"),
         advisorActivity: this.db.collection("advisor_activity"),
         advisorDecisions: this.db.collection("advisor_decisions"),
@@ -107,6 +108,10 @@ class DatabaseManager {
         this.collections.auditEvents.createIndex({ firmId: 1, entityType: 1, entityId: 1 }),
         this.collections.auditEvents.createIndex({ firmId: 1, actorId: 1 }),
         this.collections.auditEvents.createIndex({ id: 1 }, { unique: true }),
+        this.collections.auditEvents.createIndex(
+          { firmId: 1, chainVersion: 1, sequence: 1 },
+          { unique: true, partialFilterExpression: { chainVersion: 2 } },
+        ),
 
         // Legacy Collections
         this.collections.broadcasts.createIndex({ campaignId: 1 }, { unique: true }),
@@ -117,6 +122,8 @@ class DatabaseManager {
         this.collections.workflowMeetings.createIndex({ tenantId: 1, scheduledAt: -1 }),
         this.collections.workflowDecisions.createIndex({ tenantId: 1, decisionId: 1 }, { unique: true }),
         this.collections.workflowDecisions.createIndex({ tenantId: 1, createdAt: -1 }),
+        this.collections.workflowReports.createIndex({ tenantId: 1, reportId: 1 }, { unique: true }),
+        this.collections.workflowReports.createIndex({ tenantId: 1, createdAt: -1 }),
         this.collections.advisorTasks.createIndex({ firmId: 1, id: 1 }),
         this.collections.advisorActivity.createIndex({ firmId: 1, timestamp: -1 }),
         this.collections.advisorDecisions.createIndex({ firmId: 1, createdAt: -1 }),

@@ -6,10 +6,17 @@
 
 const express = require("express");
 const { enforceTenantScope, requirePermission } = require("../../auth/middleware");
-const { PERMISSIONS } = require("../../auth/rbac");
+const { PERMISSIONS, hasPermission } = require("../../auth/rbac");
 const { auditLogger } = require("../../audit/auditLogger");
 
-function createActivityRouter() {
+const EVENT_PERMISSIONS = new Map([
+  ["TASK", PERMISSIONS.TASKS_READ],
+  ["MEETING", PERMISSIONS.CLIENT_READ],
+  ["DECISION", PERMISSIONS.DECISIONS_READ],
+  ["REPORT", PERMISSIONS.REPORTS_READ],
+]);
+
+function createActivityRouter(audit = auditLogger) {
   const router = express.Router();
 
   // GET /api/v4/activity
@@ -19,29 +26,33 @@ function createActivityRouter() {
       const firmId = scope.firmId;
       const { clientId, entityType, limit = 50 } = req.query;
 
-      // Query from audit logger foundation
-      const logs = await auditLogger.query({
-        firmId,
-        entityType,
-        limit: parseInt(limit, 10) || 50
+      const queryLimit = Number(limit);
+      if ((clientId !== undefined && (typeof clientId !== "string" || !clientId.trim())) ||
+          (entityType !== undefined && typeof entityType !== "string") ||
+          (typeof limit !== "string" && typeof limit !== "number") ||
+          !Number.isSafeInteger(queryLimit) || queryLimit < 1 || queryLimit > 200) {
+        return res.status(400).json({ error: "Invalid activity filter." });
+      }
+      const entityTypes = [...EVENT_PERMISSIONS].filter(([, permission]) => hasPermission(req.user?.role, permission))
+        .map(([type]) => type);
+      const selectedType = entityType?.toUpperCase();
+      if (selectedType !== undefined && !entityTypes.includes(selectedType)) {
+        return res.status(403).json({ error: "This activity type is unavailable." });
+      }
+      const logs = await audit.getEvents(firmId, {
+        entityType: selectedType, entityTypes, clientId, limit: queryLimit, requireStorage: true,
       });
 
-      // Filter by clientId if requested
-      const filtered = clientId
-        ? logs.filter((l) => l.details && l.details.clientId === clientId)
-        : logs;
-
-      const results = filtered.map((l) => ({
-        eventId: l.eventId || `act_${Date.now()}`,
+      const results = logs.map((l) => ({
+        eventId: l.id,
         tenantId: l.firmId,
         eventType: l.action,
         entityType: l.entityType,
         entityId: l.entityId,
         actorId: l.actorId,
         timestamp: l.timestamp,
-        clientId: l.details?.clientId,
-        summary: l.details?.title || `${l.action} on ${l.entityType} (${l.entityId})`,
-        metadata: l.details
+        clientId: typeof l.metadata?.clientId === "string" ? l.metadata.clientId : undefined,
+        summary: typeof l.metadata?.title === "string" ? l.metadata.title : `${l.action} on ${l.entityType} (${l.entityId})`,
       }));
 
       return res.status(200).json(results);

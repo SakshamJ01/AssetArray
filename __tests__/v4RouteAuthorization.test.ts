@@ -2,6 +2,7 @@ const { createDecisionRouter } = require("../backend/v4/decisions/decisionRoutes
 const { createMeetingRouter } = require("../backend/v4/meetings/meetingRoutes");
 const { createReportingRouter } = require("../backend/v4/reporting/reportingRoutes");
 const { createPortalRouter } = require("../backend/v4/portal/portalRoutes");
+const { createActivityRouter } = require("../backend/v4/activity/activityRoutes");
 
 type Method = "get" | "post" | "patch";
 
@@ -100,6 +101,44 @@ describe("V4 route-level authorization and unsafe surface quarantine", () => {
 
     expect(createShare.status).toBe(503);
     expect(redeemShare.status).toBe(503);
+  });
+
+  test("report workflow marks supplied content honestly and cannot reapprove a published report", async () => {
+    const reports = createReportingRouter();
+    const reportId = "synthetic_report_workflow";
+    const params = { id: reportId };
+    const body = { reportId, clientId: "client_test", reportType: "CLIENT_REVIEW_REPORT" };
+    const created = await invoke(reports, "post", "/", request("ADVISOR", body));
+    expect(created.status).toBe(201);
+    expect(created.body.methodologyVersion).toBe("advisor-supplied-v1");
+    expect(JSON.stringify(created.body)).not.toMatch(/GIPS.aligned/i);
+    expect((await invoke(reports, "post", "/", request("ADVISOR", body))).status).toBe(409);
+    const approvals = await Promise.all([
+      invoke(reports, "post", "/:id/approve", request("ADVISOR", {}, params)),
+      invoke(reports, "post", "/:id/approve", request("ADVISOR", {}, params)),
+    ]);
+    expect(approvals.map(result => result.status).sort()).toEqual([200, 409]);
+    expect((await invoke(reports, "post", "/:id/publish", request("ADVISOR", {}, params))).status).toBe(200);
+    expect((await invoke(reports, "post", "/:id/approve", request("ADVISOR", {}, params))).status).toBe(409);
+  });
+
+  test("activity asks for durable permitted events by client and omits privileged metadata", async () => {
+    const audit = { getEvents: jest.fn().mockResolvedValue([{
+      id: "audit-1", firmId: "firm_test", action: "REPORT_CREATED", entityType: "REPORT", entityId: "r",
+      metadata: { clientId: "client_test", title: "Report", note: "Private audit detail" },
+    }]) };
+    const activity = createActivityRouter(audit);
+    const result = await invoke(activity, "get", "/", request("ADVISOR", {}, {}, {
+      clientId: "client_test", entityType: "report", limit: "1",
+    }));
+    expect(result.status).toBe(200);
+    expect(audit.getEvents).toHaveBeenCalledWith("firm_test", expect.objectContaining({
+      entityType: "REPORT", clientId: "client_test", limit: 1, requireStorage: true,
+    }));
+    expect(result.body[0]).toMatchObject({ eventId: "audit-1", clientId: "client_test", summary: "Report" });
+    expect(result.body[0]).not.toHaveProperty("metadata");
+    const denied = await invoke(activity, "get", "/", request("ADVISOR", {}, {}, { entityType: "USER" }));
+    expect(denied.status).toBe(403);
   });
 
   test("portal never returns caller-selected or fabricated client data", async () => {

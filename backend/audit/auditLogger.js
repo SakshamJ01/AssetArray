@@ -8,6 +8,31 @@ const { AuditModel } = require("./auditModel");
 // In-memory fallback if MongoDB collection is offline
 const memAuditLogs = [];
 const firmLastHash = new Map();
+const CHAIN_VERSION = 2;
+
+async function appendSequencedEvent(collection, record) {
+  for (let attempt = 0; attempt < 12; attempt++) {
+    const previous = await collection.findOne(
+      { firmId: record.firmId, chainVersion: CHAIN_VERSION },
+      { sort: { sequence: -1 }, projection: { sequence: 1, sha256Hash: 1 } },
+    );
+    const event = {
+      ...record,
+      chainVersion: CHAIN_VERSION,
+      sequence: previous ? previous.sequence + 1 : 1,
+      prevHash: previous?.sha256Hash ?? null,
+    };
+    event.sha256Hash = AuditModel.computeSequencedHash(event);
+    try {
+      await collection.insertOne(event);
+      return event;
+    } catch (error) {
+      // A concurrent writer won this position. Read the new head and retry.
+      if (error.code !== 11000 || !error.keyPattern?.sequence) throw error;
+    }
+  }
+  throw new Error("Audit chain is busy; event could not be committed.");
+}
 
 class AuditLogger {
   constructor(auditCollection = null) {
@@ -24,34 +49,19 @@ class AuditLogger {
   async log(eventParams) {
     try {
       const firmId = eventParams.firmId || "firm_default_practice";
-      let prevHash = firmLastHash.get(firmId) || null;
-
-      // If DB connected and no in-memory hash, look up the last hash for this firm
-      if (!prevHash && this.auditCollection) {
-        const lastEvent = await this.auditCollection
-          .find({ firmId })
-          .sort({ timestamp: -1 })
-          .limit(1)
-          .project({ sha256Hash: 1 })
-          .next();
-        if (lastEvent?.sha256Hash) {
-          prevHash = lastEvent.sha256Hash;
-        }
-      }
-
       const event = AuditModel.createEvent({
         ...eventParams,
-        prevHash,
+        metadata: { ...eventParams.details, ...eventParams.metadata },
+        prevHash: this.auditCollection ? null : firmLastHash.get(firmId) || null,
       });
 
-      firmLastHash.set(firmId, event.sha256Hash);
-
       if (this.auditCollection) {
-        await this.auditCollection.insertOne(event);
-      } else {
-        memAuditLogs.unshift(event);
-        if (memAuditLogs.length > 500) memAuditLogs.pop();
+        // Use the representation that will be read back from MongoDB for hashing.
+        return await appendSequencedEvent(this.auditCollection, JSON.parse(JSON.stringify(event)));
       }
+      memAuditLogs.unshift(event);
+      if (memAuditLogs.length > 500) memAuditLogs.pop();
+      firmLastHash.set(firmId, event.sha256Hash);
 
       return event;
     } catch (err) {
@@ -63,26 +73,31 @@ class AuditLogger {
   /**
    * Reads tenant-scoped audit records.
    */
-  async getEvents(firmId, { limit = 100, entityType, entityId } = {}) {
+  async getEvents(firmId, { limit = 100, entityType, entityId, entityTypes, clientId, requireStorage = false } = {}) {
     const filter = { firmId: String(firmId) };
     if (entityType) filter.entityType = String(entityType).toUpperCase();
+    else if (entityTypes) filter.entityType = { $in: entityTypes };
     if (entityId) filter.entityId = String(entityId);
+    if (clientId) filter["metadata.clientId"] = String(clientId);
 
     const safeLimit = Math.min(Math.max(Number(limit) || 50, 1), 200);
 
     if (this.auditCollection) {
       return await this.auditCollection
         .find(filter)
-        .sort({ timestamp: -1 })
+        .sort({ timestamp: -1, id: -1 })
         .limit(safeLimit)
         .toArray();
     }
+    if (requireStorage) throw Object.assign(new Error("Audit event storage is unavailable."), { status: 503 });
 
     return memAuditLogs
       .filter((e) => {
         if (e.firmId !== firmId) return false;
         if (entityType && e.entityType !== entityType.toUpperCase()) return false;
+        if (entityTypes && !entityTypes.includes(e.entityType)) return false;
         if (entityId && e.entityId !== entityId) return false;
+        if (clientId && e.metadata?.clientId !== clientId) return false;
         return true;
       })
       .slice(0, safeLimit);

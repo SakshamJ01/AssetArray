@@ -111,4 +111,29 @@ describe("V4 IMMUTABLE AUDIT LEDGER & EVENT MODEL", () => {
     expect(betaEvents.length).toBe(1);
     expect(betaEvents[0].firmId).toBe("firm-beta");
   });
+
+  test("durable audit append retries a contested position and signs event metadata", async () => {
+    const events: any[] = [];
+    const collection = {
+      findOne: async () => events.at(-1) ?? null,
+      async insertOne(event: any) {
+        if (events.some((existing) => existing.sequence === event.sequence)) {
+          throw Object.assign(new Error("position occupied"), { code: 11000, keyPattern: { sequence: 1 } });
+        }
+        events.push(event);
+      },
+    };
+    const first = new AuditLogger(collection);
+    const second = new AuditLogger(collection);
+    await Promise.all([first, second].map((logger, index) => logger.log({
+      firmId: "firm-test", action: "TASK_CREATED", entityType: "TASK",
+      details: { clientId: "synthetic-client", title: "Task " + index },
+    })));
+    expect(events.map((event) => event.sequence)).toEqual([1, 2]);
+    expect(events[1].prevHash).toBe(events[0].sha256Hash);
+    expect(AuditModel.computeSequencedHash(events[1])).toBe(events[1].sha256Hash);
+    expect(AuditModel.computeSequencedHash({
+      ...events[1], metadata: { ...events[1].metadata, title: "Altered value" },
+    })).not.toBe(events[1].sha256Hash);
+  });
 });

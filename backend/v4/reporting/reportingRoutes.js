@@ -12,6 +12,7 @@
  */
 
 const express = require("express");
+const { randomUUID } = require("node:crypto");
 const { enforceTenantScope, requirePermission } = require("../../auth/middleware");
 const { PERMISSIONS } = require("../../auth/rbac");
 const { auditLogger } = require("../../audit/auditLogger");
@@ -26,7 +27,35 @@ function resetStore() {
   reportsStore.clear();
 }
 
-function createReportingRouter() {
+const reportKey = (tenantId, reportId) => JSON.stringify([tenantId, reportId]);
+const memoryReports = {
+  async list(tenantId, filters) {
+    return [...reportsStore.values()]
+      .filter(record => record.tenantId === tenantId && Object.entries(filters).every(([key, value]) => record[key] === value))
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  },
+  async get(tenantId, id) {
+    return structuredClone(reportsStore.get(reportKey(tenantId, id)));
+  },
+  async create(record) {
+    const key = reportKey(record.tenantId, record.reportId);
+    if (reportsStore.has(key)) return false;
+    reportsStore.set(key, structuredClone({ ...record, revision: 0 }));
+    return true;
+  },
+  async replace(record, revision) {
+    const key = reportKey(record.tenantId, record.reportId);
+    if (reportsStore.get(key)?.revision !== revision) return false;
+    reportsStore.set(key, structuredClone({ ...record, revision: revision + 1 }));
+    return true;
+  },
+};
+
+function publicReport({ revision, ...report }) {
+  return report;
+}
+
+function createReportingRouter(reports = memoryReports) {
   const router = express.Router();
 
   // GET /api/v4/reports
@@ -34,19 +63,13 @@ function createReportingRouter() {
     try {
       const scope = enforceTenantScope(req, {});
       const firmId = scope.firmId;
-      const { clientId, reportType, status } = req.query;
-
-      const results = [];
-      for (const rep of reportsStore.values()) {
-        if (rep.tenantId !== firmId) continue;
-        if (clientId && rep.clientId !== clientId) continue;
-        if (reportType && rep.reportType !== reportType) continue;
-        if (status && rep.status !== status) continue;
-        results.push(rep);
+      const filters = {};
+      for (const field of ["clientId", "reportType", "status"]) {
+        const value = req.query[field];
+        if (value !== undefined && typeof value !== "string") return res.status(400).json({ error: "Invalid report filter" });
+        if (value) filters[field] = value;
       }
-
-      results.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
-      return res.status(200).json(results);
+      return res.status(200).json((await reports.list(firmId, filters)).map(publicReport));
     } catch (err) {
       return res.status(err.status || 500).json({ error: err.message });
     }
@@ -70,10 +93,21 @@ function createReportingRouter() {
         fiduciaryDisclosures = []
       } = req.body;
 
-      if (!clientId) return res.status(400).json({ error: "clientId is required" });
-      if (!reportType) return res.status(400).json({ error: "reportType is required" });
-
-      const reportId = req.body.reportId || `rep_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`;
+      if (typeof clientId !== "string" || !clientId.trim()) return res.status(400).json({ error: "clientId is required" });
+      if (!["INTERNAL_ADVISOR_REPORT", "CLIENT_REVIEW_REPORT", "INVESTMENT_COMMITTEE_REPORT", "MEETING_FOLLOW_UP_PACK"].includes(reportType)) {
+        return res.status(400).json({ error: "Invalid report type" });
+      }
+      if ((title !== undefined && (typeof title !== "string" || title.length > 250)) ||
+          typeof currency !== "string" || !/^[A-Z]{3}$/.test(currency) ||
+          !Array.isArray(sections) || sections.length > 100 ||
+          !Array.isArray(fiduciaryDisclosures) || fiduciaryDisclosures.length > 100 ||
+          fiduciaryDisclosures.some(disclosure => typeof disclosure !== "string" || disclosure.length > 2000)) {
+        return res.status(400).json({ error: "Invalid report content" });
+      }
+      const reportId = req.body.reportId ?? `rep_${randomUUID()}`;
+      if (typeof reportId !== "string" || !reportId.trim() || reportId.length > 200) {
+        return res.status(400).json({ error: "Invalid report ID" });
+      }
       const now = new Date().toISOString();
 
       const report = {
@@ -86,23 +120,23 @@ function createReportingRouter() {
         title: title || `${reportType.replace(/_/g, " ")} — Client ${clientId}`,
         status: "GENERATED",
         currency,
-        dataSnapshotVersion: `snap_${Date.now()}`,
-        methodologyVersion: "v4.0.0-gips-aligned",
+        dataSnapshotVersion: `snapshot_${randomUUID()}`,
+        methodologyVersion: "advisor-supplied-v1",
         templateVersion: "reportTemplate.v4.1",
         asOf: now,
         createdBy: actorId,
         createdAt: now,
         updatedAt: now,
         sections,
-        fiduciaryDisclosures: fiduciaryDisclosures.length > 0 ? fiduciaryDisclosures : [
-          "Performance calculations are GIPS-aligned on a time-weighted rate of return basis.",
-          "Past performance is no guarantee of future returns."
+        fiduciaryDisclosures: [
+          "Report content was supplied by the advisor. AssetArray has not independently verified its calculations.",
+          ...fiduciaryDisclosures,
         ],
         aiNarrativeIncluded: !!req.body.aiNarrativeIncluded,
         isImmutable: false
       };
 
-      reportsStore.set(reportId, report);
+      if (!await reports.create(report)) return res.status(409).json({ error: "Report already exists." });
 
       await auditLogger.log({
         firmId,
@@ -126,12 +160,12 @@ function createReportingRouter() {
       const firmId = scope.firmId;
       const reportId = req.params.id;
 
-      const report = reportsStore.get(reportId);
+      const report = await reports.get(firmId, reportId);
       if (!report || report.tenantId !== firmId) {
         return res.status(404).json({ error: `Report ${reportId} not found` });
       }
 
-      return res.status(200).json(report);
+      return res.status(200).json(publicReport(report));
     } catch (err) {
       return res.status(err.status || 500).json({ error: err.message });
     }
@@ -146,7 +180,7 @@ function createReportingRouter() {
       const actorRole = req.user?.role || req.body.actorRole || "ADVISOR";
       const reportId = req.params.id;
 
-      const report = reportsStore.get(reportId);
+      const report = await reports.get(firmId, reportId);
       if (!report || report.tenantId !== firmId) {
         return res.status(404).json({ error: `Report ${reportId} not found` });
       }
@@ -155,6 +189,9 @@ function createReportingRouter() {
         return res.status(403).json({ error: `Role ${actorRole} is not authorized to approve reports` });
       }
 
+      if (!["GENERATED", "REVIEWED"].includes(report.status)) {
+        return res.status(409).json({ error: "Only generated or reviewed reports can be approved." });
+      }
       const now = new Date().toISOString();
       report.status = "APPROVED";
       report.approvedBy = actorId;
@@ -162,7 +199,9 @@ function createReportingRouter() {
       report.updatedAt = now;
       report.isImmutable = true;
 
-      reportsStore.set(reportId, report);
+      if (!await reports.replace(report, report.revision)) {
+        return res.status(409).json({ error: "Report changed. Reload and review it." });
+      }
 
       await auditLogger.log({
         firmId,
@@ -173,7 +212,7 @@ function createReportingRouter() {
         details: { clientId: report.clientId, approvedBy: actorId }
       });
 
-      return res.status(200).json(report);
+      return res.status(200).json(publicReport(report));
     } catch (err) {
       return res.status(err.status || 500).json({ error: err.message });
     }
@@ -187,13 +226,13 @@ function createReportingRouter() {
       const actorId = req.user?.id || req.body.actorId || "system";
       const reportId = req.params.id;
 
-      const report = reportsStore.get(reportId);
+      const report = await reports.get(firmId, reportId);
       if (!report || report.tenantId !== firmId) {
         return res.status(404).json({ error: `Report ${reportId} not found` });
       }
 
       if (report.status !== "APPROVED") {
-        return res.status(400).json({ error: "Report must be in APPROVED status before publishing to client portal" });
+        return res.status(400).json({ error: "Report must be in APPROVED status before publishing" });
       }
 
       const now = new Date().toISOString();
@@ -201,7 +240,9 @@ function createReportingRouter() {
       report.publishedAt = now;
       report.updatedAt = now;
 
-      reportsStore.set(reportId, report);
+      if (!await reports.replace(report, report.revision)) {
+        return res.status(409).json({ error: "Report changed. Reload and review it." });
+      }
 
       await auditLogger.log({
         firmId,
@@ -212,7 +253,7 @@ function createReportingRouter() {
         details: { clientId: report.clientId, publishedAt: now }
       });
 
-      return res.status(200).json(report);
+      return res.status(200).json(publicReport(report));
     } catch (err) {
       return res.status(err.status || 500).json({ error: err.message });
     }

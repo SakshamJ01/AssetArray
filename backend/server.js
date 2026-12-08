@@ -1716,6 +1716,10 @@ const workflowDecisions = createWorkflowRepository(
 const { createActivityRouter } = require("./v4/activity/activityRoutes");
 const { createAiRouter } = require("./v4/ai/aiRoutes");
 const { createReportingRouter } = require("./v4/reporting/reportingRoutes");
+const workflowReports = createWorkflowRepository(
+  () => isDbConnected ? dbManager.getCollection("workflowReports") : null,
+  { idField: "reportId", sortField: "createdAt", versionField: "revision", initialVersion: 0 },
+);
 const { createPortalRouter } = require("./v4/portal/portalRoutes");
 
 app.use("/api/v4/firms", requireAuth, resolveTenant, createFirmRouter(dbManager));
@@ -1732,7 +1736,7 @@ app.use("/api/v4/decisions", requireAuth, resolveTenant, createDecisionRouter(wo
 app.use("/api/v4/meetings", requireAuth, resolveTenant, createMeetingRouter(workflowTasks, workflowMeetings));
 app.use("/api/v4/activity", requireAuth, resolveTenant, createActivityRouter());
 app.use("/api/v4/ai", requireAuth, resolveTenant, createAiRouter());
-app.use("/api/v4/reports", requireAuth, resolveTenant, createReportingRouter());
+app.use("/api/v4/reports", requireAuth, resolveTenant, createReportingRouter(workflowReports));
 app.use("/api/v4/portal", requireAuth, resolveTenant, createPortalRouter());
 
 

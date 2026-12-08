@@ -175,7 +175,10 @@ import {
   ClientRosterStorageError,
   loadAndMigrateClients,
   persistMigratedClients,
+  protectedRestoreStorage,
+  restoreUnreadableRoster,
 } from "./src/services/clientStorageMigration";
+import { ConfirmModal } from "./src/components/modals/ConfirmModal";
 import { filterSyntheticClients } from "./src/services/syntheticClients";
 
 const PIN_KEY = "asset_array_pin";
@@ -337,6 +340,9 @@ function AppContent() {
   const [cacheScope, setCacheScope] = useState(OFFLINE_CACHE_SCOPE);
   const [rosterSaveError, setRosterSaveError] = useState(false);
   const [rosterSaveRetry, setRosterSaveRetry] = useState(0);
+  const [rosterIssue, setRosterIssue] = useState<ClientRosterStorageError | null>(null);
+  const [recoveryPassphrase, setRecoveryPassphrase] = useState("");
+  const [isRetryingRoster, setIsRetryingRoster] = useState(false);
   const accountGeneration = useRef(0);
   const [authSession, setAuthSession] = useState<AuthSession | null>(null);
   const [authPassword, setAuthPassword] = useState("");
@@ -531,9 +537,13 @@ function AppContent() {
 
   async function loadAccountCache(scope: string) {
     const generation = ++accountGeneration.current;
-    await recoverInterruptedRestore(AsyncStorage, scopedCacheKey(RESTORE_JOURNAL_KEY, scope), workspaceRestoreKeys(scope));
+    const journalKey = scopedCacheKey(RESTORE_JOURNAL_KEY, scope);
+    await recoverInterruptedRestore(protectedRestoreStorage(journalKey), journalKey, workspaceRestoreKeys(scope));
     const [roster, goalsRaw, messagesRaw, documentsRaw, marketRaw] = await Promise.all([
-      loadAndMigrateClients(scope),
+      loadAndMigrateClients(scope).catch((error: unknown) => {
+        if (scope !== OFFLINE_CACHE_SCOPE && error instanceof ClientRosterStorageError) return error;
+        throw error;
+      }),
       AsyncStorage.getItem(scopedCacheKey(GOALS_KEY, scope)),
       AsyncStorage.getItem(scopedCacheKey(ADVISOR_MESSAGES_KEY, scope)),
       AsyncStorage.getItem(scopedCacheKey(VAULT_DOCUMENTS_KEY, scope)),
@@ -544,7 +554,8 @@ function AppContent() {
     }
     setSelectedClientId(null);
     setSelectedClientIds([]);
-    setClients(roster.clients.map(client => ({ ...client, avatarUrl: getClientAvatar(client) })));
+    setRosterIssue(roster instanceof ClientRosterStorageError ? roster : null);
+    setClients(roster instanceof ClientRosterStorageError ? [] : roster.clients.map(client => ({ ...client, avatarUrl: getClientAvatar(client) })));
     setGoals(parseStoredJson(goalsRaw, [] as Goal[]));
     setAdvisorMessages(parseStoredJson(messagesRaw, [] as AdvisorMessage[]));
     setVaultDocuments(parseStoredJson(documentsRaw, [] as VaultDocument[]));
@@ -574,6 +585,8 @@ function AppContent() {
     setSelectedClientIds([]);
     setClients([]);
     setRosterSaveError(false);
+    setRosterIssue(null);
+    setRecoveryPassphrase("");
     setGoals([]);
     setAdvisorMessages([]);
     setVaultDocuments([]);
@@ -726,7 +739,7 @@ function AppContent() {
   // Debounced persistence: local state updates immediately, storage writes
   // fire after state settles (800ms), avoiding a write per keystroke/tick.
   useEffect(() => {
-    if (!isReady || !isUnlocked || isSyncing) return;
+    if (!isReady || !isUnlocked || isSyncing || rosterIssue) return;
     let current = true;
     const t = setTimeout(() => {
       void persistClients(clients, cacheScope)
@@ -734,40 +747,40 @@ function AppContent() {
         .catch(() => { if (current) setRosterSaveError(true); });
     }, 800);
     return () => { current = false; clearTimeout(t); };
-  }, [clients, isReady, isUnlocked, cacheScope, isSyncing, rosterSaveRetry]);
+  }, [clients, isReady, isUnlocked, cacheScope, isSyncing, rosterSaveRetry, rosterIssue]);
 
   useEffect(() => {
-    if (!isReady || !isUnlocked || isSyncing) return;
+    if (!isReady || !isUnlocked || isSyncing || rosterIssue) return;
     const t = setTimeout(() => {
       void AsyncStorage.setItem(scopedCacheKey(MARKET_MESSAGE_KEY, cacheScope), marketMessage)
         .catch(() => setSyncState("Market message could not be saved on this device."));
     }, 800);
     return () => clearTimeout(t);
-  }, [isReady, isUnlocked, marketMessage, cacheScope, isSyncing]);
+  }, [isReady, isUnlocked, marketMessage, cacheScope, isSyncing, rosterIssue]);
 
   useEffect(() => {
-    if (!isReady || !isUnlocked || isSyncing) return;
+    if (!isReady || !isUnlocked || isSyncing || rosterIssue) return;
     const t = setTimeout(() => {
       void persistGoals(goals, cacheScope);
     }, 800);
     return () => clearTimeout(t);
-  }, [goals, isReady, isUnlocked, cacheScope, isSyncing]);
+  }, [goals, isReady, isUnlocked, cacheScope, isSyncing, rosterIssue]);
 
   useEffect(() => {
-    if (!isReady || !isUnlocked || isSyncing) return;
+    if (!isReady || !isUnlocked || isSyncing || rosterIssue) return;
     const t = setTimeout(() => {
       void persistAdvisorMessages(advisorMessages, cacheScope);
     }, 800);
     return () => clearTimeout(t);
-  }, [advisorMessages, isReady, isUnlocked, cacheScope, isSyncing]);
+  }, [advisorMessages, isReady, isUnlocked, cacheScope, isSyncing, rosterIssue]);
 
   useEffect(() => {
-    if (!isReady || !isUnlocked || isSyncing) return;
+    if (!isReady || !isUnlocked || isSyncing || rosterIssue) return;
     const t = setTimeout(() => {
       void persistVaultDocuments(vaultDocuments, cacheScope);
     }, 800);
     return () => clearTimeout(t);
-  }, [vaultDocuments, isReady, isUnlocked, cacheScope, isSyncing]);
+  }, [vaultDocuments, isReady, isUnlocked, cacheScope, isSyncing, rosterIssue]);
 
   useEffect(() => {
     setSelectedClientIds((current) =>
@@ -2165,6 +2178,7 @@ function AppContent() {
   }
 
   async function syncToCloud(passphrase: string) {
+    if (rosterIssue) return;
     if (!authSession || isSyncing) {
       return;
     }
@@ -2250,6 +2264,8 @@ function AppContent() {
     }
 
     const generation = accountGeneration.current;
+    const recovering = rosterIssue?.replaceable === true;
+    if (rosterIssue && !recovering) return;
     try {
       if (accountCacheScope(cloudSettings.endpoint, authSession.user) !== cacheScope) {
         throw new Error("Sign in to this backend before restoring a backup.");
@@ -2303,7 +2319,9 @@ function AppContent() {
       setSyncState("Review backup before restoring");
       requestConfirm({
         title: `Restore backup revision ${payload.revision}`,
-        message: `This backup has ${safeClients.length} clients. It adds ${added} and removes ${removed} client records on this device. Matching records and the market message are replaced. ${decoded.goals ? "Goals, messages, and vault metadata are also replaced." : "Goals, messages, and vault records stay on this device."}`,
+        message: recovering
+          ? `This backup has ${safeClients.length} clients. Asset Array will save an encrypted copy of the unreadable roster on this device before replacing it with this backup. ${decoded.goals ? "Goals, messages, and vault metadata are also replaced." : "Goals, messages, and vault records stay on this device."}`
+          : `This backup has ${safeClients.length} clients. It adds ${added} and removes ${removed} client records on this device. Matching records and the market message are replaced. ${decoded.goals ? "Goals, messages, and vault metadata are also replaced." : "Goals, messages, and vault records stay on this device."}`,
         confirmLabel: "Restore",
         action: () => {
           void (async () => {
@@ -2318,13 +2336,15 @@ function AppContent() {
             }
             const revisionKey = scopedCacheKey(BACKUP_REVISION_KEY, cacheScope);
             const messageKey = scopedCacheKey(MARKET_MESSAGE_KEY, cacheScope);
+            const journalKey = scopedCacheKey(RESTORE_JOURNAL_KEY, cacheScope);
             try {
               setIsSyncing(true);
               await saveWithRestoreJournal(
-                AsyncStorage, scopedCacheKey(RESTORE_JOURNAL_KEY, cacheScope), workspaceRestoreKeys(cacheScope),
+                protectedRestoreStorage(journalKey), journalKey, workspaceRestoreKeys(cacheScope),
                 async () => {
                   if (generation !== accountGeneration.current) throw new Error("Account changed during restore.");
-                  await persistClients(safeClients, cacheScope);
+                  if (recovering) await restoreUnreadableRoster(safeClients, cacheScope);
+                  else await persistClients(safeClients, cacheScope);
                   await AsyncStorage.setItem(messageKey, restoredMessage);
                   if (decoded.goals) await persistGoals(decoded.goals, cacheScope);
                   if (decoded.advisorMessages) await persistAdvisorMessages(decoded.advisorMessages, cacheScope);
@@ -2340,9 +2360,13 @@ function AppContent() {
               setMarketMessage(restoredMessage);
               setBroadcastMessage(restoredMessage);
               setSelectedClientId(safeClients[0]?.id ?? null);
+              setRosterIssue(null);
+              setRecoveryPassphrase("");
               setSyncState(`Backup revision ${payload.revision} restored`);
-            } catch {
-              if (generation === accountGeneration.current) setSyncState("Restore could not be saved");
+            } catch (error) {
+              if (generation === accountGeneration.current) {
+                setSyncState(error instanceof ClientRosterStorageError ? error.message : "Restore could not be saved");
+              }
             } finally {
               if (generation === accountGeneration.current) setIsSyncing(false);
             }
@@ -2913,6 +2937,68 @@ function AppContent() {
       <SafeAreaView style={styles.loadingScreen}>
         <StatusBar style="light" />
         <Text style={styles.loadingTitle}>Verifying secure session...</Text>
+      </SafeAreaView>
+    );
+  }
+
+  if (rosterIssue) {
+    const busy = isSyncing || isRetryingRoster;
+    return (
+      <SafeAreaView style={[styles.authScreen, darkModeEnabled ? styles.authScreenDark : null]}>
+        <View style={[styles.authCard, { maxWidth: 480, width: "100%", alignSelf: "center" }]}>
+          <Text style={styles.authTitle}>Recover client roster</Text>
+          <Text accessibilityRole="alert" style={styles.authText}>{rosterIssue.message}</Text>
+          {rosterIssue.replaceable ? (
+            <>
+              <Text style={styles.authText}>Open a verified cloud backup with the passphrase or old PIN used to create it.</Text>
+              <TextInput
+                accessibilityLabel="Backup passphrase or old PIN"
+                placeholder="Backup passphrase or old PIN"
+                placeholderTextColor="#7f90a8"
+                value={recoveryPassphrase}
+                onChangeText={setRecoveryPassphrase}
+                editable={!busy}
+                secureTextEntry
+                style={styles.authInput}
+              />
+              <Pressable accessibilityRole="button" style={styles.primaryButton} disabled={busy || !recoveryPassphrase}
+                onPress={() => void restoreFromCloud(false, recoveryPassphrase)}>
+                <Text style={styles.primaryButtonText}>Review latest backup</Text>
+              </Pressable>
+              <Pressable accessibilityRole="button" style={styles.secondaryAction} disabled={busy || !recoveryPassphrase}
+                onPress={() => void restoreFromCloud(true, recoveryPassphrase)}>
+                <Text style={styles.secondaryActionText}>Review previous backup</Text>
+              </Pressable>
+            </>
+          ) : null}
+          <Pressable accessibilityRole="button" style={styles.secondaryAction} disabled={busy}
+            onPress={() => {
+              setIsRetryingRoster(true);
+              void loadAccountCache(cacheScope)
+                .then(() => setSyncState("Local roster check complete."))
+                .catch(() => setSyncState("The saved workspace is still unavailable."))
+                .finally(() => setIsRetryingRoster(false));
+            }}>
+            <Text style={styles.secondaryActionText}>Retry local roster</Text>
+          </Pressable>
+          <Pressable accessibilityRole="button" style={styles.secondaryAction} disabled={busy} onPress={() => void logoutFromBackend()}>
+            <Text style={styles.secondaryActionText}>Sign out</Text>
+          </Pressable>
+          <Text accessibilityLiveRegion="polite" style={styles.authText}>{syncState}</Text>
+        </View>
+        <ConfirmModal
+          visible={pendingConfirm !== null}
+          isDesktop={isDesktop}
+          theme={theme}
+          title={pendingConfirm?.title ?? ""}
+          message={pendingConfirm?.message ?? ""}
+          confirmLabel={pendingConfirm?.confirmLabel ?? "Restore"}
+          onCancel={() => setPendingConfirm(null)}
+          onConfirm={() => {
+            pendingConfirm?.action();
+            setPendingConfirm(null);
+          }}
+        />
       </SafeAreaView>
     );
   }

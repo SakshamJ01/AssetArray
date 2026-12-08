@@ -1,6 +1,7 @@
 import { scopedCacheKey } from "./accountCache";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { Client } from "../types/wealth";
+import { openQuarantine, sealQuarantine } from "../platform/storage/quarantineCipher";
 import {
   filterSyntheticClients,
   isLegacyTestClient,
@@ -29,6 +30,23 @@ export const CLIENTS_SCHEMA_VERSION = 2;
 const CLIENTS_KEY = "asset_array_clients";
 const CLIENTS_QUARANTINE_KEY = "asset_array_clients_quarantine";
 const SCHEMA_VERSION_KEY = "asset_array_clients_schema_version";
+const QUARANTINE_PREFIX = "AQ1.";
+const ORIGINAL_ROSTER_KEY = "asset_array_roster_recovery";
+
+export function protectedRestoreStorage(journalKey: string) {
+  return {
+    async getItem(key: string) {
+      const raw = await AsyncStorage.getItem(key);
+      return key === journalKey && raw?.startsWith(QUARANTINE_PREFIX)
+        ? openQuarantine(key, raw.slice(QUARANTINE_PREFIX.length)) : raw;
+    },
+    async setItem(key: string, value: string) {
+      const stored = key === journalKey ? QUARANTINE_PREFIX + await sealQuarantine(key, value) : value;
+      await AsyncStorage.setItem(key, stored);
+    },
+    removeItem: (key: string) => AsyncStorage.removeItem(key),
+  };
+}
 
 type LegacyEnvelope = Client[];
 type CurrentEnvelope = {
@@ -55,7 +73,7 @@ function isEnvelope(value: StoredShape): value is CurrentEnvelope {
 }
 
 export class ClientRosterStorageError extends Error {
-  constructor(message: string) {
+  constructor(message: string, readonly replaceable = false) {
     super(message);
     this.name = "ClientRosterStorageError";
   }
@@ -66,7 +84,7 @@ function parseRoster(raw: string): Exclude<StoredShape, null> {
   try {
     value = JSON.parse(raw);
   } catch {
-    throw new ClientRosterStorageError("The saved client roster is unreadable. The original data is still in local storage.");
+    throw new ClientRosterStorageError("The saved client roster is unreadable. The original data is still in local storage.", true);
   }
   if (value && typeof value === "object" && !Array.isArray(value) &&
       "schemaVersion" in value && typeof value.schemaVersion === "number" &&
@@ -79,7 +97,7 @@ function parseRoster(raw: string): Exclude<StoredShape, null> {
       typeof client.id !== "string" || !client.id.trim() || typeof client.name !== "string" ||
       ["portfolio", "watchlist", "updateHistory"].some(key =>
         Object.prototype.hasOwnProperty.call(client, key) && !Array.isArray(client[key as keyof Client])))) {
-    throw new ClientRosterStorageError("The saved client roster contains invalid records. The original data is still in local storage.");
+    throw new ClientRosterStorageError("The saved client roster contains invalid records. The original data is still in local storage.", true);
   }
   return parsed as Exclude<StoredShape, null>;
 }
@@ -89,20 +107,29 @@ async function writeVerified(key: string, value: string) {
   if (await AsyncStorage.getItem(key) !== value) throw new ClientRosterStorageError("Local storage did not confirm the client roster write.");
 }
 
-async function appendQuarantine(synthetic: Client[], key: string) {
-  if (!synthetic.length) return;
+async function archiveRecords(records: unknown[], key: string) {
   const raw = await AsyncStorage.getItem(key);
-  const existing: unknown = raw === null ? [] : JSON.parse(raw);
+  if (!records.length && (raw === null || raw.startsWith(QUARANTINE_PREFIX))) return;
+  const plaintext = raw?.startsWith(QUARANTINE_PREFIX)
+    ? await openQuarantine(key, raw.slice(QUARANTINE_PREFIX.length))
+    : raw;
+  const existing: unknown = plaintext === null ? [] : JSON.parse(plaintext);
   if (!Array.isArray(existing)) throw new ClientRosterStorageError("The saved roster quarantine could not be read.");
   const known = new Set(existing.map(item => JSON.stringify(item)));
   const merged = [...existing];
-  for (const record of synthetic) {
+  for (const record of records) {
     const serialized = JSON.stringify(record);
     if (known.has(serialized)) continue;
     known.add(serialized);
     merged.push(record);
   }
-  if (merged.length !== existing.length) await writeVerified(key, JSON.stringify(merged));
+  if (merged.length === existing.length && raw?.startsWith(QUARANTINE_PREFIX)) return;
+  const serialized = JSON.stringify(merged);
+  const ciphertext = await sealQuarantine(key, serialized);
+  if (await openQuarantine(key, ciphertext) !== serialized || await AsyncStorage.getItem(key) !== raw) {
+    throw new ClientRosterStorageError("The protected roster copy could not be verified. Retry before replacing local data.");
+  }
+  await writeVerified(key, QUARANTINE_PREFIX + ciphertext);
 }
 
 /**
@@ -169,10 +196,9 @@ export async function loadAndMigrateClients(scope?: string): Promise<MigrationRe
   const quarantineKey = scope ? scopedCacheKey(CLIENTS_QUARANTINE_KEY, scope) : CLIENTS_QUARANTINE_KEY;
   try {
     const raw = await AsyncStorage.getItem(rosterKey);
-    if (raw === null) return migrateClientPayload(null);
-    const result = migrateClientPayload(parseRoster(raw));
+    const result = migrateClientPayload(raw === null ? null : parseRoster(raw));
+    await archiveRecords(result.quarantined, quarantineKey);
     if (result.didMigrate) {
-      await appendQuarantine(result.quarantined, quarantineKey);
       if (await AsyncStorage.getItem(rosterKey) !== raw) {
         throw new ClientRosterStorageError("The client roster changed during migration. Retry from the latest saved copy.");
       }
@@ -201,6 +227,31 @@ export async function persistMigratedClients(clients: Client[], scope?: string):
   if (existing !== null) parseRoster(existing);
   const encoded = encodeRoster(clean);
   parseRoster(encoded);
+  await writeVerified(key, encoded);
+}
+
+/** Recovery entry point. The caller obtains confirmation and starts the restore journal first. */
+export async function restoreUnreadableRoster(clients: Client[], scope: string) {
+  const key = scopedCacheKey(CLIENTS_KEY, scope);
+  const original = await AsyncStorage.getItem(key);
+  let replaceable = false;
+  if (original !== null) {
+    try {
+      parseRoster(original);
+    } catch (error) {
+      if (!(error instanceof ClientRosterStorageError) || !error.replaceable) throw error;
+      replaceable = true;
+    }
+  }
+  if (original === null || !replaceable) {
+    throw new ClientRosterStorageError("The saved roster changed. Retry opening the workspace before restoring.");
+  }
+  const encoded = encodeRoster(filterSyntheticClients(clients));
+  parseRoster(encoded);
+  await archiveRecords([original], scopedCacheKey(ORIGINAL_ROSTER_KEY, scope));
+  if (await AsyncStorage.getItem(key) !== original) {
+    throw new ClientRosterStorageError("The saved roster changed. Restart recovery before restoring.");
+  }
   await writeVerified(key, encoded);
 }
 

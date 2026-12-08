@@ -1,6 +1,15 @@
+import { readDeskLock, removeDeskLock, saveDeskLock } from "./src/services/deskLockStorage";
+import { createDeskPinVerifier, deskPinStorageKey, matchesDeskPin, UnreadableDeskLockError, type DeskPinVerifier } from "./src/services/deskPin";
+import { recoverInterruptedRestore, saveWithRestoreJournal } from "./src/services/restoreJournal";
+import { createBackupManifest, readBackupManifest } from "./src/services/backupManifest";
+import { accountCacheScope, OFFLINE_CACHE_SCOPE, scopedCacheKey } from "./src/services/accountCache";
+import {
+  isProtectedWorkspaceValue, readAndProtectWorkspaceValue, readWorkspaceRecords, unwrapWorkspaceValue,
+  wrapWorkspaceValue, writeWorkspaceValue,
+} from "./src/services/protectedWorkspace";
 import "react-native-get-random-values";
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert,
   FlatList,
@@ -60,38 +69,48 @@ import { AiWealthCopilot } from "./src/components/AiWealthCopilot";
 import { AdvisorCommandCenter } from "./src/features/advisor";
 import { AdvisorMessagesScreen } from "./src/screens/workspace/AdvisorMessagesScreen";
 import { setHapticsEnabled, triggerSuccessHaptic } from "./src/services/haptics";
+import { DEFAULT_BACKEND_ENDPOINT, normalizeBackendEndpoint } from "./src/services/backendEndpoint";
 import { AppModalsHost } from "./src/components/modals/AppModalsHost";
-import { FirstLoginPinModal } from "./src/components/modals/FirstLoginPinModal";
 import { ClientOnboardingWizardModal } from "./src/components/modals/ClientOnboardingWizardModal";
 import {
   AiResearchResult,
   AuthUser,
-  buildOwnerId,
   decryptPayload,
   encryptPayload,
   AiProviderState,
   getAdvisorProfile,
+  createBackendMarketClient,
+  createStatementImportClient,
+  loadServerClientIdentities,
+  changeClientIdentityLink,
+  requestPortfolioEventSharing,
+  requestAdvisorPortfolioReminders,
+  requestPortfolioComparison,
+  createLegacyBackupClient,
   getAiProviderStatus,
   loginAdvisor,
   loginWithGoogle,
+  linkGoogleIdentity,
   logoutAdvisor,
   pullPayload,
   pushPayload,
   requestAiResearch,
   refreshAdvisorToken,
-  sendBroadcastCampaign,
 } from "./src/services/secureSync";
 import {
+  buildOwnerId,
   isPinLocked,
   recordPinFailure,
   clearPinFailures,
   pinLockDelayMs,
 } from "./src/services/pinCrypto";
+import { prepareLegacyBackup } from "./src/services/legacyBackupMigration";
+import { LegacyBackupRecoveryForm } from "./src/components/LegacyBackupRecoveryForm";
 import { GoogleSignInButton } from "./src/components/auth/GoogleSignInButton";
 import { buildAppTheme, styles, ThemeMode } from "./src/theme";
 import { SyncBadge } from "./src/components/SyncBadge";
-import { fetchLiveMarketQuotes, getQuoteForSymbol, MarketQuote } from "./src/services/marketData";
-import { analyzeClientPortfolioWithAI, ClientAiRecommendation } from "./src/services/aiAdvisor";
+import { analyzeClientPortfolioLocally, ClientAiRecommendation } from "./src/services/aiAdvisor";
+import { selectPublicQuery } from "./backend/aiPublicQuery";
 import { getOnlineStatus, useNetworkStatus } from "./src/services/network";
 import { exportClientPdfReport } from "./src/services/pdfReport";
 import { initializeRevenueCat, checkProStatus, getOfferings, purchasePackage, restorePurchases } from "./src/services/revenueCat";
@@ -103,7 +122,6 @@ import {
   WorkspaceScreen,
   SettingsScreen,
   AiResearchScreen,
-  InvestorPortalScreen,
 } from "./src/screens";
 import { PortfolioManagerSection } from "./src/components/PortfolioManagerSection";
 import { getClientAvatar } from "./src/services/avatars";
@@ -121,8 +139,6 @@ import { GlobalStatusBar } from "./src/components/GlobalStatusBar";
 import { ScreenTransition } from "./src/components/ScreenTransition";
 import { dataQualityEngine, DataQualitySummary } from "./src/services/dataQuality";
 import { CurrencyCode, loadCurrencyPreference, saveCurrencyPreference } from "./src/services/currency";
-import { realTimeMarket } from "./src/services/realTimeMarket";
-import { marketHealthMonitor } from "./src/services/market";
 import { VISIBLE_TABS, MOBILE_TABS } from "./src/navigation/tabs";
 import {
   Channel,
@@ -136,7 +152,6 @@ import {
   CalculatorTab,
   AppTab,
   AboutSheet,
-  AssetClass,
   GoalType,
   GoalPriority,
   Goal,
@@ -168,14 +183,15 @@ import {
   emptyHoldingDraft,
   defaultMessage,
 } from "./src/types/wealth";
-import { SimpleHolding } from "./src/services/rebalancer";
-import { formatBroadcastTemplate } from "./src/services/batchReporting";
 import {
   CLIENTS_QUARANTINE_KEY,
+  ClientRosterStorageError,
   loadAndMigrateClients,
   persistMigratedClients,
-  resetClientStorage,
+  protectedRestoreStorage,
+  restoreUnreadableRoster,
 } from "./src/services/clientStorageMigration";
+import { ConfirmModal } from "./src/components/modals/ConfirmModal";
 import { filterSyntheticClients } from "./src/services/syntheticClients";
 
 const PIN_KEY = "asset_array_pin";
@@ -194,8 +210,6 @@ const GOALS_KEY = "asset_array_goals";
 const ADVISOR_MESSAGES_KEY = "asset_array_advisor_messages";
 const VAULT_DOCUMENTS_KEY = "asset_array_vault_documents";
 
-
-const DEFAULT_BACKEND_ENDPOINT = "https://assetarray.onrender.com";
 
 const emptyCloudSettings: CloudSettings = {
   endpoint: DEFAULT_BACKEND_ENDPOINT,
@@ -237,7 +251,6 @@ import {
   compactText,
   parseStoredJson,
   personalizedClientMessage,
-  resolveBroadcastContact,
   clientInsightList,
   buildClientFromDraft,
   buildDraftFromClient,
@@ -245,13 +258,15 @@ import {
   buildHoldingDraftFromHolding,
 } from "./src/services/wealthHelpers";
 
-async function persistClients(clients: Client[]) {
-  // Synthetic aggregates must never be written into the roster store.
-  await persistMigratedClients(clients);
-}
+const BACKUP_REVISION_KEY = "asset_array_backup_revision";
+const RESTORE_JOURNAL_KEY = "asset_array_restore_journal";
+const workspaceProtectedKeys = (scope: string) => [
+  CLIENTS_KEY, MARKET_MESSAGE_KEY, GOALS_KEY, ADVISOR_MESSAGES_KEY, VAULT_DOCUMENTS_KEY,
+].map((key) => scopedCacheKey(key, scope));
 
-async function persistBiometric(value: boolean) {
-  await storageService.setSecureItem(BIOMETRIC_KEY, JSON.stringify(value));
+async function persistClients(clients: Client[], scope: string) {
+  // Synthetic aggregates must never be written into the roster store.
+  await persistMigratedClients(clients, scope);
 }
 
 async function persistDarkMode(value: boolean) {
@@ -266,30 +281,43 @@ async function persistCloudSettings(value: CloudSettings) {
   await storageService.setSecureItem(CLOUD_SETTINGS_KEY, JSON.stringify(value));
 }
 
-async function persistAuthSession(value: AuthSession | null) {
-  if (!value) {
-    await storageService.removeSecureItem(AUTH_SESSION_KEY);
-    return;
-  }
-  await storageService.setSecureItem(AUTH_SESSION_KEY, JSON.stringify(value));
+let authSessionWrites = Promise.resolve();
+function persistAuthSession(value: AuthSession | null) {
+  const write = authSessionWrites.catch(() => undefined).then(async () => {
+    if (!value) {
+      await storageService.removeSecureItem(AUTH_SESSION_KEY);
+      return;
+    }
+    await storageService.setSecureItem(AUTH_SESSION_KEY, await wrapWorkspaceValue(AUTH_SESSION_KEY, JSON.stringify(value)));
+  });
+  authSessionWrites = write;
+  return write;
 }
 
-async function persistGoals(goals: Goal[]) {
-  await AsyncStorage.setItem(GOALS_KEY, JSON.stringify(goals));
+async function persistGoals(goals: Goal[], scope: string) {
+  await writeWorkspaceValue(scopedCacheKey(GOALS_KEY, scope), JSON.stringify(goals));
 }
 
-async function persistAdvisorMessages(messages: AdvisorMessage[]) {
-  await AsyncStorage.setItem(ADVISOR_MESSAGES_KEY, JSON.stringify(messages));
+async function persistAdvisorMessages(messages: AdvisorMessage[], scope: string) {
+  await writeWorkspaceValue(scopedCacheKey(ADVISOR_MESSAGES_KEY, scope), JSON.stringify(messages));
 }
 
-async function persistVaultDocuments(documents: VaultDocument[]) {
-  await AsyncStorage.setItem(VAULT_DOCUMENTS_KEY, JSON.stringify(documents));
+async function persistVaultDocuments(documents: VaultDocument[], scope: string) {
+  await writeWorkspaceValue(scopedCacheKey(VAULT_DOCUMENTS_KEY, scope), JSON.stringify(documents));
+}
+
+function scheduleWorkspaceSave(save: () => Promise<void>, settle: (failed: boolean) => void) {
+  let active = true;
+  const timeout = setTimeout(() => {
+    void save().then(() => { if (active) settle(false); }, () => { if (active) settle(true); });
+  }, 800);
+  return () => { active = false; clearTimeout(timeout); };
 }
 
 function isValidBackendEndpoint(value: string) {
   try {
-    const parsed = new URL(value.trim());
-    return parsed.protocol === "http:" || parsed.protocol === "https:";
+    normalizeBackendEndpoint(value);
+    return true;
   } catch {
     return false;
   }
@@ -301,14 +329,18 @@ function AppContent() {
   const insets = useSafeAreaInsets();
   const isDesktop = windowWidth >= 1024;
   const [isReady, setIsReady] = useState(false);
-  const [storedPin, setStoredPin] = useState<string | null>(null);
+  const [deskPinVerifier, setDeskPinVerifier] = useState<DeskPinVerifier | null>(null);
+  const [pinConfirmation, setPinConfirmation] = useState("");
+  const [deskPinError, setDeskPinError] = useState("");
+  const [isSavingDeskPin, setIsSavingDeskPin] = useState(false);
+  const resetDeskLockScope = useRef<string | null>(null);
   const [darkModeEnabled, setDarkModeEnabled] = useState(systemColorScheme === "dark");
   const [themeMode, setThemeMode] = useState<ThemeMode>(systemColorScheme === "dark" ? "dark" : "light");
   const [hapticsEnabled, setHapticsEnabledState] = useState(true);
   const [pinInput, setPinInput] = useState("");
   const [pinSetup, setPinSetup] = useState("");
   const [isUnlocked, setIsUnlocked] = useState(false);
-  const [biometricEnabled, setBiometricEnabled] = useState(false);
+  const biometricEnabled = deskPinVerifier?.biometricEnabled ?? false;
   const [biometricAvailable, setBiometricAvailable] = useState(false);
   const [clients, setClients] = useState<Client[]>([]);
   const [selectedClientId, setSelectedClientId] = useState<string | null>(null);
@@ -331,6 +363,15 @@ function AppContent() {
   const [isSyncing, setIsSyncing] = useState(false);
   const [isSyncModalOpen, setIsSyncModalOpen] = useState(false);
   const [aboutSheet, setAboutSheet] = useState<AboutSheet | null>(null);
+  const [cacheScope, setCacheScope] = useState(OFFLINE_CACHE_SCOPE);
+  const [rosterSaveRetry, setRosterSaveRetry] = useState(0);
+  const [workspaceSaveErrors, setWorkspaceSaveErrors] = useState<string[]>([]);
+  const [isOpeningWorkspace, setIsOpeningWorkspace] = useState(false);
+  const loadedWorkspaceScope = useRef<string | null>(null);
+  const [rosterIssue, setRosterIssue] = useState<ClientRosterStorageError | null>(null);
+  const [recoveryPassphrase, setRecoveryPassphrase] = useState("");
+  const [isRetryingRoster, setIsRetryingRoster] = useState(false);
+  const accountGeneration = useRef(0);
   const [authSession, setAuthSession] = useState<AuthSession | null>(null);
   const [authPassword, setAuthPassword] = useState("");
   const [showAuthPassword, setShowAuthPassword] = useState(false);
@@ -338,6 +379,7 @@ function AppContent() {
   const [showAdvancedServerConfig, setShowAdvancedServerConfig] = useState(false);
   const [authState, setAuthState] = useState("Not connected");
   const [isAuthChecking, setIsAuthChecking] = useState(false);
+  const [finnhubConfigured, setFinnhubConfigured] = useState<boolean | undefined>(undefined);
   const [aiProviderStatus, setAiProviderStatus] = useState<Record<string, AiProviderState> | null>(null);
   const [aiResearchQuery, setAiResearchQuery] = useState("");
   const [aiResearchResult, setAiResearchResult] = useState<AiResearchResult | null>(null);
@@ -346,11 +388,9 @@ function AppContent() {
   const [isMarketRefreshing, setIsMarketRefreshing] = useState(false);
   const [selectedAiClient, setSelectedAiClient] = useState<Client | null>(null);
   const [clientAiRecommendation, setClientAiRecommendation] = useState<ClientAiRecommendation | null>(null);
-  const [isClientAiLoading, setIsClientAiLoading] = useState(false);
   const [isAiCopilotOpen, setIsAiCopilotOpen] = useState(false);
   const [isDocumentVaultOpen, setIsDocumentVaultOpen] = useState(false);
   const [activeCurrency, setActiveCurrency] = useState<CurrencyCode>("INR");
-  const [isFirstLoginPinSetupOpen, setIsFirstLoginPinSetupOpen] = useState(false);
   const [isOnboardingWizardOpen, setIsOnboardingWizardOpen] = useState(false);
   const [lockedDueToInactivity, setLockedDueToInactivity] = useState(false);
   const [portalClientId, setPortalClientId] = useState<string | null>(() => {
@@ -375,60 +415,6 @@ function AppContent() {
 
   useEffect(() => {
     void loadCurrencyPreference().then((c) => setActiveCurrency(c));
-  }, []);
-
-  // Continuous real-time portfolio valuation sync: throttled + incremental.
-  // Only runs when a live market provider is configured; otherwise simulated
-  // ticks can never mutate stored portfolio values.
-  useEffect(() => {
-    if (marketHealthMonitor.getOverallHealth().activeProviders === 0) return;
-
-    let lastSyncTime = 0;
-    const THROTTLE_MS = 5000;
-
-    const unsubscribe = realTimeMarket.subscribe((instruments) => {
-      const now = Date.now();
-      if (now - lastSyncTime < THROTTLE_MS) return;
-      if (typeof document !== "undefined" && document.hidden) return;
-      const tickKeys = new Set(Object.keys(instruments || {}).map((k) => k.toUpperCase().trim()));
-      if (tickKeys.size === 0) return;
-      lastSyncTime = now;
-
-      setClients((prevClients) => {
-        if (!prevClients || prevClients.length === 0) return prevClients;
-        let anyHoldingChanged = false;
-
-        const nextClients = prevClients.map((client) => {
-          if (!client.portfolio || client.portfolio.length === 0) return client;
-          let clientChanged = false;
-
-          const nextPortfolio = client.portfolio.map((holding) => {
-            const symbolKey = (holding.ticker || holding.assetName).toUpperCase().trim();
-            if (!tickKeys.has(symbolKey) && !realTimeMarket.getInstrument(symbolKey)) return holding;
-            const inst = instruments[symbolKey] || realTimeMarket.getInstrument(symbolKey);
-            if (inst) {
-              const qty = Number(holding.quantity) || 1;
-              const newCurrent = (inst.price * qty).toFixed(2);
-              if (newCurrent !== holding.currentValue) {
-                clientChanged = true;
-                return { ...holding, currentValue: newCurrent };
-              }
-            }
-            return holding;
-          });
-
-          if (clientChanged) {
-            anyHoldingChanged = true;
-            return { ...client, portfolio: nextPortfolio };
-          }
-          return client;
-        });
-
-        return anyHoldingChanged ? nextClients : prevClients;
-      });
-    });
-
-    return () => unsubscribe();
   }, []);
 
   // 15-Minute Institutional Inactivity Auto-Lock
@@ -482,7 +468,6 @@ function AppContent() {
   const [broadcastMessage, setBroadcastMessage] = useState(defaultMessage);
   const [broadcastChannel, setBroadcastChannel] =
     useState<BroadcastChannel>("Preferred");
-  const [broadcastState, setBroadcastState] = useState("No campaign sent yet");
   const [cashFlowAmount, setCashFlowAmount] = useState("");
   const [cashFlowRate, setCashFlowRate] = useState("");
   const [cashFlowYears, setCashFlowYears] = useState("1");
@@ -539,8 +524,7 @@ function AppContent() {
     const nextMode = modes[nextIdx];
     setThemeMode(nextMode);
     setDarkModeEnabled(nextMode !== "light");
-    void storageService.setSecureItem(THEME_MODE_KEY, nextMode);
-    void storageService.setSecureItem(DARK_MODE_KEY, JSON.stringify(nextMode !== "light"));
+    void saveThemePreference(nextMode);
   };
 
   const isCompactPageHeader = windowWidth < 420;
@@ -554,9 +538,6 @@ function AppContent() {
         // Do not force tab to Clients; allow Command Palette listener to open palette anywhere
       } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "b") {
         e.preventDefault();
-        if (selectedClientIds.length === 0 && clients.length > 0) {
-          setSelectedClientIds(clients.map((c) => c.id));
-        }
         setIsBroadcastModalOpen(true);
       } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "d") {
         e.preventDefault();
@@ -580,7 +561,82 @@ function AppContent() {
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [clients, selectedClientIds]);
+  }, []);
+
+  async function loadAccountCache(scope: string) {
+    const generation = accountGeneration.current;
+    const journalKey = scopedCacheKey(RESTORE_JOURNAL_KEY, scope);
+    const protectedKeys = workspaceProtectedKeys(scope);
+    await recoverInterruptedRestore(protectedRestoreStorage(journalKey, protectedKeys), journalKey,
+      [...protectedKeys, scopedCacheKey(BACKUP_REVISION_KEY, scope)]);
+    const [roster, savedGoals, messages, documents, market] = await Promise.all([
+      loadAndMigrateClients(scope).catch((error: unknown) => {
+        if (error instanceof ClientRosterStorageError) return error;
+        throw error;
+      }),
+      readWorkspaceRecords<Goal>(scopedCacheKey(GOALS_KEY, scope)),
+      readWorkspaceRecords<AdvisorMessage>(scopedCacheKey(ADVISOR_MESSAGES_KEY, scope)),
+      readWorkspaceRecords<VaultDocument>(scopedCacheKey(VAULT_DOCUMENTS_KEY, scope)),
+      readAndProtectWorkspaceValue(scopedCacheKey(MARKET_MESSAGE_KEY, scope), value => value, ""),
+    ]);
+    if (generation !== accountGeneration.current) {
+      throw new Error("The active account changed while reading its cache.");
+    }
+    setSelectedClientId(null);
+    setSelectedClientIds([]);
+    setRosterIssue(roster instanceof ClientRosterStorageError ? roster : null);
+    setClients(roster instanceof ClientRosterStorageError ? [] : roster.clients.map(client => ({ ...client, avatarUrl: getClientAvatar(client) })));
+    setGoals(savedGoals);
+    setAdvisorMessages(messages);
+    setVaultDocuments(documents);
+    setMarketMessage(market);
+    setBroadcastMessage(market);
+    setMarketResearchNotes("");
+    setAiResearchQuery("");
+    setAiResearchResult(null);
+    setAiResearchState("Ready");
+    setIsAiResearchLoading(false);
+    setSelectedAiClient(null);
+    setClientAiRecommendation(null);
+    setAdvisorMessageDraft(emptyAdvisorMessageDraft);
+    setVaultDocumentDraft(emptyVaultDocumentDraft);
+    loadedWorkspaceScope.current = scope;
+  }
+
+  function clearAccountView() {
+    accountGeneration.current += 1;
+    loadedWorkspaceScope.current = null;
+    setIsOpeningWorkspace(false);
+    setWorkspaceSaveErrors([]);
+    setIsUnlocked(false);
+    setDeskPinVerifier(null);
+    setDeskPinError("");
+    setPinSetup("");
+    setPinConfirmation("");
+    setPinInput("");
+    setSelectedClientId(null);
+    setSelectedClientIds([]);
+    setClients([]);
+    setRosterIssue(null);
+    setRecoveryPassphrase("");
+    setPendingConfirm(null);
+    setIsSyncing(false);
+    setGoals([]);
+    setAdvisorMessages([]);
+    setVaultDocuments([]);
+    setMarketMessage("");
+    setBroadcastMessage("");
+    setMarketResearchNotes("");
+    setAiResearchQuery("");
+    setAiResearchResult(null);
+    setAiResearchState("Ready");
+    setIsAiResearchLoading(false);
+    setSelectedAiClient(null);
+    setClientAiRecommendation(null);
+    setAdvisorMessageDraft(emptyAdvisorMessageDraft);
+    setVaultDocumentDraft(emptyVaultDocumentDraft);
+    setCacheScope(OFFLINE_CACHE_SCOPE);
+  }
 
   useEffect(() => {
     async function load() {
@@ -591,55 +647,33 @@ function AppContent() {
       }
       try {
         const [
-          pin,
-          rawBiometric,
           rawCloudSettings,
-          storedMessage,
           rawDarkMode,
-          rawGoals,
-          rawAdvisorMessages,
-          rawVaultDocuments,
           rawAuthSession,
           rawHaptics,
           rawThemeMode,
         ] = await Promise.all([
-          storageService.getSecureItem(PIN_KEY),
-          storageService.getSecureItem(BIOMETRIC_KEY),
           storageService.getSecureItem(CLOUD_SETTINGS_KEY),
-          storageService.getSecureItem(MARKET_MESSAGE_KEY),
           storageService.getSecureItem(DARK_MODE_KEY),
-          AsyncStorage.getItem(GOALS_KEY),
-          AsyncStorage.getItem(ADVISOR_MESSAGES_KEY),
-          AsyncStorage.getItem(VAULT_DOCUMENTS_KEY),
           storageService.getSecureItem(AUTH_SESSION_KEY),
           storageService.getSecureItem(HAPTICS_KEY),
           storageService.getSecureItem(THEME_MODE_KEY),
         ]);
 
-        setStoredPin(pin);
-        setBiometricEnabled(parseStoredJson(rawBiometric, false));
-        // Versioned, test-data-aware migration of the local client roster.
-        // Legacy pre-V4 / synthetic / known-test records are quarantined here so
-        // a browser can never serve old test state into the client roster.
-        const migration = await loadAndMigrateClients();
-        const enrichedClients = migration.clients.map((c) => ({
-          ...c,
-          avatarUrl: getClientAvatar(c),
-        }));
-        setClients(enrichedClients);
+        // Device-wide PINs from earlier builds cannot be assigned to an account.
+        await storageService.removeSecureItem(PIN_KEY).catch(() => undefined);
         const loadedCloudSettings = parseStoredJson(rawCloudSettings, emptyCloudSettings);
-        if (!loadedCloudSettings.endpoint || !loadedCloudSettings.endpoint.trim() || loadedCloudSettings.endpoint.includes("localhost") || loadedCloudSettings.endpoint.includes("127.0.0.1") || loadedCloudSettings.endpoint.includes("192.168") || loadedCloudSettings.endpoint.includes("10.18")) {
+        let resetUnapprovedEndpoint = false;
+        try {
+          loadedCloudSettings.endpoint = normalizeBackendEndpoint(loadedCloudSettings.endpoint || "");
+        } catch {
           loadedCloudSettings.endpoint = DEFAULT_BACKEND_ENDPOINT;
+          resetUnapprovedEndpoint = true;
         }
         if (loadedCloudSettings.authUsername === "admin") {
           loadedCloudSettings.authUsername = "";
         }
         setCloudSettings(loadedCloudSettings);
-
-        if (storedMessage) {
-          setMarketMessage(storedMessage);
-          setBroadcastMessage(storedMessage);
-        }
 
         const isDark = parseStoredJson(rawDarkMode, true);
         setDarkModeEnabled(isDark);
@@ -651,23 +685,65 @@ function AppContent() {
         const nextHapticsEnabled = parseStoredJson(rawHaptics, true);
         setHapticsEnabledState(nextHapticsEnabled);
         setHapticsEnabled(nextHapticsEnabled);
-        setGoals(parseStoredJson(rawGoals, [] as Goal[]));
-        setAdvisorMessages(parseStoredJson(rawAdvisorMessages, [] as AdvisorMessage[]));
-        setVaultDocuments(parseStoredJson(rawVaultDocuments, [] as VaultDocument[]));
-
-        const parsedSession = parseStoredJson<AuthSession | null>(rawAuthSession, null);
-        if (parsedSession) {
+        let parsedSession = parseStoredJson<AuthSession | null>(
+          await unwrapWorkspaceValue(AUTH_SESSION_KEY, rawAuthSession).catch(() => null), null,
+        );
+        if (rawAuthSession && !parsedSession) await persistAuthSession(null).catch(() => undefined);
+        if (parsedSession && !resetUnapprovedEndpoint) {
+          try {
+            const savedScope = accountCacheScope(loadedCloudSettings.endpoint, parsedSession.user);
+            if (parsedSession.expiresAt <= Date.now() + 15_000) {
+              const refreshed = await refreshAdvisorToken({
+                endpoint: loadedCloudSettings.endpoint, refreshToken: parsedSession.refreshToken,
+              });
+              if (accountCacheScope(loadedCloudSettings.endpoint, refreshed.user) !== savedScope) {
+                throw new Error("Refreshed session identity changed.");
+              }
+              parsedSession = {
+                user: refreshed.user,
+                accessToken: refreshed.accessToken,
+                refreshToken: refreshed.refreshToken,
+                expiresAt: Date.now() + refreshed.expiresIn * 1000,
+              };
+              await persistAuthSession(parsedSession);
+            }
+            const profile = await getAdvisorProfile({
+              endpoint: loadedCloudSettings.endpoint, accessToken: parsedSession.accessToken,
+            });
+            const verifiedScope = accountCacheScope(loadedCloudSettings.endpoint, profile.user);
+            if (verifiedScope !== savedScope) {
+              throw new Error("Saved session identity changed.");
+            }
+            const verifier = await readDeskLock(verifiedScope);
+            if (!verifier) throw new Error("Sign in again to enroll a desk PIN.");
+            if (rawAuthSession && !isProtectedWorkspaceValue(rawAuthSession)) await persistAuthSession(parsedSession);
+            setCacheScope(verifiedScope);
+            setDeskPinVerifier(verifier);
+          } catch (error) {
+            if (error instanceof ClientRosterStorageError) setAuthErrorMessage(error.message);
+            await persistAuthSession(null).catch(() => undefined);
+            parsedSession = null;
+          }
+        }
+        if (parsedSession && resetUnapprovedEndpoint) {
+          await persistAuthSession(null);
+          setAuthSession(null);
+          setAuthState("Session cleared because the saved backend endpoint is not approved. Sign in again.");
+          setIsUnlocked(false);
+        } else if (parsedSession) {
           setAuthSession(parsedSession);
-          setIsUnlocked(true);
+          setIsUnlocked(false);
           setAuthState(`Connected as ${parsedSession.user.username}`);
         } else {
           setAuthSession(null);
           setAuthState("Not connected");
         }
-      } catch {
-        setStoredPin(null);
-        setBiometricEnabled(false);
-        setClients([]);
+      } catch (error) {
+        setAuthErrorMessage(error instanceof ClientRosterStorageError
+          ? error.message
+          : "The saved workspace could not be opened. Check browser storage and try signing in again.");
+        setDeskPinVerifier(null);
+            setClients([]);
         setCloudSettings(emptyCloudSettings);
         setHapticsEnabledState(true);
         setHapticsEnabled(true);
@@ -698,38 +774,42 @@ function AppContent() {
 
   // Debounced persistence: local state updates immediately, storage writes
   // fire after state settles (800ms), avoiding a write per keystroke/tick.
-  useEffect(() => {
-    if (!isReady || !isUnlocked) return;
-    const t = setTimeout(() => {
-      void persistClients(clients);
-      void storageService.setSecureItem(MARKET_MESSAGE_KEY, marketMessage);
-    }, 800);
-    return () => clearTimeout(t);
-  }, [clients, isReady, isUnlocked, marketMessage]);
+  const updateWorkspaceSaveStatus = useCallback((field: string, failed: boolean) => {
+    setWorkspaceSaveErrors(current => {
+      if (failed) return current.includes(field) ? current : [...current, field];
+      return current.includes(field) ? current.filter(value => value !== field) : current;
+    });
+  }, []);
 
   useEffect(() => {
-    if (!isReady || !isUnlocked) return;
-    const t = setTimeout(() => {
-      void persistGoals(goals);
-    }, 800);
-    return () => clearTimeout(t);
-  }, [goals, isReady, isUnlocked]);
+    if (!isReady || !isUnlocked || isSyncing || rosterIssue) return;
+    return scheduleWorkspaceSave(() => persistClients(clients, cacheScope),
+      failed => updateWorkspaceSaveStatus("client roster", failed));
+  }, [clients, isReady, isUnlocked, cacheScope, isSyncing, rosterSaveRetry, rosterIssue, updateWorkspaceSaveStatus]);
 
   useEffect(() => {
-    if (!isReady || !isUnlocked) return;
-    const t = setTimeout(() => {
-      void persistAdvisorMessages(advisorMessages);
-    }, 800);
-    return () => clearTimeout(t);
-  }, [advisorMessages, isReady, isUnlocked]);
+    if (!isReady || !isUnlocked || isSyncing || rosterIssue) return;
+    return scheduleWorkspaceSave(() => writeWorkspaceValue(scopedCacheKey(MARKET_MESSAGE_KEY, cacheScope), marketMessage),
+      failed => updateWorkspaceSaveStatus("market message", failed));
+  }, [isReady, isUnlocked, marketMessage, cacheScope, isSyncing, rosterIssue, rosterSaveRetry, updateWorkspaceSaveStatus]);
 
   useEffect(() => {
-    if (!isReady || !isUnlocked) return;
-    const t = setTimeout(() => {
-      void persistVaultDocuments(vaultDocuments);
-    }, 800);
-    return () => clearTimeout(t);
-  }, [vaultDocuments, isReady, isUnlocked]);
+    if (!isReady || !isUnlocked || isSyncing || rosterIssue) return;
+    return scheduleWorkspaceSave(() => persistGoals(goals, cacheScope),
+      failed => updateWorkspaceSaveStatus("goals", failed));
+  }, [goals, isReady, isUnlocked, cacheScope, isSyncing, rosterIssue, rosterSaveRetry, updateWorkspaceSaveStatus]);
+
+  useEffect(() => {
+    if (!isReady || !isUnlocked || isSyncing || rosterIssue) return;
+    return scheduleWorkspaceSave(() => persistAdvisorMessages(advisorMessages, cacheScope),
+      failed => updateWorkspaceSaveStatus("advisor messages", failed));
+  }, [advisorMessages, isReady, isUnlocked, cacheScope, isSyncing, rosterIssue, rosterSaveRetry, updateWorkspaceSaveStatus]);
+
+  useEffect(() => {
+    if (!isReady || !isUnlocked || isSyncing || rosterIssue) return;
+    return scheduleWorkspaceSave(() => persistVaultDocuments(vaultDocuments, cacheScope),
+      failed => updateWorkspaceSaveStatus("document references", failed));
+  }, [vaultDocuments, isReady, isUnlocked, cacheScope, isSyncing, rosterIssue, rosterSaveRetry, updateWorkspaceSaveStatus]);
 
   useEffect(() => {
     setSelectedClientIds((current) =>
@@ -738,6 +818,7 @@ function AppContent() {
   }, [clients]);
 
   useEffect(() => {
+    let current = true;
     async function verifySession() {
       if (!isReady || !isUnlocked || !authSession || !cloudSettings.endpoint.trim()) {
         return;
@@ -759,7 +840,13 @@ function AppContent() {
           endpoint: cloudSettings.endpoint,
           accessToken,
         });
+        if (!current) return;
         setAuthState(`Connected as ${profile.user.username}`);
+        setAuthSession(session => session?.user.id === profile.user.id && session.user.googleLinked !== profile.user.googleLinked
+          ? { ...session, user: { ...session.user, googleLinked: profile.user.googleLinked } } : session);
+        void createBackendMarketClient({ endpoint: cloudSettings.endpoint, accessToken }).status()
+          .then(configured => { if (current) setFinnhubConfigured(configured); })
+          .catch(() => { if (current) setFinnhubConfigured(undefined); });
         try {
           const providers = await getAiProviderStatus({
             endpoint: cloudSettings.endpoint,
@@ -781,7 +868,9 @@ function AppContent() {
       }
     }
 
+    setFinnhubConfigured(undefined);
     void verifySession();
+    return () => { current = false; };
   }, [authSession?.accessToken, cloudSettings.endpoint, isReady, isUnlocked]);
 
   const selectedClient = useMemo(
@@ -819,33 +908,6 @@ function AppContent() {
     () => clients.filter((client) => client.priority === "High"),
     [clients]
   );
-
-  const broadcastTargets = useMemo(
-    () => clients.filter((client) => selectedClientIds.includes(client.id)),
-    [clients, selectedClientIds]
-  );
-  const broadcastPreview = useMemo(() => {
-    const eligible = broadcastTargets.filter((client) =>
-      Boolean(resolveBroadcastContact(client, broadcastChannel))
-    );
-    const skipped = broadcastTargets
-      .filter((client) => !resolveBroadcastContact(client, broadcastChannel))
-      .map((client) => ({
-        id: client.id,
-        name: client.name,
-        reason:
-          broadcastChannel === "Email"
-            ? "Missing email"
-            : broadcastChannel === "SMS" || broadcastChannel === "WhatsApp"
-              ? "Missing phone"
-              : `Missing ${client.preferredChannel === "Email" ? "email" : "phone"}`,
-      }));
-
-    return {
-      eligible,
-      skipped,
-    };
-  }, [broadcastChannel, broadcastTargets]);
 
   const portfolioStats = useMemo(() => {
   if (!selectedClient || !Array.isArray(selectedClient.portfolio)) {
@@ -1236,26 +1298,10 @@ function AppContent() {
       .filter((holding) => holding.gainLoss > 0 || holding.gainLoss < 0)
       .sort((a, b) => Math.abs(b.gainLoss) - Math.abs(a.gainLoss))
       .slice(0, 4);
-    const taxHints: string[] = [];
-    if (unrealizedLoss < 0) {
-      taxHints.push(
-        `Potential harvesting review: ${currencyDisplay(`${Math.abs(unrealizedLoss)}`)} of unrealized losses are visible in tracked holdings.`
-      );
-    }
-    if (unrealizedGain > 0) {
-      taxHints.push(
-        `Unrealized gains currently stand near ${currencyDisplay(`${unrealizedGain}`)} and may need tax-aware planning before exits.`
-      );
-    }
-    if (!taxHints.length) {
-      taxHints.push("Tax view is limited until more holding values and transaction history are tracked.");
-    }
-
     return {
       unrealizedGain,
       unrealizedLoss,
       taxSensitiveHoldings,
-      taxHints,
     };
   }, [unifiedPortfolioAnalytics]);
 
@@ -1394,49 +1440,82 @@ function AppContent() {
 
   const visibleTabs = useMemo(() => VISIBLE_TABS, []);
   const mobileTabs = useMemo(() => MOBILE_TABS, []);
+  const statementImportGateway = useMemo(() => authSession?.accessToken
+    ? createStatementImportClient({ endpoint: cloudSettings.endpoint, accessToken: authSession.accessToken })
+    : null, [authSession?.accessToken, cloudSettings.endpoint]);
+
+  async function identityReviewSession(signal: AbortSignal) {
+    const generation = accountGeneration.current;
+    const token = await refreshAccessTokenIfNeeded();
+    if (!token || signal.aborted || generation !== accountGeneration.current) throw new Error("Session unavailable.");
+    return { endpoint: cloudSettings.endpoint, accessToken: token, signal };
+  }
+
+  async function openUnlockedWorkspace(generation: number) {
+    if (cacheScope === OFFLINE_CACHE_SCOPE || generation !== accountGeneration.current) return;
+    setIsOpeningWorkspace(true);
+    setDeskPinError("");
+    try {
+      if (loadedWorkspaceScope.current !== cacheScope) await loadAccountCache(cacheScope);
+      if (generation !== accountGeneration.current) return;
+      setLockedDueToInactivity(false);
+      setPinInput("");
+      setIsUnlocked(true);
+    } catch {
+      if (generation === accountGeneration.current) {
+        setDeskPinError("The saved workspace could not be opened. Its local records were preserved.");
+      }
+    } finally {
+      if (generation === accountGeneration.current) setIsOpeningWorkspace(false);
+    }
+  }
 
   async function handleBiometricUnlock() {
+    if (!authSession || !deskPinVerifier?.biometricEnabled || isOpeningWorkspace) return;
+    const generation = accountGeneration.current;
     const result = await localAuth.authenticateAsync({
       promptMessage: "Unlock Asset Array",
       cancelLabel: "Cancel",
       fallbackLabel: "Use PIN",
-    });
+    }).catch(() => null);
 
-    if (result.success) {
-      setLockedDueToInactivity(false);
-      setIsUnlocked(true);
-      setPinInput("");
-    }
-  }
-
-  async function handleSaveNewDeskPin(newPin: string) {
-    await storageService.setSecureItem(PIN_KEY, newPin);
-    setStoredPin(newPin);
-    setIsFirstLoginPinSetupOpen(false);
-    await triggerSuccessHaptic();
-    if (Platform.OS === "web") {
-      window.alert("Personal Desk PIN successfully set!");
-    } else {
-      Alert.alert("PIN Updated", "Your personal desk PIN is now configured.");
+    if (result?.success && generation === accountGeneration.current) {
+      await openUnlockedWorkspace(generation);
     }
   }
 
   async function setupPinAction() {
-    if (pinSetup.length < 4) {
-      Alert.alert("PIN too short", "Please create a PIN with at least 4 digits.");
+    if (!authSession || deskPinVerifier || isSavingDeskPin || isOpeningWorkspace || cacheScope === OFFLINE_CACHE_SCOPE) return;
+    const generation = accountGeneration.current;
+    setDeskPinError("");
+    if (pinSetup !== pinConfirmation) {
+      setDeskPinError("The PINs do not match.");
       return;
     }
-
-    await storageService.setSecureItem(PIN_KEY, pinSetup);
-    setStoredPin(pinSetup);
-    setPinSetup("");
-    setLockedDueToInactivity(false);
-    setIsUnlocked(true);
+    setIsSavingDeskPin(true);
+    try {
+      const verifier = createDeskPinVerifier(pinSetup);
+      await saveDeskLock(cacheScope, verifier);
+      if (generation !== accountGeneration.current) return;
+      clearPinFailures(deskPinStorageKey(cacheScope));
+      setDeskPinVerifier(verifier);
+      setPinSetup("");
+      setPinConfirmation("");
+      await openUnlockedWorkspace(generation);
+    } catch (error) {
+      if (generation === accountGeneration.current) {
+        setDeskPinError(error instanceof Error ? error.message : "Unable to save the desk PIN.");
+      }
+    } finally {
+      setIsSavingDeskPin(false);
+    }
   }
 
   function unlockAction() {
-    if (isPinLocked()) {
-      const waitSec = Math.max(1, Math.ceil(pinLockDelayMs() / 1000));
+    if (!authSession || !deskPinVerifier || isOpeningWorkspace) return;
+    const attemptKey = deskPinStorageKey(cacheScope);
+    if (isPinLocked(attemptKey)) {
+      const waitSec = Math.max(1, Math.ceil(pinLockDelayMs(attemptKey) / 1000));
       const msg = `Desk is temporarily locked due to repeated incorrect PIN attempts. Please wait ${waitSec} second${waitSec === 1 ? "" : "s"}.`;
       if (Platform.OS === "web") {
         window.alert(msg);
@@ -1446,15 +1525,13 @@ function AppContent() {
       return;
     }
 
-    if (pinInput === storedPin) {
-      clearPinFailures();
-      setLockedDueToInactivity(false);
-      setIsUnlocked(true);
-      setPinInput("");
+    if (matchesDeskPin(pinInput, deskPinVerifier)) {
+      clearPinFailures(attemptKey);
+      void openUnlockedWorkspace(accountGeneration.current);
       return;
     }
 
-    const { count, lockedUntil } = recordPinFailure();
+    const { count, lockedUntil } = recordPinFailure(attemptKey);
     if (lockedUntil > Date.now()) {
       const waitSec = Math.max(1, Math.ceil((lockedUntil - Date.now()) / 1000));
       const msg = `Incorrect PIN. Desk is locked for ${waitSec} seconds due to repeated failed attempts.`;
@@ -1713,30 +1790,46 @@ function AppContent() {
   }
 
   async function toggleBiometric(value: boolean) {
-    if (value && !biometricAvailable) {
-      Alert.alert(
-        "Biometric unavailable",
-        "This device does not have biometric authentication enabled."
-      );
-      return;
+    if (!authSession || !deskPinVerifier || !isUnlocked) return;
+    const generation = accountGeneration.current;
+    try {
+      if (value) {
+        if (!biometricAvailable) throw new Error("This device does not have biometric authentication enabled.");
+        const result = await localAuth.authenticateAsync({ promptMessage: "Enable biometric unlock for this account" });
+        if (!result.success || generation !== accountGeneration.current) return;
+      }
+      const updated = { ...deskPinVerifier, biometricEnabled: value };
+      await saveDeskLock(cacheScope, updated);
+      if (generation === accountGeneration.current) setDeskPinVerifier(updated);
+    } catch (error) {
+      Alert.alert("Biometric setting not saved", error instanceof Error ? error.message : "Try again.");
     }
-
-    setBiometricEnabled(value);
-    await persistBiometric(value);
   }
 
   async function toggleDarkMode(value: boolean) {
     const nextMode: ThemeMode = value ? "dark" : "light";
     setThemeMode(nextMode);
     setDarkModeEnabled(value);
-    await storageService.setSecureItem(THEME_MODE_KEY, nextMode);
-    await persistDarkMode(value);
+    await saveThemePreference(nextMode);
+  }
+
+  async function saveThemePreference(mode: ThemeMode) {
+    try {
+      await storageService.setSecureItem(THEME_MODE_KEY, mode);
+      await persistDarkMode(mode !== "light");
+    } catch {
+      Alert.alert("Theme preference not saved", "Check whether local storage is available, then try again.");
+    }
   }
 
   async function toggleHaptics(value: boolean) {
     setHapticsEnabledState(value);
     setHapticsEnabled(value);
-    await persistHaptics(value);
+    try {
+      await persistHaptics(value);
+    } catch {
+      Alert.alert("Haptics preference not saved", "Check whether local storage is available, then try again.");
+    }
   }
 
   async function saveCloudSettingsAction() {
@@ -1745,7 +1838,12 @@ function AppContent() {
       return;
     }
 
-    await persistCloudSettings(cloudSettings);
+    try {
+      await persistCloudSettings(cloudSettings);
+    } catch {
+      Alert.alert("Cloud settings not saved", "Check whether local storage is available, then try again.");
+      return;
+    }
     setIsSyncModalOpen(false);
     setSyncState(
       cloudSettings.endpoint.trim()
@@ -1763,6 +1861,7 @@ function AppContent() {
       return authSession.accessToken;
     }
 
+    const generation = accountGeneration.current;
     try {
       const next = await refreshAdvisorToken({
         endpoint: cloudSettings.endpoint,
@@ -1774,11 +1873,14 @@ function AppContent() {
         refreshToken: next.refreshToken,
         expiresAt: Date.now() + next.expiresIn * 1000,
       };
+      if (generation !== accountGeneration.current) return null;
       setAuthSession(nextSession);
       await persistAuthSession(nextSession);
       setAuthState(`Connected as ${nextSession.user.username}`);
       return nextSession.accessToken;
     } catch {
+      if (generation !== accountGeneration.current) return null;
+      clearAccountView();
       setAuthSession(null);
       await persistAuthSession(null);
       setAuthState("Session expired");
@@ -1786,16 +1888,34 @@ function AppContent() {
     }
   }
 
+  async function acceptDeskSignIn(session: AuthSession, endpoint: string) {
+    const scope = accountCacheScope(endpoint, session.user);
+    clearAccountView();
+    const generation = accountGeneration.current;
+    const resetting = resetDeskLockScope.current === scope;
+    const verifier = resetting ? null : await readDeskLock(scope).catch(error => {
+      if (error instanceof UnreadableDeskLockError) return null;
+      throw error;
+    });
+    if (generation !== accountGeneration.current) return;
+    resetDeskLockScope.current = null;
+    await persistAuthSession(session);
+    if (generation !== accountGeneration.current) return;
+    setCacheScope(scope);
+    setDeskPinVerifier(verifier);
+    setPinSetup("");
+    setPinConfirmation("");
+    setPinInput("");
+    setDeskPinError("");
+    setAuthSession(session);
+    setAuthPassword("");
+    setLockedDueToInactivity(false);
+  }
+
   async function loginToBackend() {
     setAuthErrorMessage(null);
     const endpoint = cloudSettings.endpoint.trim() || DEFAULT_BACKEND_ENDPOINT;
     if (!cloudSettings.authUsername.trim() || !authPassword.trim()) {
-      // If user has not typed credentials, automatically sign in via connected Google account
-      if (Platform.OS === "web" && typeof window !== "undefined" && typeof (window as any).triggerGoogleSignIn === "function") {
-        setAuthState("Connecting via Google account...");
-        (window as any).triggerGoogleSignIn();
-        return;
-      }
       setAuthErrorMessage("Please enter both your advisor identifier and security password, or choose Google Sign-In.");
       return;
     }
@@ -1814,16 +1934,7 @@ function AppContent() {
         refreshToken: response.refreshToken,
         expiresAt: Date.now() + response.expiresIn * 1000,
       };
-      setAuthSession(session);
-      await persistAuthSession(session);
-      setAuthPassword("");
-      setLockedDueToInactivity(false);
-      setIsUnlocked(true);
-      if (!storedPin) {
-        setStoredPin("0000");
-        await storageService.setSecureItem(PIN_KEY, "0000");
-        setIsFirstLoginPinSetupOpen(true);
-      }
+      await acceptDeskSignIn(session, endpoint);
       setAuthState(`Connected as ${session.user.username}`);
       setSyncState("Cloud sync configured + auth active");
     } catch (error) {
@@ -1851,16 +1962,7 @@ function AppContent() {
         refreshToken: response.refreshToken,
         expiresAt: Date.now() + response.expiresIn * 1000,
       };
-      setAuthSession(session);
-      await persistAuthSession(session);
-      setAuthPassword("");
-      setLockedDueToInactivity(false);
-      setIsUnlocked(true);
-      if (!storedPin) {
-        setStoredPin("0000");
-        await storageService.setSecureItem(PIN_KEY, "0000");
-        setIsFirstLoginPinSetupOpen(true);
-      }
+      await acceptDeskSignIn(session, endpoint);
       const displayName = session.user.username || session.user.email || "Advisor";
       setAuthState(`Connected as ${displayName}`);
       setSyncState("Cloud sync configured + Google auth active");
@@ -1874,42 +1976,53 @@ function AppContent() {
     }
   }
 
+  async function linkDeskGoogle(idToken: string, password: string) {
+    const generation = accountGeneration.current;
+    const accessToken = await refreshAccessTokenIfNeeded();
+    if (!accessToken || generation !== accountGeneration.current) throw new Error("Sign in before linking Google.");
+    await linkGoogleIdentity({ endpoint: cloudSettings.endpoint, accessToken, idToken, password });
+    if (generation !== accountGeneration.current) return;
+    setAuthSession(current => current ? { ...current, user: { ...current.user, googleLinked: true } } : current);
+  }
+
   async function logoutFromBackend() {
     const session = authSession;
-    if (session && cloudSettings.endpoint.trim()) {
+    const endpoint = cloudSettings.endpoint.trim();
+    clearAccountView();
+    const generation = accountGeneration.current;
+    setAuthSession(null);
+    setAuthPassword("");
+    setIsSyncModalOpen(false);
+    setAuthState("Not connected");
+    setSyncState(endpoint ? "Cloud sync configured" : "Offline only");
+    const persisted = persistAuthSession(null).catch(() => {
+      if (generation === accountGeneration.current) {
+        setAuthErrorMessage("Local storage could not confirm removal of the saved session.");
+      }
+    });
+    if (session && endpoint) {
       try {
-        let accessToken = session.accessToken;
-        if (session.expiresAt <= Date.now() + 15_000) {
-          const refreshed = await refreshAdvisorToken({
-            endpoint: cloudSettings.endpoint,
-            refreshToken: session.refreshToken,
-          });
-          accessToken = refreshed.accessToken;
-        }
-
         await logoutAdvisor({
-          endpoint: cloudSettings.endpoint,
-          accessToken,
+          endpoint,
+          accessToken: session.accessToken,
           refreshToken: session.refreshToken,
         });
       } catch {
-        // Local logout still protects the app if the server is unreachable.
+        if (generation === accountGeneration.current) {
+          setAuthState("Signed out on this device · server logout unavailable");
+        }
       }
     }
-    setAuthSession(null);
-    setAuthPassword("");
-    setSelectedClientIds([]);
-    await persistAuthSession(null);
-    setIsSyncModalOpen(false);
-    setAuthState("Not connected");
-    setSyncState(cloudSettings.endpoint.trim() ? "Cloud sync configured" : "Offline only");
+    await persisted;
   }
 
-  async function runAiResearch() {
-    await runAiResearchForQuery(aiResearchQuery.trim());
+  async function runAiResearch(publicResearchConfirmed: true) {
+    await runAiResearchForQuery(aiResearchQuery.trim(), publicResearchConfirmed);
   }
 
-  async function runAiResearchForQuery(query: string) {
+  async function runAiResearchForQuery(query: string, publicResearchConfirmed: true) {
+    if (isAiResearchLoading) return;
+    const generation = accountGeneration.current;
     if (!query) {
       Alert.alert(
         "Research topic needed",
@@ -1926,7 +2039,9 @@ function AppContent() {
     try {
       setIsAiResearchLoading(true);
       setAiResearchState("Researching...");
+      const publicQuery = selectPublicQuery(query, publicResearchConfirmed, clients.map(client => client.name));
       const accessToken = await refreshAccessTokenIfNeeded();
+      if (generation !== accountGeneration.current) return;
       if (!accessToken) {
         setAiResearchState("Backend login required");
         Alert.alert(
@@ -1937,67 +2052,65 @@ function AppContent() {
       }
       const result = await requestAiResearch({
         endpoint: cloudSettings.endpoint,
-        query,
+        query: publicQuery,
+        publicResearchConfirmed,
         accessToken,
-        onUnauthorized: refreshAccessTokenIfNeeded,
+        onUnauthorized: () => generation === accountGeneration.current ? refreshAccessTokenIfNeeded() : Promise.resolve(null),
       });
+      if (generation !== accountGeneration.current) return;
       setAiResearchQuery(query);
       setAiResearchResult(result);
       setAiResearchState(`Research complete for ${query}`);
     } catch (error) {
-      setAiResearchState("Research failed");
-      Alert.alert(
-        "AI research failed",
-        error instanceof Error ? error.message : "Unable to complete AI research."
-      );
+      if (generation === accountGeneration.current) {
+        setAiResearchState(error instanceof Error ? error.message : "Current research unavailable.");
+      }
     } finally {
-      setIsAiResearchLoading(false);
+      if (generation === accountGeneration.current) setIsAiResearchLoading(false);
     }
   }
 
   async function runWorkspaceAiBrief() {
-    await runAiResearchForQuery(marketResearchNotes.trim());
+    setActiveTab("AI Research");
   }
 
   async function refreshLiveMarketPrices() {
-    if (marketHealthMonitor.getOverallHealth().activeProviders === 0) {
-      Alert.alert(
-        "Live market data not configured",
-        "Add a FINNHUB_API_KEY to pull real-time quotes. Without it, prices are not fetched and stored portfolio values stay unchanged."
-      );
-      return;
-    }
+    if (!authSession || !isUnlocked || isMarketRefreshing) return;
+    const generation = accountGeneration.current;
+    setIsMarketRefreshing(true);
     try {
-      setIsMarketRefreshing(true);
-      const quotes = await fetchLiveMarketQuotes();
-      
-      let updatedCount = 0;
-      setClients((prevClients) =>
-        prevClients.map((client) => {
-          if (!client.portfolio || client.portfolio.length === 0) return client;
-          const updatedPortfolio = client.portfolio.map((holding) => {
-            const symbolKey = (holding.ticker || holding.assetName).toUpperCase().trim();
-            const quote = quotes[symbolKey] || getQuoteForSymbol(symbolKey);
-            if (quote) {
-              updatedCount++;
-              const qty = Number(holding.quantity) || 1;
-              return {
-                ...holding,
-                currentValue: (quote.price * qty).toFixed(2),
-              };
-            }
-            return holding;
-          });
-          return { ...client, portfolio: updatedPortfolio };
-        })
-      );
-
-      Alert.alert(
-        "Market Prices Updated",
-        `Live market quotes fetched successfully. Updated ${updatedCount} holding valuation(s).`
-      );
-    } catch (err) {
-      Alert.alert("Market Fetch Error", "Unable to refresh live market prices.");
+      const accessToken = await refreshAccessTokenIfNeeded();
+      if (!accessToken || generation !== accountGeneration.current) return;
+      const market = createBackendMarketClient({ endpoint: cloudSettings.endpoint, accessToken });
+      if (!await market.status()) throw new Error("Market quotes are not configured on the backend.");
+      const holdings = clients.flatMap(client => client.portfolio ?? []);
+      const symbols = [...new Set(holdings.filter(holding =>
+        holding.assetClass === "Stocks" && holding.currency === "USD" &&
+        ["US", "USA", "UNITED STATES"].includes(holding.country?.toUpperCase().trim() ?? "")
+      ).map(holding => holding.ticker?.trim().toUpperCase()).filter(symbol =>
+        typeof symbol === "string" && /^[A-Z0-9][A-Z0-9.-]{0,19}$/.test(symbol)
+      ))].slice(0, 10);
+      const requested = symbols.length ? symbols : ["AAPL", "MSFT", "NVDA"];
+      const pending = await Promise.allSettled(requested.map(symbol => market.quote(symbol)));
+      if (generation !== accountGeneration.current) return;
+      const rows = pending.flatMap((result, index) => {
+        const quote = result.status === "fulfilled" ? result.value : null;
+        if (!quote || quote.symbol !== requested[index] || quote.currency !== "USD" ||
+            quote.source !== "FINNHUB" || !Number.isFinite(quote.price) || quote.price <= 0 ||
+            !Number.isFinite(quote.lastUpdated)) {
+          return [`${requested[index]}: unavailable`];
+        }
+        const price = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(quote.price);
+        return [`${quote.symbol}: ${price} USD · ${new Date(quote.lastUpdated).toLocaleString()}`];
+      });
+      const message = rows.join("\n") + "\n\nStored portfolio values were not changed.";
+      if (Platform.OS === "web") window.alert(message);
+      else Alert.alert("USD market quotes", message);
+    } catch (error) {
+      if (generation !== accountGeneration.current) return;
+      const message = error instanceof Error ? error.message : "Unable to fetch market quotes.";
+      if (Platform.OS === "web") window.alert(message);
+      else Alert.alert("Market quotes unavailable", message);
     } finally {
       setIsMarketRefreshing(false);
     }
@@ -2008,37 +2121,8 @@ function AppContent() {
       setIsPaywallVisible(true);
       return;
     }
-    if (!cloudSettings.endpoint.trim()) {
-      Alert.alert("Backend URL needed", "Configure your backend URL before using AI Co-Pilot.");
-      return;
-    }
-
-    try {
-      setIsClientAiLoading(true);
-      setSelectedAiClient(targetClient);
-      const accessToken = await refreshAccessTokenIfNeeded();
-      if (!accessToken) {
-        Alert.alert("Backend Login Required", "Please sign in to backend to use AI Co-Pilot.");
-        return;
-      }
-
-      const recommendation = await analyzeClientPortfolioWithAI({
-        endpoint: cloudSettings.endpoint,
-        client: targetClient,
-        currencyCode: activeCurrency,
-        accessToken,
-        onUnauthorized: refreshAccessTokenIfNeeded,
-      });
-
-      setClientAiRecommendation(recommendation);
-    } catch (err) {
-      Alert.alert(
-        "AI Co-Pilot Error",
-        err instanceof Error ? err.message : "Failed to analyze client portfolio."
-      );
-    } finally {
-      setIsClientAiLoading(false);
-    }
+    setSelectedAiClient(targetClient);
+    setClientAiRecommendation(analyzeClientPortfolioLocally(targetClient, activeCurrency));
   }
 
   function useAiBriefAsDailyMessage() {
@@ -2074,24 +2158,6 @@ function AppContent() {
       ...current,
     ]);
     setGoalDraft(emptyGoalDraft);
-  }
-
-  function addSelectedClientReportToVault() {
-    if (!selectedClient) {
-      Alert.alert("Select a client", "Open a client first before saving a report.");
-      return;
-    }
-
-    const doc: VaultDocument = {
-      id: `${Date.now()}`,
-      clientName: selectedClient.name,
-      fileName: `${selectedClient.name.replace(/\s+/g, "_")}_review_report.txt`,
-      category: "Report",
-      date: formatDate(),
-      status: "Stored",
-    };
-    setVaultDocuments((current) => [doc, ...current]);
-    Alert.alert("Saved to vault", "Client report draft has been stored in the document vault.");
   }
 
   function updateAdvisorMessageDraft<K extends keyof AdvisorMessageDraft>(
@@ -2131,14 +2197,20 @@ function AppContent() {
       fileName: vaultDocumentDraft.fileName.trim(),
       category: vaultDocumentDraft.category,
       date: formatDate(),
-      status: "Stored",
+      status: "Reference",
     };
     setVaultDocuments((current) => [next, ...current]);
     setVaultDocumentDraft(emptyVaultDocumentDraft);
   }
 
-  async function syncToCloud() {
-    if (!storedPin) {
+  async function syncToCloud(passphrase: string) {
+    if (rosterIssue) return;
+    if (!authSession || isSyncing) {
+      return;
+    }
+
+    if (passphrase.trim().length < 16 || passphrase.length > 256) {
+      setSyncState("Choose a backup passphrase of 16 to 256 characters.");
       return;
     }
 
@@ -2153,7 +2225,12 @@ function AppContent() {
       return;
     }
 
+    const generation = accountGeneration.current;
+    const revisionKey = scopedCacheKey(BACKUP_REVISION_KEY, cacheScope);
     try {
+      if (accountCacheScope(cloudSettings.endpoint, authSession.user) !== cacheScope) {
+        throw new Error("Sign in to this backend before saving a backup.");
+      }
       setIsSyncing(true);
       setSyncState("Pushing encrypted backup...");
       const accessToken = await refreshAccessTokenIfNeeded();
@@ -2162,24 +2239,23 @@ function AppContent() {
         Alert.alert("Backend login required", "Sign in before pushing encrypted backup.");
         return;
       }
-      const encryptedPayload = encryptPayload(
-        {
-          app: "Asset Array",
-          ownerName: cloudSettings.ownerName.trim(),
-          exportedAt: new Date().toISOString(),
-          clients,
-          marketMessage,
-        },
-        storedPin
-      );
+      const owner = { ownerId: authSession.user.id, firmId: authSession.user.firmId! };
+      const encryptedPayload = encryptPayload(createBackupManifest(owner, {
+        clients: filterSyntheticClients(clients), marketMessage, goals, advisorMessages, vaultDocuments,
+      }), passphrase);
 
-      await pushPayload({
+      const expectedRevision = parseStoredJson(await AsyncStorage.getItem(revisionKey), 0);
+      if (generation !== accountGeneration.current) return;
+      const saved = await pushPayload({
         endpoint: cloudSettings.endpoint,
-        ownerId: buildOwnerId(storedPin),
+        ownerId: authSession.user.id,
+        expectedRevision,
         ciphertext: encryptedPayload,
         accessToken,
         onUnauthorized: refreshAccessTokenIfNeeded,
       });
+      await AsyncStorage.setItem(revisionKey, JSON.stringify(saved.revision));
+      if (generation !== accountGeneration.current) return;
 
       setSyncState("Encrypted backup pushed");
       Alert.alert("Sync complete", "Encrypted client data has been pushed to cloud.");
@@ -2194,8 +2270,66 @@ function AppContent() {
     }
   }
 
-  async function restoreFromCloud() {
-    if (!storedPin) {
+  async function previewLegacyBackup(oldPin: string, newPassphrase: string) {
+    if (!authSession || !isUnlocked || isSyncing || !/^\d{4,6}$/.test(oldPin) ||
+        newPassphrase.trim().length < 16 || newPassphrase.length > 256) return;
+    const endpoint = cloudSettings.endpoint;
+    const generation = accountGeneration.current;
+    try {
+      if (accountCacheScope(endpoint, authSession.user) !== cacheScope) {
+        throw new Error("Sign in to this backend before recovering an older backup.");
+      }
+      setIsSyncing(true);
+      setSyncState("Looking for a verified older backup…");
+      const token = await refreshAccessTokenIfNeeded();
+      if (!token || generation !== accountGeneration.current) return;
+      const gateway = createLegacyBackupClient({ endpoint, accessToken: token, onUnauthorized: refreshAccessTokenIfNeeded });
+      const legacyOwnerId = buildOwnerId(oldPin);
+      const source = await gateway.preview(legacyOwnerId);
+      if (generation !== accountGeneration.current) return;
+      const scope = { ownerId: authSession.user.id, firmId: authSession.user.firmId! };
+      let prepared;
+      try {
+        prepared = prepareLegacyBackup(source.ciphertext, oldPin, newPassphrase, scope);
+      } catch {
+        throw new Error("The older backup could not be decrypted and verified with this PIN.");
+      }
+      setSyncState("Review older backup migration.");
+      requestConfirm({
+        title: "Migrate older backup",
+        message: `The recovered backup contains ${prepared.clientCount} client records. It will become this account's first cloud backup. The original encrypted copy will be retained. You can preview and restore the new backup with your new passphrase.`,
+        confirmLabel: "Save migrated backup",
+        action: () => {
+          if (generation !== accountGeneration.current) return;
+          setIsSyncing(true);
+          void gateway.migrate(legacyOwnerId, source.sourceDigest, prepared.ciphertext)
+            .then(() => {
+              if (generation === accountGeneration.current) {
+                setSyncState("Older backup migrated. Use the new passphrase to preview and restore it.");
+              }
+            })
+            .catch(error => {
+              if (generation === accountGeneration.current) {
+                setSyncState(error instanceof Error ? error.message : "Older backup migration failed.");
+              }
+            })
+            .finally(() => { if (generation === accountGeneration.current) setIsSyncing(false); });
+        },
+      });
+    } catch (error) {
+      if (generation === accountGeneration.current) {
+        setSyncState(error instanceof Error ? error.message : "Older backup recovery is unavailable.");
+      }
+    } finally {
+      if (generation === accountGeneration.current) setIsSyncing(false);
+    }
+  }
+
+  const restoreSourceRef = useRef({ clients, marketMessage, goals, advisorMessages, vaultDocuments });
+  restoreSourceRef.current = { clients, marketMessage, goals, advisorMessages, vaultDocuments };
+
+  async function restoreFromCloud(previous: boolean, passphrase: string) {
+    if (!authSession || isSyncing) {
       return;
     }
 
@@ -2210,7 +2344,13 @@ function AppContent() {
       return;
     }
 
+    const generation = accountGeneration.current;
+    const recovering = rosterIssue?.replaceable === true;
+    if (rosterIssue && !recovering) return;
     try {
+      if (accountCacheScope(cloudSettings.endpoint, authSession.user) !== cacheScope) {
+        throw new Error("Sign in to this backend before restoring a backup.");
+      }
       setIsSyncing(true);
       setSyncState("Pulling encrypted backup...");
       const accessToken = await refreshAccessTokenIfNeeded();
@@ -2221,21 +2361,22 @@ function AppContent() {
       }
       const payload = await pullPayload({
         endpoint: cloudSettings.endpoint,
-        ownerId: buildOwnerId(storedPin),
+        ownerId: authSession.user.id,
+        previous,
         accessToken,
         onUnauthorized: refreshAccessTokenIfNeeded,
       });
+      if (generation !== accountGeneration.current) return;
 
-      const decoded = decryptPayload<{
-        clients?: Array<
-          Client & {
-            portfolio?: PortfolioHolding[];
-            watchlist?: string[];
-            updateHistory?: string[];
-          }
-        >;
-        marketMessage?: string;
-      }>(payload.ciphertext, storedPin);
+      const restoreSecret = passphrase;
+      if (!restoreSecret) throw new Error("Enter the passphrase or old PIN used to create this backup.");
+      const decoded = readBackupManifest(decryptPayload<unknown>(payload.ciphertext, restoreSecret), {
+        ownerId: authSession.user.id, firmId: authSession.user.firmId!,
+      });
+      if (!Number.isSafeInteger(payload.revision) || payload.revision < 1 ||
+          !Number.isSafeInteger(payload.headRevision) || payload.headRevision < payload.revision) {
+        throw new Error("The backup revision is invalid.");
+      }
 
       const safeClients = filterSyntheticClients(
         Array.isArray(decoded?.clients)
@@ -2250,12 +2391,70 @@ function AppContent() {
           : []
       );
 
-      setClients(safeClients);
-      setMarketMessage(decoded?.marketMessage ?? defaultMessage);
-      setBroadcastMessage(decoded?.marketMessage ?? defaultMessage);
-      setSelectedClientId(safeClients.length > 0 ? safeClients[0].id : null);
-      setSyncState("Encrypted backup restored");
-      Alert.alert("Restore complete", "Cloud backup has been restored to this device.");
+      const previewSource = restoreSourceRef.current;
+      const localIds = new Set(previewSource.clients.map((client) => client.id));
+      const backupIds = new Set(safeClients.map((client) => client.id));
+      const added = [...backupIds].filter((id) => !localIds.has(id)).length;
+      const removed = [...localIds].filter((id) => !backupIds.has(id)).length;
+      const restoredMessage = typeof decoded.marketMessage === "string" ? decoded.marketMessage : defaultMessage;
+      setSyncState("Review backup before restoring");
+      requestConfirm({
+        title: `Restore backup revision ${payload.revision}`,
+        message: recovering
+          ? `This backup has ${safeClients.length} clients. Asset Array will save an encrypted copy of the unreadable roster on this device before replacing it with this backup. ${decoded.goals ? "Goals, messages, and vault metadata are also replaced." : "Goals, messages, and vault records stay on this device."}`
+          : `This backup has ${safeClients.length} clients. It adds ${added} and removes ${removed} client records on this device. Matching records and the market message are replaced. ${decoded.goals ? "Goals, messages, and vault metadata are also replaced." : "Goals, messages, and vault records stay on this device."}`,
+        confirmLabel: "Restore",
+        action: () => {
+          void (async () => {
+            if (generation !== accountGeneration.current) return;
+            if (restoreSourceRef.current.clients !== previewSource.clients ||
+                restoreSourceRef.current.marketMessage !== previewSource.marketMessage ||
+                restoreSourceRef.current.goals !== previewSource.goals ||
+                restoreSourceRef.current.advisorMessages !== previewSource.advisorMessages ||
+                restoreSourceRef.current.vaultDocuments !== previewSource.vaultDocuments) {
+              setSyncState("Workspace changed. Preview the backup again.");
+              return;
+            }
+            const revisionKey = scopedCacheKey(BACKUP_REVISION_KEY, cacheScope);
+            const messageKey = scopedCacheKey(MARKET_MESSAGE_KEY, cacheScope);
+            const journalKey = scopedCacheKey(RESTORE_JOURNAL_KEY, cacheScope);
+            const protectedKeys = workspaceProtectedKeys(cacheScope);
+            try {
+              setIsSyncing(true);
+              await saveWithRestoreJournal(
+                protectedRestoreStorage(journalKey, protectedKeys), journalKey, [...protectedKeys, revisionKey],
+                async () => {
+                  if (generation !== accountGeneration.current) throw new Error("Account changed during restore.");
+                  if (recovering) await restoreUnreadableRoster(safeClients, cacheScope);
+                  else await persistClients(safeClients, cacheScope);
+                  await writeWorkspaceValue(messageKey, restoredMessage);
+                  if (decoded.goals) await persistGoals(decoded.goals, cacheScope);
+                  if (decoded.advisorMessages) await persistAdvisorMessages(decoded.advisorMessages, cacheScope);
+                  if (decoded.vaultDocuments) await persistVaultDocuments(decoded.vaultDocuments, cacheScope);
+                  await AsyncStorage.setItem(revisionKey, JSON.stringify(payload.headRevision));
+                },
+              );
+              if (generation !== accountGeneration.current) return;
+              setClients(safeClients);
+              if (decoded.goals) setGoals(decoded.goals);
+              if (decoded.advisorMessages) setAdvisorMessages(decoded.advisorMessages);
+              if (decoded.vaultDocuments) setVaultDocuments(decoded.vaultDocuments);
+              setMarketMessage(restoredMessage);
+              setBroadcastMessage(restoredMessage);
+              setSelectedClientId(safeClients[0]?.id ?? null);
+              setRosterIssue(null);
+              setRecoveryPassphrase("");
+              setSyncState(`Backup revision ${payload.revision} restored`);
+            } catch (error) {
+              if (generation === accountGeneration.current) {
+                setSyncState(error instanceof ClientRosterStorageError ? error.message : "Restore could not be saved");
+              }
+            } finally {
+              if (generation === accountGeneration.current) setIsSyncing(false);
+            }
+          })();
+        },
+      });
     } catch (error) {
       setSyncState("Restore failed");
       Alert.alert(
@@ -2305,14 +2504,18 @@ function AppContent() {
     }
 
     if (!holdingDraft.assetName.trim()) {
-      Alert.alert("Missing asset name", "Give this portfolio item a name first.");
-      return;
+      return "Give this portfolio item a name first.";
     }
 
     const existingHolding = selectedClient.portfolio.find(
       (holding) => holding.id === editingHoldingId
     );
-    const nextHolding = buildHoldingFromDraft(holdingDraft, existingHolding);
+    let nextHolding: PortfolioHolding;
+    try {
+      nextHolding = buildHoldingFromDraft(holdingDraft, existingHolding);
+    } catch (error) {
+      return error instanceof Error ? error.message : "Could not save the instrument terms.";
+    }
 
     setClients((current) =>
       current.map((client) => {
@@ -2363,213 +2566,11 @@ function AppContent() {
     });
   }
 
-  function handleImportClientHoldings(
-    imported: SimpleHolding[],
-    mode: "merge" | "replace"
-  ) {
-    const targetClient = selectedClient || clients[0];
-    if (!targetClient) {
-      return;
-    }
-
-    const mapped: PortfolioHolding[] = imported.map((h, i) => {
-      let mappedClass: AssetClass = "Stocks";
-      const ac = (h.assetClass || "").toLowerCase();
-      if (ac.includes("debt") || ac.includes("bond") || ac.includes("fixed")) {
-        mappedClass = "Bonds";
-      } else if (ac.includes("fund") || ac.includes("mutual")) {
-        mappedClass = "Mutual Funds";
-      } else if (ac.includes("cash") || ac.includes("liquid")) {
-        mappedClass = "Cash";
-      } else if (ac.includes("alt") || ac.includes("comm") || ac.includes("gold")) {
-        mappedClass = "Alternatives";
-      }
-
-      return {
-        id: h.id || `imp-${Date.now()}-${i}`,
-        assetName: h.assetName || h.symbol || "Holding",
-        assetClass: mappedClass,
-        ticker: h.ticker || h.symbol || "N/A",
-        quantity: String(h.quantity || 1),
-        investedValue: String(h.investedValue || h.currentValue || 0),
-        currentValue: String(h.currentValue || 0),
-        targetWeight: "0",
-        notes: "Imported via statement",
-      };
-    });
-
-    setClients((current) =>
-      current.map((client) => {
-        if (client.id !== targetClient.id) {
-          return client;
-        }
-        return {
-          ...client,
-          portfolio:
-            mode === "replace"
-              ? mapped
-              : [...mapped, ...(client.portfolio || [])],
-        };
-      })
-    );
-  }
-
-  async function runBroadcastCampaign() {
-    const effectiveTargets = broadcastTargets.length > 0 ? broadcastTargets : clients;
-    if (!effectiveTargets.length) {
-      Alert.alert(
-        "No clients found",
-        "Add at least one client before sending a bulk notification campaign."
-      );
-      return;
-    }
-
-    const messageToSend =
-      broadcastMessage.trim() ||
-      marketMessage.trim() ||
-      "Asset Array Fiduciary Briefing: Your multi-asset private portfolio has been reviewed with active risk controls in place.";
-
-    const validTargets =
-      broadcastPreview.eligible.length > 0
-        ? broadcastPreview.eligible
-        : effectiveTargets.filter((c) => Boolean(resolveBroadcastContact(c, broadcastChannel)));
-
-    if (!validTargets.length) {
-      Alert.alert(
-        "No valid recipients",
-        `The selected clients do not have contact details required for ${broadcastChannel}.`
-      );
-      return;
-    }
-
-    // 1. If cloud sync is configured AND authenticated, attempt cloud API dispatch
-    if (cloudSettings.endpoint.trim() && authSession) {
-      try {
-        setBroadcastState("Sending campaign...");
-        const accessToken = await refreshAccessTokenIfNeeded();
-        if (accessToken) {
-          const response = await sendBroadcastCampaign({
-            endpoint: cloudSettings.endpoint,
-            ownerName: cloudSettings.ownerName || "Asset Array Owner",
-            channel: broadcastChannel,
-            message: messageToSend,
-            accessToken,
-            onUnauthorized: refreshAccessTokenIfNeeded,
-            clients: validTargets.map((client) => ({
-              id: client.id,
-              name: client.name,
-              phone: client.phone,
-              email: client.email,
-              preferredChannel: client.preferredChannel,
-            })),
-          });
-
-          const stamp = formatDate();
-          setClients((current) =>
-            current.map((client) =>
-              validTargets.some((target) => target.id === client.id)
-                ? {
-                    ...client,
-                    lastContact: stamp,
-                    updateHistory: [
-                      `${stamp}: Cloud broadcast (${broadcastChannel}) - ${messageToSend}`,
-                      ...client.updateHistory,
-                    ].slice(0, 10),
-                  }
-                : client
-            )
-          );
-
-          setBroadcastState(
-            `${response.queuedCount} queued${response.skippedCount ? `, ${response.skippedCount} skipped` : ""}`
-          );
-          setIsBroadcastModalOpen(false);
-          Alert.alert(
-            "Campaign Dispatched",
-            `Cloud broadcast queued for ${response.totalClients} clients via ${broadcastChannel}. Audit trail logged.`
-          );
-          return;
-        }
-      } catch (cloudError) {
-        console.warn("Cloud broadcast error, falling back to direct device dispatch:", cloudError);
-      }
-    }
-
-    // 2. Direct Device Native Dispatch (WhatsApp / SMS / Email) - works 100% anytime
-    try {
-      setBroadcastState("Opening device app...");
-      const stamp = formatDate();
-      const primaryClient = validTargets[0];
-      const messageToDispatch = primaryClient ? formatBroadcastTemplate(messageToSend, primaryClient) : messageToSend;
-      const encodedMessage = encodeURIComponent(messageToDispatch);
-      let dispatchUrl = "";
-
-      if (
-        broadcastChannel === "WhatsApp" ||
-        (broadcastChannel === "Preferred" && validTargets.some((c) => c.preferredChannel === "WhatsApp"))
-      ) {
-        const firstPhone = validTargets.find((c) => c.phone)?.phone.replace(/[^\d]/g, "") || "";
-        dispatchUrl = firstPhone
-          ? `whatsapp://send?phone=${firstPhone}&text=${encodedMessage}`
-          : `whatsapp://send?text=${encodedMessage}`;
-      } else if (
-        broadcastChannel === "Email" ||
-        (broadcastChannel === "Preferred" && validTargets.some((c) => c.preferredChannel === "Email"))
-      ) {
-        const emails = validTargets.map((c) => c.email).filter(Boolean).join(",");
-        dispatchUrl = `mailto:${emails}?subject=${encodeURIComponent("Asset Array Portfolio Briefing")}&body=${encodedMessage}`;
-      } else {
-        const phones = validTargets.map((c) => c.phone).filter(Boolean).join(",");
-        dispatchUrl = `sms:${phones}?body=${encodedMessage}`;
-      }
-
-      const canOpen = await Linking.canOpenURL(dispatchUrl);
-      if (canOpen) {
-        await Linking.openURL(dispatchUrl);
-      } else {
-        if (dispatchUrl.startsWith("whatsapp://")) {
-          await Linking.openURL(`https://api.whatsapp.com/send?text=${encodedMessage}`);
-        }
-      }
-
-      setClients((current) =>
-        current.map((client) =>
-          validTargets.some((target) => target.id === client.id)
-            ? {
-                ...client,
-                lastContact: stamp,
-                updateHistory: [
-                  `${stamp}: Direct broadcast (${broadcastChannel}) - ${messageToSend}`,
-                  ...client.updateHistory,
-                ].slice(0, 10),
-              }
-            : client
-        )
-      );
-
-      setBroadcastState(`${validTargets.length} dispatched`);
-      setIsBroadcastModalOpen(false);
-      Alert.alert(
-        "Broadcast Dispatched",
-        `Direct outreach initiated for ${validTargets.length} clients via ${broadcastChannel}. Client interaction history updated.`
-      );
-    } catch (deviceError) {
-      setBroadcastState("Broadcast failed");
-      Alert.alert(
-        "Dispatch Failed",
-        deviceError instanceof Error ? deviceError.message : "Unable to open messaging app."
-      );
-    }
-  }
-
   async function resetLock() {
-    await storageService.removeSecureItem(PIN_KEY);
-    await storageService.removeSecureItem(BIOMETRIC_KEY);
-    setStoredPin(null);
-    setPinInput("");
-    setPinSetup("");
-    setBiometricEnabled(false);
-    setIsUnlocked(false);
+    if (!authSession || cacheScope === OFFLINE_CACHE_SCOPE) return;
+    resetDeskLockScope.current = cacheScope;
+    await logoutFromBackend();
+    setAuthState("Sign in again to reset your desk PIN.");
   }
 
   // Full wipe of ALL locally stored Asset Array state: client roster, goals,
@@ -2578,6 +2579,7 @@ function AppContent() {
   // session, cloud settings, dark mode and haptics preferences. Cloud backup
   // data on the server is NOT deleted; users can restore from the cloud.
   async function clearAllLocalData() {
+    if (cacheScope !== OFFLINE_CACHE_SCOPE) await removeDeskLock(cacheScope);
     // 1) Wipe every secure/platform item owned by Asset Array
     await Promise.all(
       [
@@ -2629,10 +2631,10 @@ function AppContent() {
     }
 
     // 5) Persist empty defaults for the core client/module stores
-    await persistClients([]);
-    await persistGoals([]);
-    await persistAdvisorMessages([]);
-    await persistVaultDocuments([]);
+    await persistClients([], cacheScope);
+    await persistGoals([], cacheScope);
+    await persistAdvisorMessages([], cacheScope);
+    await persistVaultDocuments([], cacheScope);
 
     // 6) Reset every affected React state slice
     setClients([]);
@@ -2649,10 +2651,9 @@ function AppContent() {
     setAuthPassword("");
     setAuthState("Not connected");
     setSyncState("Offline only");
-    setStoredPin(null);
+    setDeskPinVerifier(null);
     setPinInput("");
     setPinSetup("");
-    setBiometricEnabled(false);
     setIsUnlocked(false);
     setDarkModeEnabled(systemColorScheme === "dark");
     setHapticsEnabledState(true);
@@ -2669,47 +2670,23 @@ function AppContent() {
   }
 
   if (portalClientId) {
-    const activePortalClient: Client = clients.find(
-      (c) => c.id === portalClientId || c.name.toLowerCase() === portalClientId.toLowerCase()
-    ) || {
-      id: portalClientId,
-      name: `Private Investor Mandate (${portalClientId})`,
-      phone: "+91 98200 12345",
-      email: "investor@assetarray.app",
-      category: "HNI",
-      priority: "High",
-      riskProfile: "Moderate Growth",
-      preferredChannel: "Email",
-      watchlist: [],
-      notes: "Investor Portal Client Session",
-      city: "Mumbai",
-      allocation: "Balanced (65:25:10)",
-      reminderDate: todayISO(),
-      lastContact: todayISO(),
-      updateHistory: [],
-      portfolio: [],
-    };
-
     return (
-      <SafeAreaView style={{ flex: 1, backgroundColor: "#030712" }}>
+      <SafeAreaView style={[styles.authScreen, darkModeEnabled ? styles.authScreenDark : null]}>
         <StatusBar style="light" />
-        <InvestorPortalScreen
-          client={activePortalClient}
-          advisorName={authSession?.user?.username ? `${authSession.user.username} Advisory Desk` : "Senior Wealth Advisory Desk"}
-          currencySymbol={activeCurrency === "INR" ? "₹" : activeCurrency}
-          backendEndpoint={cloudSettings.endpoint}
-          authToken={authSession?.accessToken}
-          onExitPortal={() => {
+        <View style={styles.authCard}>
+          <Text style={styles.authTitle}>Investor portal unavailable</Text>
+          <Text style={styles.authText}>Contact your advisor for portfolio information.</Text>
+          <Pressable style={styles.secondaryAction} onPress={() => {
             setPortalClientId(null);
             if (Platform.OS === "web" && typeof window !== "undefined" && window.history) {
               const url = new URL(window.location.href);
-              url.searchParams.delete("portal");
-              url.searchParams.delete("token");
-              url.searchParams.delete("clientId");
+              for (const key of ["portal", "token", "clientId"]) url.searchParams.delete(key);
               window.history.replaceState({}, "", url.pathname + (url.search || ""));
             }
-          }}
-        />
+          }}>
+            <Text style={styles.secondaryActionText}>Back to AssetArray</Text>
+          </Pressable>
+        </View>
       </SafeAreaView>
     );
   }
@@ -2787,7 +2764,6 @@ function AppContent() {
           {Platform.OS === "web" && (
             <View style={{ width: "100%", alignItems: "center", marginBottom: 16 }}>
               <GoogleSignInButton
-                clientId={process.env.EXPO_PUBLIC_GOOGLE_CLIENT_ID || "902530205082-pn6q621bbjfsdvofpp6svsuljss9ekk7.apps.googleusercontent.com"}
                 onSuccess={(idToken) => void handleGoogleLogin(idToken)}
                 onError={(err) => {
                   setAuthState("Google Sign-In failed");
@@ -2918,7 +2894,7 @@ function AppContent() {
                   }
                 >
                   <Text style={{ color: "#E0A84C", fontSize: 11, textDecorationLine: "underline" }}>
-                    ✦ Reset to Production Gateway ({DEFAULT_BACKEND_ENDPOINT})
+                    Reset to configured gateway ({DEFAULT_BACKEND_ENDPOINT})
                   </Text>
                 </Pressable>
               </View>
@@ -2934,8 +2910,8 @@ function AppContent() {
   }
 
   // Workstation Lock Screen (only when logged in and desk explicitly locked)
-  if (!isUnlocked) {
-    const needsSetup = !storedPin;
+  if (!isUnlocked || !deskPinVerifier) {
+    const needsSetup = !deskPinVerifier;
 
     return (
       <SafeAreaView style={[styles.authScreen, darkModeEnabled ? styles.authScreenDark : null]}>
@@ -2984,12 +2960,27 @@ function AppContent() {
             style={styles.authInput}
           />
 
+          {needsSetup ? (
+            <TextInput
+              value={pinConfirmation}
+              onChangeText={setPinConfirmation}
+              placeholder="Confirm PIN"
+              placeholderTextColor="#7f90a8"
+              keyboardType="number-pad"
+              secureTextEntry
+              maxLength={6}
+              style={styles.authInput}
+            />
+          ) : null}
+          {deskPinError ? <Text accessibilityRole="alert" style={styles.authText}>{deskPinError}</Text> : null}
+
           <Pressable
             style={styles.primaryButton}
+            disabled={isSavingDeskPin || isOpeningWorkspace}
             onPress={needsSetup ? () => void setupPinAction() : unlockAction}
           >
             <Text style={styles.primaryButtonText}>
-              {needsSetup ? "Save PIN & Enter" : "Unlock with PIN"}
+              {isOpeningWorkspace ? "Opening workspace…" : isSavingDeskPin ? "Saving PIN…" : needsSetup ? "Save PIN & Enter" : "Unlock with PIN"}
             </Text>
           </Pressable>
 
@@ -3031,6 +3022,69 @@ function AppContent() {
     );
   }
 
+  if (rosterIssue) {
+    const busy = isSyncing || isRetryingRoster;
+    return (
+      <SafeAreaView style={[styles.authScreen, darkModeEnabled ? styles.authScreenDark : null]}>
+        <View style={[styles.authCard, { maxWidth: 480, width: "100%", alignSelf: "center" }]}>
+          <Text style={styles.authTitle}>Recover client roster</Text>
+          <Text accessibilityRole="alert" style={styles.authText}>{rosterIssue.message}</Text>
+          {rosterIssue.replaceable ? (
+            <>
+              <Text style={styles.authText}>Open a verified cloud backup with the passphrase or old PIN used to create it.</Text>
+              <TextInput
+                accessibilityLabel="Backup passphrase or old PIN"
+                placeholder="Backup passphrase or old PIN"
+                placeholderTextColor="#7f90a8"
+                value={recoveryPassphrase}
+                onChangeText={setRecoveryPassphrase}
+                editable={!busy}
+                secureTextEntry
+                style={styles.authInput}
+              />
+              <Pressable accessibilityRole="button" style={styles.primaryButton} disabled={busy || !recoveryPassphrase}
+                onPress={() => void restoreFromCloud(false, recoveryPassphrase)}>
+                <Text style={styles.primaryButtonText}>Review latest backup</Text>
+              </Pressable>
+              <Pressable accessibilityRole="button" style={styles.secondaryAction} disabled={busy || !recoveryPassphrase}
+                onPress={() => void restoreFromCloud(true, recoveryPassphrase)}>
+                <Text style={styles.secondaryActionText}>Review previous backup</Text>
+              </Pressable>
+              {!busy ? <LegacyBackupRecoveryForm theme={theme} onPreview={previewLegacyBackup} /> : null}
+            </>
+          ) : null}
+          <Pressable accessibilityRole="button" style={styles.secondaryAction} disabled={busy}
+            onPress={() => {
+              setIsRetryingRoster(true);
+              void loadAccountCache(cacheScope)
+                .then(() => setSyncState("Local roster check complete."))
+                .catch(() => setSyncState("The saved workspace is still unavailable."))
+                .finally(() => setIsRetryingRoster(false));
+            }}>
+            <Text style={styles.secondaryActionText}>Retry local roster</Text>
+          </Pressable>
+          <Pressable accessibilityRole="button" style={styles.secondaryAction} disabled={busy} onPress={() => void logoutFromBackend()}>
+            <Text style={styles.secondaryActionText}>Sign out</Text>
+          </Pressable>
+          <Text accessibilityLiveRegion="polite" style={styles.authText}>{syncState}</Text>
+        </View>
+        <ConfirmModal
+          visible={pendingConfirm !== null}
+          isDesktop={isDesktop}
+          theme={theme}
+          title={pendingConfirm?.title ?? ""}
+          message={pendingConfirm?.message ?? ""}
+          confirmLabel={pendingConfirm?.confirmLabel ?? "Restore"}
+          onCancel={() => setPendingConfirm(null)}
+          onConfirm={() => {
+            pendingConfirm?.action();
+            setPendingConfirm(null);
+          }}
+        />
+      </SafeAreaView>
+    );
+  }
+
   return (
     <SafeAreaView
       edges={["top", "left", "right"]}
@@ -3040,6 +3094,16 @@ function AppContent() {
         { backgroundColor: theme.colors.background },
       ]}
     >
+      {workspaceSaveErrors.length > 0 ? (
+        <View style={{ padding: 12, backgroundColor: theme.colors.background }}>
+          <Text accessibilityRole="alert" style={{ color: theme.colors.textPrimary }}>
+            Could not save {workspaceSaveErrors.join(", ")}. Keep this page open, check local storage, and retry.
+          </Text>
+          <Pressable accessibilityRole="button" onPress={() => setRosterSaveRetry(current => current + 1)}>
+            <Text style={{ color: theme.colors.textPrimary, textDecorationLine: "underline" }}>Retry workspace save</Text>
+          </Pressable>
+        </View>
+      ) : null}
       <AppShell
         isDesktop={isDesktop}
         theme={theme}
@@ -3053,7 +3117,7 @@ function AppContent() {
         dueClientsCount={dueClients.length}
         isPro={isPro}
         syncStatus={syncState}
-        marketStatus={marketHealthMonitor.getOverallHealth().activeProviders > 0 ? "LIVE" : "SIMULATED"}
+        marketStatus="SIMULATED"
         dataQualityPct={dataQualityReport?.overallScore ?? 0}
         dataQualityTier={dataQualityReport?.overallTier ?? "MISSING"}
         activeCurrency={activeCurrency}
@@ -3064,9 +3128,6 @@ function AppContent() {
         onOpenProModal={() => setIsPaywallVisible(true)}
         onQuickAddClient={openAddModal}
         onQuickBroadcast={() => {
-          if (selectedClientIds.length === 0 && clients.length > 0) {
-            setSelectedClientIds(clients.map((client) => client.id));
-          }
           setIsBroadcastModalOpen(true);
         }}
         onQuickImportStatement={() => setIsOnboardingWizardOpen(true)}
@@ -3085,10 +3146,13 @@ function AppContent() {
       >
             {activeTab === "Dashboard" ? (
         <AdvisorCommandCenter
+          key={cacheScope}
           clients={clients}
           goals={goals}
           theme={theme}
           themeMode={themeMode}
+          reminderRequest={authSession ? async (signal, completeTaskId) =>
+            requestAdvisorPortfolioReminders({ ...await identityReviewSession(signal), completeTaskId }) : undefined}
           onCycleTheme={cycleTheme}
           contentBottomPadding={contentBottomPadding}
           onNavigateTab={(tab, params) => {
@@ -3127,9 +3191,6 @@ function AppContent() {
             }
           }}
           onBroadcastOutreach={() => {
-            if (selectedClientIds.length === 0 && clients.length > 0) {
-              setSelectedClientIds(clients.map((client) => client.id));
-            }
             setIsBroadcastModalOpen(true);
           }}
           onOpenAiCopilot={() => setIsAiCopilotOpen(true)}
@@ -3248,9 +3309,11 @@ function AppContent() {
             aiResearchState={aiResearchState}
             aiResearchResult={aiResearchResult}
             selectedAiClient={selectedAiClient}
-            setSelectedAiClient={setSelectedAiClient}
+            setSelectedAiClient={(client) => {
+              setSelectedAiClient(client);
+              setClientAiRecommendation(null);
+            }}
             runClientAiCoPilot={runClientAiCoPilot}
-            isClientAiLoading={isClientAiLoading}
             clientAiRecommendation={clientAiRecommendation}
             onNavigateTab={(tab, params) => {
               setActiveTab(tab as AppTab);
@@ -3269,16 +3332,12 @@ function AppContent() {
                 setActiveTab(tab as AppTab);
                 if (params?.query) setAiResearchQuery(params.query);
               }}
-              onImportHoldings={handleImportClientHoldings}
+              statementImportGateway={statementImportGateway}
               unifiedPortfolioAnalytics={unifiedPortfolioAnalytics}
               taxReporting={taxReporting}
               isMarketRefreshing={isMarketRefreshing}
               refreshLiveMarketPrices={refreshLiveMarketPrices}
-              marketStatus={
-                marketHealthMonitor.getOverallHealth().activeProviders > 0
-                  ? "LIVE"
-                  : "SIMULATED"
-              }
+              marketStatus="OFFLINE"
               currencyDisplay={currencyDisplay}
               activeModal={portfolioActiveModal}
               onCloseActiveModal={() => setPortfolioActiveModal(null)}
@@ -3387,6 +3446,7 @@ function AppContent() {
             vaultDocumentDraft={vaultDocumentDraft}
             setVaultDocumentDraft={setVaultDocumentDraft}
             saveVaultDocumentDraftAction={saveVaultDocumentDraftAction}
+            onOpenDocumentVault={() => setIsDocumentVaultOpen(true)}
             vaultDocuments={vaultDocuments}
             currencyDisplay={currencyDisplay}
             styles={styles}
@@ -3408,6 +3468,16 @@ function AppContent() {
             clearSelectedClients={clearSelectedClients}
             setIsBroadcastModalOpen={setIsBroadcastModalOpen}
             filteredClients={filteredClients}
+            identityReview={authSession && !rosterIssue ? {
+              scope: cacheScope,
+              clients,
+              load: async signal => loadServerClientIdentities(await identityReviewSession(signal)),
+              changeLink: async (signal, change) => changeClientIdentityLink({ ...await identityReviewSession(signal), change }),
+              requestPortfolioDates: async (signal, linkId, change) =>
+                requestPortfolioEventSharing({ ...await identityReviewSession(signal), linkId, change }),
+              requestPortfolioTotals: async (signal, linkId) =>
+                requestPortfolioComparison({ ...await identityReviewSession(signal), linkId }),
+            } : undefined}
             selectedClientId={selectedClientId}
             setSelectedClientId={setSelectedClientId}
             toggleSelectedClient={toggleSelectedClient}
@@ -3427,7 +3497,7 @@ function AppContent() {
             selectedClientInsights={selectedClientInsights}
             selectedClientMessageDraft={selectedClientMessageDraft}
             selectedClientReportDraft={selectedClientReportDraft}
-            onImportHoldings={handleImportClientHoldings}
+            statementImportGateway={statementImportGateway}
             goals={goals}
             onNavigateTab={(tab, params) => {
               setActiveTab(tab as AppTab);
@@ -3443,6 +3513,8 @@ function AppContent() {
 
         {activeTab === "Settings" ? (
           <SettingsScreen
+            googleLinked={authSession?.user.googleLinked}
+            linkGoogle={authSession ? linkDeskGoogle : undefined}
             theme={theme}
             authState={authState}
             syncState={syncState}
@@ -3460,26 +3532,22 @@ function AppContent() {
             onSetThemeMode={(m) => {
               setThemeMode(m);
               setDarkModeEnabled(m !== "light");
-              void storageService.setSecureItem(THEME_MODE_KEY, m);
-              void storageService.setSecureItem(DARK_MODE_KEY, JSON.stringify(m !== "light"));
+              void saveThemePreference(m);
             }}
             setIsSyncModalOpen={setIsSyncModalOpen}
             syncToCloud={syncToCloud}
             restoreFromCloud={restoreFromCloud}
+            previewLegacyBackup={previewLegacyBackup}
             clearAllLocalData={clearAllLocalData}
             requestConfirm={requestConfirm}
             setIsBroadcastModalOpen={setIsBroadcastModalOpen}
-            broadcastState={broadcastState}
             appVersion={APP_VERSION}
             openPrivacyPolicy={openPrivacyPolicy}
             openTermsAndConditions={openTermsAndConditions}
             contactSupport={contactSupport}
             reportBug={reportBug}
             aiProviderStatus={aiProviderStatus}
-            finnhubConfigured={
-              typeof process !== "undefined" &&
-              Boolean(process.env && process.env.EXPO_PUBLIC_FINNHUB_API_KEY)
-            }
+            finnhubConfigured={finnhubConfigured}
             styles={styles}
           />
         ) : null}
@@ -3562,7 +3630,6 @@ function AppContent() {
         saveCloudSettingsAction={saveCloudSettingsAction}
         isBroadcastModalOpen={isBroadcastModalOpen}
         setIsBroadcastModalOpen={setIsBroadcastModalOpen}
-        runBroadcastCampaign={runBroadcastCampaign}
         broadcastChannel={broadcastChannel}
         setBroadcastChannel={setBroadcastChannel}
         broadcastMessage={broadcastMessage}
@@ -3571,9 +3638,6 @@ function AppContent() {
         selectedClientIds={selectedClientIds}
         setSelectedClientIds={setSelectedClientIds}
         toggleSelectedClient={toggleSelectedClient}
-        broadcastPreview={broadcastPreview}
-        broadcastTargets={broadcastTargets}
-        resolveBroadcastContact={resolveBroadcastContact}
         aboutSheet={aboutSheet}
         setAboutSheet={setAboutSheet}
         isPaywallVisible={isPaywallVisible}
@@ -3585,20 +3649,9 @@ function AppContent() {
         isDocumentVaultOpen={isDocumentVaultOpen}
         setIsDocumentVaultOpen={setIsDocumentVaultOpen}
         selectedClient={selectedClient}
-        onUpdateClientHoldings={(cId, updated) => {
-          setClients((current) =>
-            current.map((c) => (c.id === cId ? { ...c, portfolio: updated } : c))
-          );
-        }}
-      />
-
-      <FirstLoginPinModal
-        visible={isFirstLoginPinSetupOpen}
-        isDesktop={isDesktop}
-        advisorName={authSession?.user?.username || authSession?.user?.email || "Advisor"}
-        theme={theme}
-        onSavePin={handleSaveNewDeskPin}
-        onSkip={() => setIsFirstLoginPinSetupOpen(false)}
+        vaultScope={cacheScope}
+        onSelectVaultClient={setSelectedClientId}
+        statementImportGateway={statementImportGateway}
       />
 
       <ClientOnboardingWizardModal

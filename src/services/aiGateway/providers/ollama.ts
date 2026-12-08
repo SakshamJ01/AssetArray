@@ -47,7 +47,7 @@ export class OllamaProvider implements AiProvider {
     const envModel = env ? env.OLLAMA_MODEL || env.EXPO_PUBLIC_OLLAMA_MODEL : undefined;
     if (envModel) {
       this.resolvedModel = envModel;
-      return this.resolvedModel;
+      return envModel;
     }
     try {
       const res = await fetch(`${this.localBaseUrl}/api/tags`);
@@ -97,7 +97,7 @@ export class OllamaProvider implements AiProvider {
         body: {
           provider: "ollama",
           model: activeModel,
-          query: prompt,
+          query,
           taskType,
           portfolioContext: {
             totalAum: context?.totalAum,
@@ -107,10 +107,10 @@ export class OllamaProvider implements AiProvider {
             topHoldings: context?.topHoldings,
           },
           clientContext: {
-            name: context?.clientName,
+
             riskProfile: context?.riskProfile,
           },
-          macroContext: context?.macroContext,
+
         },
       });
 

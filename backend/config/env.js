@@ -7,6 +7,8 @@
  * Production rejects: wildcard CORS, dev secrets, default admin password.
  */
 
+const { isIP } = require("node:net");
+
 const DEFAULT_DEV_TOKEN_SECRET = "asset-array-dev-secret-change-in-production";
 const DEFAULT_DEV_REFRESH_SECRET = "asset-array-dev-refresh-secret-change-in-production";
 const DEFAULT_ADMIN_PASSWORD = "ChangeMeNow123!";
@@ -14,6 +16,21 @@ const DEFAULT_ADMIN_PASSWORD = "ChangeMeNow123!";
 function get(name, fallback = "") {
   const v = process.env[name];
   return v === undefined || v === null ? fallback : String(v);
+}
+
+function parseTrustedProxyCidrs(value) {
+  if (!value.trim()) return [];
+  return value.split(",").map((entry) => {
+    const cidr = entry.trim();
+    const [address, prefix, extra] = cidr.split("/");
+    const family = isIP(address);
+    const maxPrefix = family === 4 ? 32 : 128;
+    if (!family || extra !== undefined ||
+        (prefix !== undefined && (!/^\d{1,3}$/.test(prefix) || Number(prefix) < 1 || Number(prefix) > maxPrefix))) {
+      throw new Error("TRUSTED_PROXY_CIDRS must contain explicit IP addresses or CIDR ranges.");
+    }
+    return cidr;
+  });
 }
 
 function validateEnv({ strict = process.env.NODE_ENV === "production" } = {}) {
@@ -29,12 +46,16 @@ function validateEnv({ strict = process.env.NODE_ENV === "production" } = {}) {
   const ADMIN_PASSWORD = get("ADMIN_PASSWORD", DEFAULT_ADMIN_PASSWORD);
   const ADMIN_USERNAME = (get("ADMIN_USERNAME", "admin").trim() || "admin");
 
-  if (IS_PRODUCTION && AUTH_REQUIRED) {
-    if (!TOKEN_SECRET || TOKEN_SECRET === DEFAULT_DEV_TOKEN_SECRET || TOKEN_SECRET.length < 32) {
+  if (IS_PRODUCTION) {
+    if (!AUTH_REQUIRED) errors.push("AUTH_REQUIRED cannot be disabled in production.");
+    if (TOKEN_SECRET === DEFAULT_DEV_TOKEN_SECRET || TOKEN_SECRET.trim().length < 32) {
       errors.push("TOKEN_SECRET must be set to a strong random value in production.");
     }
-    if (!REFRESH_SECRET || REFRESH_SECRET === DEFAULT_DEV_REFRESH_SECRET || REFRESH_SECRET.length < 32) {
+    if (REFRESH_SECRET === DEFAULT_DEV_REFRESH_SECRET || REFRESH_SECRET.trim().length < 32) {
       errors.push("REFRESH_SECRET must be set to a strong random value in production.");
+    }
+    if (TOKEN_SECRET && TOKEN_SECRET === REFRESH_SECRET) {
+      errors.push("TOKEN_SECRET and REFRESH_SECRET must be distinct in production.");
     }
     if (!MONGO_URI) {
       errors.push("MONGO_URI (or MONGODB_URI) is required in production.");
@@ -60,4 +81,6 @@ function validateEnv({ strict = process.env.NODE_ENV === "production" } = {}) {
   };
 }
 
-module.exports = { validateEnv, DEFAULT_DEV_TOKEN_SECRET, DEFAULT_DEV_REFRESH_SECRET, DEFAULT_ADMIN_PASSWORD };
+module.exports = {
+  validateEnv, parseTrustedProxyCidrs, DEFAULT_DEV_TOKEN_SECRET, DEFAULT_DEV_REFRESH_SECRET, DEFAULT_ADMIN_PASSWORD,
+};

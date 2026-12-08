@@ -1,5 +1,7 @@
 # AssetArray 4.0 — Executive Summary & Blueprint Overview
 
+> Historical blueprint for AssetArray 4.0. The [release verification record](../release-verification.md) covers current availability and deployment evidence.
+
 ```
 ========================================================================================
 ASSETARRAY 4.0 — INSTITUTIONAL ADVISOR PLATFORM BLUEPRINT

@@ -22,7 +22,7 @@ export interface TaxRuleSet {
   effectiveFrom: string;
   effectiveTo: string;
   source: string;
-  lastVerified: string;
+  lastVerified: string | null;
   rates: StatutoryTaxRates;
   holdingPeriodRules: HoldingPeriodRule[];
 }

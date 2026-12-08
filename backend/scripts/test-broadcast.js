@@ -21,35 +21,14 @@ async function testBroadcast() {
 
     const token = loginData.accessToken;
 
-    console.log("\n2. Sending test bulk notification campaign...");
+    console.log("\n2. Preparing a synthetic campaign...");
     const campaignPayload = {
-      ownerName: "Sophia Chen (Private Wealth)",
       channel: "Preferred",
-      message: "Q3 Asset Allocation Rebalancing Briefing is ready for your review.",
-      clients: [
-        {
-          id: "client-1",
-          name: "Marcus Vance",
-          phone: "+1 (555) 019-2834",
-          email: "marcus@vancecap.com",
-          preferredChannel: "WhatsApp",
-        },
-        {
-          id: "client-2",
-          name: "Sophia Chen",
-          phone: "+1 (555) 018-9281",
-          email: "sophia.chen@apexholdings.sg",
-          preferredChannel: "Email",
-        },
-        {
-          id: "client-3",
-          name: "Elena Rostova",
-          phone: "+44 20 7946 0912",
-          email: "elena@rostovafamily.ch",
-          preferredChannel: "SMS",
-        },
+      requestId: require("node:crypto").randomUUID(),
+      recipients: [
+        { clientId: "fixture-email", channel: "Email", ready: true },
+        { clientId: "fixture-missing", channel: "Preferred", ready: false },
       ],
-      createdAt: new Date().toISOString(),
     };
 
     const broadcastRes = await fetch("http://localhost:4000/api/broadcast", {
@@ -82,7 +61,7 @@ async function testBroadcast() {
     console.log(`Retrieved ${campaigns.length} campaign(s) from history.`);
     console.log("Latest campaign in history:", JSON.stringify(campaigns[0], null, 2));
 
-    console.log("\n>>> BULK NOTIFICATION CAMPAIGN IS FULLY OPERATIONAL! <<<");
+    console.log("\n>>> SYNTHETIC CAMPAIGN PREPARATION AND HISTORY PASSED <<<");
   } catch (err) {
     console.error("Test failed:", err);
     process.exit(1);

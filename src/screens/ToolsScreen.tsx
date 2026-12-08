@@ -111,6 +111,7 @@ export interface ToolsScreenProps {
     }>
   >;
   saveVaultDocumentDraftAction: () => void;
+  onOpenDocumentVault: () => void;
   vaultDocuments: Array<{
     id: string;
     clientName: string;
@@ -173,6 +174,7 @@ export const ToolsScreen: React.FC<ToolsScreenProps> = React.memo(({
   vaultDocumentDraft,
   setVaultDocumentDraft,
   saveVaultDocumentDraftAction,
+  onOpenDocumentVault,
   vaultDocuments,
   currencyDisplay,
   styles,
@@ -762,10 +764,13 @@ export const ToolsScreen: React.FC<ToolsScreenProps> = React.memo(({
       <View style={styles.dualColumn}>
         <View style={styles.column}>
           <View style={styles.panel}>
-            <Text style={styles.panelTitle}>Document vault</Text>
+            <Text style={styles.panelTitle}>Document references</Text>
             <Text style={styles.panelSubtitle}>
-              Secure document metadata storage for reports, KYC, tax files, and review packs.
+              Record filenames held elsewhere. Open the client vault to store a PDF on this device.
             </Text>
+            <Pressable style={styles.goldButton} onPress={onOpenDocumentVault}>
+              <Text style={styles.goldButtonText}>Open client document vault</Text>
+            </Pressable>
             <TextInput
               value={vaultDocumentDraft.clientName}
               onChangeText={(value) =>
@@ -811,13 +816,13 @@ export const ToolsScreen: React.FC<ToolsScreenProps> = React.memo(({
               })}
             </View>
             <Pressable style={styles.goldButton} onPress={saveVaultDocumentDraftAction}>
-              <Text style={styles.goldButtonText}>Add to Vault</Text>
+              <Text style={styles.goldButtonText}>Save reference</Text>
             </Pressable>
             {(vaultDocuments || []).length === 0 ? (
               <View style={styles.emptyState}>
-                <Text style={styles.emptyTitle}>Vault is empty</Text>
+                <Text style={styles.emptyTitle}>No document references</Text>
                 <Text style={styles.emptyText}>
-                  Store report, KYC, tax, and review document entries here.
+                  Keep filenames for reports, KYC, tax, and review documents here.
                 </Text>
               </View>
             ) : (
@@ -825,7 +830,7 @@ export const ToolsScreen: React.FC<ToolsScreenProps> = React.memo(({
                 <View key={doc.id} style={styles.analyticsListCard}>
                   <Text style={styles.clientName}>{doc.fileName}</Text>
                   <Text style={styles.clientMeta}>
-                    {doc.clientName} | {doc.category} | {doc.status}
+                    {doc.clientName} | {doc.category} | Reference
                   </Text>
                   <Text style={styles.clientSubMeta}>{doc.date}</Text>
                 </View>

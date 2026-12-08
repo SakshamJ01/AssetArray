@@ -26,7 +26,7 @@ describe("Security, Vault Encryption & Auth Audit Suite", () => {
 
     const encryptedEnvelope = encryptPayload(sensitiveData, pinSecret);
     expect(encryptedEnvelope).toBeDefined();
-    expect(encryptedEnvelope.startsWith("AA1.")).toBe(true);
+    expect(encryptedEnvelope.startsWith("AA2.")).toBe(true);
     expect(encryptedEnvelope).not.toContain("Saksham Jain");
 
     const decryptedData = decryptPayload<typeof sensitiveData>(encryptedEnvelope, pinSecret);

@@ -1,3 +1,4 @@
+import { selectPublicQuery } from "../../backend/aiPublicQuery";
 import React, { useState, useRef, useEffect, useMemo } from "react";
 import {
   ActivityIndicator,
@@ -60,11 +61,6 @@ const CLIENT_QUICK_PROMPTS = [
     id: "summarize_client",
     label: "📊 Portfolio Summary",
     prompt: "Provide an executive breakdown of this client's portfolio, asset allocation, and current wealth status citing exact figures.",
-  },
-  {
-    id: "tax_shield",
-    label: "🛡️ Tax Harvest Opportunities",
-    prompt: "Assess tax-loss harvesting potential under Section 70/74 and identify active lots with unrealized losses.",
   },
   {
     id: "rebalance_drift",
@@ -217,9 +213,13 @@ export const AiWealthCopilot: React.FC<AiWealthCopilotProps> = ({
     }
   };
 
-  const handleSend = (textToSend?: string) => {
-    const q = (textToSend || inputText).trim();
+  const handleSend = (textToSend?: string, sendPublic = false) => {
+    let q = (textToSend || inputText).trim();
     if (!q || isLoading) return;
+    if (sendPublic) {
+      try { q = selectPublicQuery(q, true, allClients.map(client => client.name)); }
+      catch (error) { setStreamState("UNAVAILABLE"); setStreamStatusText((error as Error).message); return; }
+    }
 
     const userMsg: AiChatMessage = {
       id: `u-${Date.now()}`,
@@ -296,7 +296,8 @@ export const AiWealthCopilot: React.FC<AiWealthCopilotProps> = ({
     streamAiResponse({
       query: q,
       taskType,
-      context: groundedPayload,
+      context: sendPublic ? undefined : groundedPayload,
+      publicProvider: sendPublic ? "openrouter" : undefined,
       accessToken,
       endpoint,
       onUnauthorized,
@@ -339,21 +340,21 @@ export const AiWealthCopilot: React.FC<AiWealthCopilotProps> = ({
         setStreamState("COMPLETED");
         setStreamStatusText(`AI Complete · ${meta.model} · ${durationSec}s`);
       },
-      onError: () => {
+      onError: (error) => {
         setMessages((prev) =>
           prev.map((m) =>
             m.id === aiMsgId
               ? {
                   ...m,
                   isStreaming: false,
-                  text: m.text || "AI temporarily unavailable. Verified portfolio data remains active.",
+                  text: m.text || error.message,
                 }
               : m
           )
         );
         setIsLoading(false);
         setStreamState("UNAVAILABLE");
-        setStreamStatusText("AI unavailable · 1 retry failed");
+        setStreamStatusText("AI unavailable");
       },
     });
   };
@@ -915,6 +916,12 @@ export const AiWealthCopilot: React.FC<AiWealthCopilotProps> = ({
               )}
             </ScrollView>
 
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 8, padding: 10 }}>
+              <Text style={{ flex: 1, color: theme.colors.textSecondary }}>For public topics, send the question to OpenRouter.</Text>
+              <Pressable accessibilityRole="button" onPress={() => handleSend(undefined, true)} disabled={isLoading || !inputText.trim()}>
+                <Text style={{ color: theme.colors.brand }}>Send public question</Text>
+              </Pressable>
+            </View>
             {/* Input Bar */}
             <View
               style={[
@@ -962,7 +969,7 @@ export const AiWealthCopilot: React.FC<AiWealthCopilotProps> = ({
                   },
                 ]}
               >
-                <Text style={styles.sendBtnText}>Send</Text>
+                <Text style={styles.sendBtnText}>Ask on device</Text>
               </Pressable>
             </View>
           </View>

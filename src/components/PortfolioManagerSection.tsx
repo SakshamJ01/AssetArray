@@ -1,6 +1,7 @@
 import React from "react";
 import { Pressable, Text, View } from "react-native";
 import { Client, PortfolioHolding } from "../types/wealth";
+import { readFixedIncomeTerms } from "../../backend/portfolios/fixedIncomeTerms";
 
 export interface PortfolioManagerSectionProps {
   selectedClient: Client | null;
@@ -105,6 +106,7 @@ export const PortfolioManagerSection: React.FC<PortfolioManagerSectionProps> = (
                   const hGainPct = hCost > 0 ? (hGain / hCost) * 100 : 0;
                   const hasPnl = hCost > 0;
                   const isPositive = hGain >= 0;
+                  const terms = holding.assetClass === "Bonds" ? readFixedIncomeTerms(holding.fixedIncomeTerms) : null;
 
                   return (
                     <View key={holding.id} style={styles.holdingCard}>
@@ -122,6 +124,9 @@ export const PortfolioManagerSection: React.FC<PortfolioManagerSectionProps> = (
                       <Text style={styles.holdingMeta}>
                         Class: {holding.assetClass ?? "Stocks"}
                       </Text>
+                      {terms ? <Text style={styles.holdingMeta}>
+                        Maturity {terms.maturityDate ? `${terms.maturityDate} · ${terms.status === "VERIFIED" ? "source verified" : "as recorded"}` : "unknown"}
+                      </Text> : null}
                       <Text style={styles.holdingMeta}>
                         Qty: {holding.quantity || "-"} | Target: {holding.targetWeight || "-"}
                       </Text>

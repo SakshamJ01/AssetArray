@@ -32,14 +32,8 @@ export class DecisionChallengeService {
       );
     }
 
-    // Analyze tax consequences
-    const stcg = snapshot.taxSnapshot?.shortTermLiabilityEst || 0;
-    const ltcg = snapshot.taxSnapshot?.longTermLiabilityEst || 0;
-    if (stcg + ltcg > 0) {
-      counterEvidence.push(
-        `Realizing positions may trigger estimated capital gains tax liabilities of ₹${(stcg + ltcg).toLocaleString('en-IN')}.`
-      );
-      missingInformation.push('Has the client exhausted capital loss set-off pools under Section 70/74 for the current fiscal year?');
+    if (snapshot.taxSnapshot) {
+      missingInformation.push('Have the tax consequences been reviewed by a qualified professional?');
     }
 
     // Formulate probing fiduciary questions

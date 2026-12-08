@@ -2,7 +2,6 @@ import { Client, CommitteeMemoResult } from "../types/wealth";
 import { calculateAttribution, STANDARD_BENCHMARKS } from "./attribution";
 import { calculateInstitutionalHealthScore } from "./health";
 import { simulateScenario, PRESET_SCENARIOS } from "./scenarioEngine";
-import { generateInstitutionalTaxReport } from "./tax";
 import { sanitizeForAI } from "./ai/aiSanitizer";
 
 export const COMMITTEE_MEMO_METHODOLOGY_VERSION = "ic-memo-grounded-v1.1";
@@ -68,11 +67,6 @@ export function generateCommitteeMemo(client: Client): GroundedCommitteeMemoResu
     PRESET_SCENARIOS.TECH_CORRECTION,
     client.id
   );
-  const tax = generateInstitutionalTaxReport(
-    holdings,
-    { shortTerm: 0, longTerm: 0 },
-    client.id
-  );
 
   // Build rigorous source citations
   const sourceCitations: SourceMetricCitation[] = [
@@ -105,11 +99,6 @@ export function generateCommitteeMemo(client: Client): GroundedCommitteeMemoResu
       statement: `Macro scenario projected impact of ${stress.percentChange >= 0 ? "+" : ""}${stress.percentChange}%`,
       sourceMetric: "stressTest.percentChange",
       value: stress.percentChange,
-    },
-    {
-      statement: `Identified harvestable loss of ₹${Math.round(tax.totalHarvestableLoss).toLocaleString("en-IN")}`,
-      sourceMetric: "taxHarvesting.totalHarvestableLoss",
-      value: tax.totalHarvestableLoss,
     },
   ];
 
@@ -146,11 +135,6 @@ export function generateCommitteeMemo(client: Client): GroundedCommitteeMemoResu
 
   const fiduciaryRecommendations: string[] = [
     ...health.recommendations,
-    ...(tax.totalHarvestableLoss > 0
-      ? [
-          `Execute tax-loss harvesting on ${tax.harvestCandidates.filter((c) => c.isLossHarvestCandidate).length} identified positions to unlock ₹${Math.round(tax.estimatedImmediateTaxSavings).toLocaleString("en-IN")} in estimated capital gains tax impact (Sec 111A/112A).`,
-        ]
-      : []),
     `Maintain scheduled rebalancing discipline within +/- 3% band of ${riskProfile} mandate.`,
   ];
 

@@ -1,5 +1,7 @@
 # AssetArray v3.1 Release Notes — Institutional Hardening, Accuracy & Production Readiness
 
+> Historical v3.1 notes. For current tax feature availability and the release evidence, see the [release verification record](release-verification.md).
+
 **Release Version**: `3.1.0`  
 **Target Environments**: Cross-Platform Web (SPA), iOS, Android, Node.js API  
 **Status**: Production Verified  

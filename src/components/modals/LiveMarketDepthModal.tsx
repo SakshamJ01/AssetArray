@@ -1,13 +1,11 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
-  Alert,
   Modal,
   Platform,
   Pressable,
   ScrollView,
   StyleSheet,
   Text,
-  TextInput,
   useWindowDimensions,
   View,
 } from "react-native";
@@ -23,12 +21,6 @@ export interface LiveMarketDepthModalProps {
   onClose: () => void;
   theme: AppTheme;
   symbol: string | null;
-  onExecuteTrade?: (order: {
-    symbol: string;
-    side: "BUY" | "SELL";
-    price: number;
-    quantity: number;
-  }) => void;
 }
 
 export const LiveMarketDepthModal: React.FC<LiveMarketDepthModalProps> = (props) => {
@@ -41,7 +33,6 @@ const LiveMarketDepthModalContent: React.FC<LiveMarketDepthModalProps> = ({
   onClose,
   theme,
   symbol,
-  onExecuteTrade,
 }) => {
   const { width: windowWidth } = useWindowDimensions();
   const isMobile = windowWidth < 768;
@@ -54,12 +45,9 @@ const LiveMarketDepthModalContent: React.FC<LiveMarketDepthModalProps> = ({
   const brandColor = theme.colors.brand || "#E0A84C";
 
   const [instrument, setInstrument] = useState<LiveInstrument | null>(null);
-  const [orderQty, setOrderQty] = useState<string>("50");
-  const [orderSuccessMsg, setOrderSuccessMsg] = useState<string | null>(null);
   const [priceFlash, setPriceFlash] = useState<"up" | "down" | null>(null);
   const [algoModalVisible, setAlgoModalVisible] = useState<boolean>(false);
   const flashTimerRef = useRef<any>(null);
-  const orderTimerRef = useRef<any>(null);
 
   // Subscribe to live market updates for this symbol
   useEffect(() => {
@@ -85,7 +73,6 @@ const LiveMarketDepthModalContent: React.FC<LiveMarketDepthModalProps> = ({
     return () => {
       unsubscribe();
       if (flashTimerRef.current) clearTimeout(flashTimerRef.current);
-      if (orderTimerRef.current) clearTimeout(orderTimerRef.current);
     };
   }, [visible, symbol]);
 
@@ -111,30 +98,6 @@ const LiveMarketDepthModalContent: React.FC<LiveMarketDepthModalProps> = ({
     (instrument.depth.totalBidQty / totalVolumeInDepth) * 100
   );
   const sellRatio = 100 - buyRatio;
-
-  const handleOrder = (side: "BUY" | "SELL") => {
-    const qty = parseInt(orderQty, 10) || 1;
-    if (onExecuteTrade) {
-      onExecuteTrade({
-        symbol: instrument.symbol,
-        side,
-        price: instrument.price,
-        quantity: qty,
-      });
-    }
-
-    const totalVal = (qty * instrument.price).toFixed(2);
-    setOrderSuccessMsg(
-      `✓ Executed ${side} ${qty} shares of ${instrument.symbol} @ ${currencySymbol}${instrument.price.toFixed(
-        2
-      )} (Total: ${currencySymbol}${totalVal})`
-    );
-
-    if (orderTimerRef.current) clearTimeout(orderTimerRef.current);
-    orderTimerRef.current = setTimeout(() => {
-      setOrderSuccessMsg(null);
-    }, 3000);
-  };
 
   // Sparkline tick points with responsive width
   const ticks = instrument.tickHistory;
@@ -445,7 +408,7 @@ const LiveMarketDepthModalContent: React.FC<LiveMarketDepthModalProps> = ({
                     { color: isDark ? "#F8FAFC" : theme.colors.textPrimary },
                   ]}
                 >
-                  Level 2 Market Depth (Live Orders)
+                  Simulated Level 2 Market Depth
                 </Text>
                 <View style={styles.depthRatioWrap}>
                   <Text style={[styles.ratioBuyText, { color: "#10B981" }]}>
@@ -531,7 +494,7 @@ const LiveMarketDepthModalContent: React.FC<LiveMarketDepthModalProps> = ({
               </View>
             </View>
 
-            {/* Quick Trade / Execution Terminal */}
+            {/* Order simulation */}
             <View
               style={[
                 styles.tradeCard,
@@ -551,74 +514,8 @@ const LiveMarketDepthModalContent: React.FC<LiveMarketDepthModalProps> = ({
                   { color: isDark ? "#F8FAFC" : theme.colors.textPrimary },
                 ]}
               >
-                Fiduciary Order Execution Desk
+                Broker trading unavailable
               </Text>
-
-              <View style={[styles.tradeInputRow, isMobile && { flexDirection: "column", gap: 10 }]}>
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.tradeInputLabel}>Quantity (Shares)</Text>
-                  <TextInput
-                    style={[
-                      styles.tradeInput,
-                      {
-                        color: isDark ? "#F8FAFC" : theme.colors.textPrimary,
-                        backgroundColor: isDark
-                          ? "rgba(255, 255, 255, 0.05)"
-                          : "rgba(15, 23, 42, 0.04)",
-                        borderColor: isDark
-                          ? "rgba(255, 255, 255, 0.12)"
-                          : "rgba(15, 23, 42, 0.12)",
-                      },
-                    ]}
-                    keyboardType="numeric"
-                    value={orderQty}
-                    onChangeText={setOrderQty}
-                  />
-                </View>
-
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.tradeInputLabel}>Order Type</Text>
-                  <View
-                    style={[
-                      styles.orderTypeBadge,
-                      {
-                        backgroundColor: isDark
-                          ? "rgba(255, 255, 255, 0.05)"
-                          : "rgba(15, 23, 42, 0.04)",
-                      },
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.orderTypeText,
-                        { color: isDark ? "#F8FAFC" : theme.colors.textPrimary },
-                      ]}
-                    >
-                      MARKET (LTP {currencySymbol}
-                      {instrument.price.toFixed(2)})
-                    </Text>
-                  </View>
-                </View>
-              </View>
-
-              <View style={[styles.actionBtnRow, isMobile && { flexDirection: "column", gap: 8 }]}>
-                <Pressable
-                  onPress={() => handleOrder("BUY")}
-                  style={[styles.tradeBtn, { backgroundColor: "#10B981" }, isMobile && { width: "100%", alignItems: "center" }]}
-                >
-                  <Text style={styles.tradeBtnText}>
-                    BUY {instrument.symbol}
-                  </Text>
-                </Pressable>
-                <Pressable
-                  onPress={() => handleOrder("SELL")}
-                  style={[styles.tradeBtn, { backgroundColor: "#EF4444" }, isMobile && { width: "100%", alignItems: "center" }]}
-                >
-                  <Text style={styles.tradeBtnText}>
-                    SELL {instrument.symbol}
-                  </Text>
-                </Pressable>
-              </View>
 
               <Pressable
                 onPress={() => setAlgoModalVisible(true)}
@@ -631,15 +528,10 @@ const LiveMarketDepthModalContent: React.FC<LiveMarketDepthModalProps> = ({
                 ]}
               >
                 <Text style={styles.algoLaunchBtnText}>
-                  ⚡ Launch Institutional Algo Slicer (TWAP / VWAP / Iceberg)
+                  Open algorithmic order simulation
                 </Text>
               </Pressable>
 
-              {orderSuccessMsg && (
-                <View style={styles.successToast}>
-                  <Text style={styles.successToastText}>{orderSuccessMsg}</Text>
-                </View>
-              )}
             </View>
           </ScrollView>
         </View>
@@ -653,7 +545,6 @@ const LiveMarketDepthModalContent: React.FC<LiveMarketDepthModalProps> = ({
           theme={theme}
           initialSymbol={instrument.symbol}
           initialPrice={instrument.price}
-          initialQuantity={Math.max(1, parseInt(orderQty, 10) || 50)}
           initialSide="BUY"
           clientRefToken="DESK-TRADER"
         />
@@ -963,51 +854,6 @@ const styles = StyleSheet.create({
     fontWeight: "800",
     marginBottom: 12,
   },
-  tradeInputRow: {
-    flexDirection: "row",
-    gap: 12,
-    marginBottom: 12,
-  },
-  tradeInputLabel: {
-    fontSize: 10,
-    fontWeight: "700",
-    color: "#94A3B8",
-    marginBottom: 4,
-  },
-  tradeInput: {
-    borderWidth: 1,
-    borderRadius: 8,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    fontSize: 13,
-    fontWeight: "700",
-  },
-  orderTypeBadge: {
-    borderRadius: 8,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    justifyContent: "center",
-  },
-  orderTypeText: {
-    fontSize: 11,
-    fontWeight: "800",
-  },
-  actionBtnRow: {
-    flexDirection: "row",
-    gap: 12,
-  },
-  tradeBtn: {
-    flex: 1,
-    paddingVertical: 12,
-    borderRadius: 8,
-    alignItems: "center",
-  },
-  tradeBtnText: {
-    color: "#FFFFFF",
-    fontSize: 13,
-    fontWeight: "800",
-    letterSpacing: 0.5,
-  },
   algoLaunchBtn: {
     borderWidth: 1,
     borderRadius: 8,
@@ -1021,19 +867,5 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: "800",
     letterSpacing: 0.3,
-  },
-  successToast: {
-    backgroundColor: "rgba(16, 185, 129, 0.15)",
-    borderWidth: 1,
-    borderColor: "rgba(16, 185, 129, 0.35)",
-    borderRadius: 8,
-    padding: 10,
-    marginTop: 12,
-  },
-  successToastText: {
-    color: "#10B981",
-    fontSize: 11,
-    fontWeight: "700",
-    textAlign: "center",
   },
 });

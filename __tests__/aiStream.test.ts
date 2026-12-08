@@ -11,7 +11,7 @@ describe("AI Streaming Proxy & Grounded RAG Client", () => {
       const chunks = [
         `data: {"token": "Executive brief for "}\n\n`,
         `data: {"token": "${clientName}. "}\n\n`,
-        `data: {"token": "Tax analysis under Section 70/74. "}\n\n`,
+        `data: {"token": "Equity market context. "}\n\n`,
         `data: {"token": "Attribution alpha model result. "}\n\n`,
         `data: {"done": true, "model": "gemini-2.5-flash", "groundedAt": "2026-09-05T20:00:00.000Z"}\n\n`,
       ];
@@ -44,7 +44,8 @@ describe("AI Streaming Proxy & Grounded RAG Client", () => {
 
     await new Promise<void>((resolve) => {
       streamAiResponse({
-        query: "What is the desk health overview?",
+        query: "What factors influence equity markets?",
+        publicProvider: "gemini",
         taskType: "briefing",
         context: {
           clientName: "Alpha Capital Mandate",
@@ -64,34 +65,24 @@ describe("AI Streaming Proxy & Grounded RAG Client", () => {
 
     expect(tokens.length).toBeGreaterThanOrEqual(4);
     const fullText = tokens.join("");
-    expect(fullText).toContain("Alpha Capital Mandate");
+    expect(fullText).toContain("Client Mandate");
+    expect(fullText).not.toContain("Alpha Capital Mandate");
     expect(completedModel).toBe("gemini-2.5-flash");
   });
 
-  it("grounds tax analytics inquiries in statutory framework", async () => {
-    const tokens: string[] = [];
-
-    await new Promise<void>((resolve) => {
-      streamAiResponse({
-        query: "Review tax harvesting opportunities under Section 70/74",
-        taskType: "tax_analytics",
-        context: {
-          clientName: "Rahul Mehta Family Trust",
-          totalAum: 4800000,
-          taxLossAvailable: 25000,
-        },
-        onToken: (t) => {
-          tokens.push(t);
-        },
-        onComplete: () => {
-          resolve();
-        },
-      });
+  it("marks tax analytics unavailable without requesting an AI provider", async () => {
+    const onToken = jest.fn();
+    const onError = jest.fn();
+    await streamAiResponse({
+      query: "Review tax harvesting opportunities under Section 70/74",
+      taskType: "tax_analytics",
+      onToken,
+      onError,
     });
-
-    const text = tokens.join("");
-    expect(text).toContain("Tax");
-    expect(text).toContain("Section 70");
+    expect(onToken).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledWith(expect.objectContaining({
+      message: expect.stringContaining("unavailable pending review"),
+    }));
   });
 
   it("handles portfolio attribution requests with Brinson-Fachler grounding", async () => {
@@ -100,6 +91,7 @@ describe("AI Streaming Proxy & Grounded RAG Client", () => {
     await new Promise<void>((resolve) => {
       streamAiResponse({
         query: "Explain active alpha attribution",
+        publicProvider: "gemini",
         taskType: "portfolio_attribution",
         context: {
           clientName: "Siddharth Verma",
@@ -117,6 +109,7 @@ describe("AI Streaming Proxy & Grounded RAG Client", () => {
 
     const text = tokens.join("");
     expect(text).toContain("Attribution");
-    expect(text).toContain("Siddharth Verma");
+    expect(text).toContain("Client Mandate");
+    expect(text).not.toContain("Siddharth Verma");
   });
 });

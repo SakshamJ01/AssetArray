@@ -5,7 +5,6 @@
  */
 
 import { AiProvider, AiStreamCallbacks, AiTaskType, ProviderStatus, StreamContextPayload } from "../types";
-import { buildTaskPrompt } from "../schemas";
 import { fetchBackendStream } from "./backendStream";
 
 export class GeminiProvider implements AiProvider {
@@ -33,7 +32,7 @@ export class GeminiProvider implements AiProvider {
     taskType: AiTaskType,
     context: StreamContextPayload | undefined,
     callbacks: AiStreamCallbacks,
-    options?: { timeoutMs?: number; signal?: AbortSignal; accessToken?: string | null; endpoint?: string; onUnauthorized?: () => Promise<string | null> }
+    options?: { timeoutMs?: number; signal?: AbortSignal; accessToken?: string | null; endpoint?: string; onUnauthorized?: () => Promise<string | null>; publicResearchConfirmed?: boolean }
   ): Promise<void> {
     const timeout = options?.timeoutMs || 15000;
     const controller = new AbortController();
@@ -42,7 +41,7 @@ export class GeminiProvider implements AiProvider {
     callbacks.onStateChange?.("CONNECTING", "Establishing connection to Gemini model via secure backend proxy...");
 
     try {
-      const prompt = buildTaskPrompt(query, taskType, context);
+
       const modelName = taskType === "DEEP_RESEARCH" ? "gemini-2.5-pro" : "gemini-2.5-flash";
 
       callbacks.onStateChange?.("STREAMING", `Streaming from ${modelName}...`);
@@ -53,22 +52,11 @@ export class GeminiProvider implements AiProvider {
         endpoint: options?.endpoint,
         onUnauthorized: options?.onUnauthorized,
         signal: options?.signal || controller.signal,
+        publicResearchConfirmed: options?.publicResearchConfirmed,
         body: {
           provider: "gemini",
-          query: prompt,
+          query,
           taskType,
-          portfolioContext: {
-            totalAum: context?.totalAum,
-            healthScore: context?.healthScore,
-            criticalAlertsCount: context?.criticalAlertsCount,
-            taxLossAvailable: context?.taxLossAvailable,
-            topHoldings: context?.topHoldings,
-          },
-          clientContext: {
-            name: context?.clientName,
-            riskProfile: context?.riskProfile,
-          },
-          macroContext: context?.macroContext,
         },
       });
 

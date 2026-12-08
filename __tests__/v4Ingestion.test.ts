@@ -4,10 +4,19 @@
 
 import { runIngestionPipeline, clearIngestionMemory } from "../src/services/v4/ingestion/ingestionPipeline";
 import { normalizeRawRecord } from "../src/services/v4/normalization/normalizer";
+import { computeSourceFingerprint } from "../src/services/v4/ingestion/fingerprint";
+import { createHash } from "node:crypto";
 
 describe("V4 PHASE 2 — INGESTION PIPELINE SUITE", () => {
   beforeEach(() => {
     clearIngestionMemory();
+  });
+
+  test("portable SHA-256 preserves historical UTF-8 ingestion fingerprints", () => {
+    for (const content of ["  ₹ value and हिन्दी  ", "invalid byte surrogate \uD800"]) {
+      const historical = createHash("sha256").update(`firm-a::BROKER_CSV::${content.trim()}`).digest("hex");
+      expect(computeSourceFingerprint(" firm-a ", "broker_csv", content)).toBe(historical);
+    }
   });
 
   test("1. Ingests valid CSV input and normalizes into canonical records", () => {

@@ -11,7 +11,7 @@ export interface HistoricalPricePoint {
   timestamp: number;
   date: string;
   close: number;
-  volume: number;
+  volume?: number;
 }
 
 export interface MarketDataProvider {

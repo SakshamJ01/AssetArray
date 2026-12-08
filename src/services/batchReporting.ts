@@ -18,7 +18,7 @@ export interface BatchReportItem {
   healthStatus: string;
   maxDrift: number;
   rebalanceRecommended: boolean;
-  harvestableTaxSavings: number;
+  harvestableTaxSavings: number | null;
   attributionAlphaBps: number;
   lastReviewDate: string;
 }
@@ -30,7 +30,7 @@ export interface FirmWideReviewPackage {
   totalFirmAum: number;
   averageHealthScore: number;
   clientsNeedingRebalance: number;
-  totalHarvestableTaxShield: number;
+  totalHarvestableTaxShield: number | null;
   reports: BatchReportItem[];
   csvExport: string;
   markdownSummary: string;
@@ -48,9 +48,9 @@ export function generateFirmWideReviewPackage(clients: Client[]): FirmWideReview
       totalFirmAum: 0,
       averageHealthScore: 0,
       clientsNeedingRebalance: 0,
-      totalHarvestableTaxShield: 0,
+      totalHarvestableTaxShield: null,
       reports: [],
-      csvExport: "Client ID,Client Name,Category,Risk Profile,Total AUM (INR),Health Score,Rebalance Needed,Tax Shield (INR)\n",
+      csvExport: "Client ID,Client Name,Category,Risk Profile,Total AUM (INR),Health Score,Rebalance Needed,Tax Estimate\n",
       markdownSummary: "# FIRM-WIDE ADVISORY REVIEW\n\n*No clients found in active roster.*",
     };
   }
@@ -59,7 +59,6 @@ export function generateFirmWideReviewPackage(clients: Client[]): FirmWideReview
   let totalFirmAum = 0;
   let totalHealthSum = 0;
   let clientsNeedingRebalance = 0;
-  let totalHarvestableTaxShield = 0;
 
   clients.forEach((client) => {
     const rawList = client.portfolio || (client as any).holdings || [];
@@ -95,7 +94,6 @@ export function generateFirmWideReviewPackage(clients: Client[]): FirmWideReview
 
     const isRebalNeeded = rebal.isRebalanceRecommended;
     if (isRebalNeeded) clientsNeedingRebalance++;
-    totalHarvestableTaxShield += rebal.potentialTaxShield;
     totalHealthSum += health.healthScore;
 
     const alphaBps = Math.round((attrib.totalActiveReturn || 0) * 10000);
@@ -110,7 +108,7 @@ export function generateFirmWideReviewPackage(clients: Client[]): FirmWideReview
       healthStatus: health.grade,
       maxDrift: rebal.maxDrift,
       rebalanceRecommended: isRebalNeeded,
-      harvestableTaxSavings: rebal.potentialTaxShield,
+      harvestableTaxSavings: null,
       attributionAlphaBps: alphaBps,
       lastReviewDate: client.reminderDate || client.lastContact || new Date().toISOString().split("T")[0],
     });
@@ -120,12 +118,12 @@ export function generateFirmWideReviewPackage(clients: Client[]): FirmWideReview
 
   // Generate compliance-ready CSV
   const csvRows = [
-    "Client ID,Client Name,Category,Risk Profile,Total AUM (INR),Health Score,Health Status,Max Drift %,Rebalance Needed,Tax Shield (INR),Attribution Alpha (bps)",
+    "Client ID,Client Name,Category,Risk Profile,Total AUM (INR),Health Score,Health Status,Max Drift %,Rebalance Needed,Tax Estimate,Attribution Alpha (bps)",
   ];
 
   reports.forEach((r) => {
     csvRows.push(
-      `"${r.clientId}","${r.clientName}","${r.category}","${r.riskProfile}",${r.totalAum},${r.healthScore},"${r.healthStatus}",${r.maxDrift},${r.rebalanceRecommended},${r.harvestableTaxSavings},${r.attributionAlphaBps}`
+      `"${r.clientId}","${r.clientName}","${r.category}","${r.riskProfile}",${r.totalAum},${r.healthScore},"${r.healthStatus}",${r.maxDrift},${r.rebalanceRecommended},Unavailable,${r.attributionAlphaBps}`
     );
   });
 
@@ -137,15 +135,15 @@ export function generateFirmWideReviewPackage(clients: Client[]): FirmWideReview
 **Batch ID**: \`${batchId}\`
 **Total Client Roster**: ${clients.length} | **Total Firm AUM**: ₹${(totalFirmAum / 10000000).toFixed(2)} Cr
 **Average Portfolio Health**: ${averageHealthScore}/100 | **Clients Needing Rebalance**: ${clientsNeedingRebalance}
-**Total Actionable Tax Shield**: ₹${totalHarvestableTaxShield.toLocaleString("en-IN")}
+**Tax estimates**: Unavailable
 
 ## Client Risk & Rebalance Matrix
-| Client Name | Category | Risk Profile | AUM (₹) | Health | Rebalance? | Actionable Tax Shield |
+| Client Name | Category | Risk Profile | AUM (₹) | Health | Rebalance? | Tax Estimate |
 |---|---|---|---|:---:|:---:|---|
 ${reports
   .map(
     (r) =>
-      `| ${r.clientName} | ${r.category} | ${r.riskProfile} | ₹${r.totalAum.toLocaleString("en-IN")} | ${r.healthScore} (${r.healthStatus}) | ${r.rebalanceRecommended ? "⚠️ **YES**" : "✅ Balanced"} | ₹${r.harvestableTaxSavings.toLocaleString("en-IN")} |`
+      `| ${r.clientName} | ${r.category} | ${r.riskProfile} | ₹${r.totalAum.toLocaleString("en-IN")} | ${r.healthScore} (${r.healthStatus}) | ${r.rebalanceRecommended ? "⚠️ **YES**" : "✅ Balanced"} | Unavailable |`
   )
   .join("\n")}
 `;
@@ -157,7 +155,7 @@ ${reports
     totalFirmAum: parseFloat(totalFirmAum.toFixed(2)),
     averageHealthScore,
     clientsNeedingRebalance,
-    totalHarvestableTaxShield: parseFloat(totalHarvestableTaxShield.toFixed(2)),
+    totalHarvestableTaxShield: null,
     reports,
     csvExport,
     markdownSummary,
@@ -262,7 +260,7 @@ export interface FirmWideMonthlyReview {
     totalFirmAum: number;
     averageHealthScore: number;
     rebalanceCount: number;
-    harvestableTaxShield: number;
+    harvestableTaxShield: number | null;
   };
 }
 

@@ -4,8 +4,9 @@ import { marketNewsService } from "../src/services/market/newsFeed";
 
 describe("Market Data Provider, Custodian Aggregator & News Services", () => {
   describe("UnifiedMarketProvider", () => {
-    it("fetches quotes for common instruments with fallback resilience", async () => {
-      const quote = await unifiedMarketProvider.getQuote("NIFTY 50");
+    it("requires explicit demo mode before serving synthetic NIFTY prices", async () => {
+      expect((await unifiedMarketProvider.getQuote("NIFTY 50")).price).toBeUndefined();
+      const quote = await unifiedMarketProvider.getQuote("NIFTY 50", true);
       expect(quote).toBeDefined();
       expect(quote.symbol).toBe("NIFTY 50");
       expect(typeof quote.price).toBe("number");
@@ -13,6 +14,7 @@ describe("Market Data Provider, Custodian Aggregator & News Services", () => {
     });
 
     it("fetches sector performance breakdown in demo/simulation mode", async () => {
+      expect(await unifiedMarketProvider.getSectorPerformance()).toEqual([]);
       const sectors = await unifiedMarketProvider.getSectorPerformance(true);
       expect(Array.isArray(sectors)).toBe(true);
       expect(sectors.length).toBeGreaterThanOrEqual(4);

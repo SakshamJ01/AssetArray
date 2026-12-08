@@ -61,13 +61,11 @@ describe("Smart Alerts & Policy Violation Monitor", () => {
     expect(concAlert?.severity).toBe("critical");
   });
 
-  it("detects tax harvesting opportunities above threshold", () => {
+  it("does not promote investment losses into tax harvesting alerts", () => {
     const alerts = evaluateSmartAlerts(mockClients, DEFAULT_ALERT_RULES);
 
     const taxAlert = alerts.find((a) => a.condition === "TAX_HARVEST_WINDOW");
-    expect(taxAlert).toBeDefined();
-    expect(taxAlert?.title).toBe("Tax Harvesting Opportunity");
-    expect(taxAlert?.message).toContain("1,00,000");
+    expect(taxAlert).toBeUndefined();
   });
 
   it("returns empty alerts array when no clients violate rules", () => {

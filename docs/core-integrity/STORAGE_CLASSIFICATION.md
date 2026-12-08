@@ -1,13 +1,15 @@
-# Storage Classification (3.3.x core-integrity)
+# AssetArray storage classification
 
-| Data | Location | Form | Notes |
-|---|---|---|---|
-| PIN | `SecureStore` (native) / web storage + memory | Plaintext secret (unlock gate only, never as crypto key alone) | Web is NOT hardware-backed — explicit warning in `storage.web.ts`. Native fallback is explicit `__insecure_fallback_` namespace, never silent. |
-| Clients / Goals / Messages / Vault | `AsyncStorage` (`asset_array_clients`, `asset_array_goals`, `asset_array_advisor_messages`, `asset_array_vault_documents`) | Plaintext JSON (local-only) | Cloud copy is PBKDF2-encrypted (`pinCrypto.ts` `AA1.` envelope). Local-at-rest encryption is future work — do not store real PII on shared devices without PIN. |
-| Cloud backup ciphertext | Backend `encrypted_sync_blobs` (Mongo) | Opaque ciphertext (`AA1.` PBKDF2 envelope or legacy AES) | Server never sees PIN. Ownership enforced server-side (`ownerId` vs `req.user`). |
-| Auth session (access+refresh) | `SecureStore`/web storage (`asset_array_auth_session`) | Bearer tokens | Short-lived access (15m) + rotating refresh (30d, expiry+revocation checked). Web keeps in same-origin storage — XSS would expose; mitigate with short TTL + logout. |
-| Market snapshots | `AsyncStorage` (`@assetarray_historical_snapshots_v1`) | Plain numbers, capped 2000 | Bulk-read via `getSnapshotCountsByEntity`. Demo seeds only with explicit `isDemo`. |
-| `DEMO_PRO` / billing cache | `AsyncStorage` | Local flag | NEVER authoritative for entitlement. Server-side RevenueCat/entitlement is authoritative. |
-| Cloud settings / PIN salt metadata | Secure storage | Non-secret config | Endpoint allow-list validated (`http/https` only). |
+| Data | Storage | Protection |
+|---|---|---|
+| Desk PIN | Account-scoped device storage | Stores a salted verifier. Enrollment and unlock follow verified account sign-in. |
+| Client roster and holdings, goals, market message, advisor messages, document references | Account-scoped application storage | Valid legacy records are encrypted after desk unlock. New saves use authenticated encryption bound to the account storage key. |
+| Browser Vault PDFs | Account and client storage | Encrypted with the device key. PDF bytes stay on this device. |
+| Saved sign-in session | Browser storage or native secure storage | Access and refresh tokens are encrypted under the device key before persistence. Startup verifies the session against the backend. |
+| Restore journal and roster quarantine | Account-scoped application storage | New journals and quarantine are encrypted. Existing valid restore journals can still be replayed. |
+| Cloud workspace backup | MongoDB | Opaque authenticated AA2 ciphertext for new backups. The user supplies a separate backup passphrase. Original formats remain readable where ownership and provenance are verified. |
+| Market snapshots and preferences | Local application storage | Legacy caches and preferences use their existing formats. Device billing cache remains a display hint. |
 
-Web downgrade is explicit and logged in dev. Native downgrade is namespaced and warned.
+The web key is non-extractable and stored in IndexedDB. This protects against passive inspection of browser storage values. Code executing on the same origin can use the device key. Native key storage uses SecureStore. The desk PIN is an app unlock factor. The device key is independent of the PIN and the cloud backup passphrase.
+
+Valid account-scoped legacy data migrates on unlock. Malformed values and unscoped legacy records are preserved for recovery or ownership review. These retained values may still be plaintext. Keep the browser profile or device key when recovering device-only files.

@@ -12,7 +12,6 @@ import {
 import { AppTheme } from "../../theme";
 import { PortfolioHolding } from "../../types/wealth";
 import { radiusTokens, typographyTokens, semanticStatusColors } from "../../theme/tokens";
-import { StatusBadge } from "../ui/WorkstationPrimitives";
 
 export interface HoldingsTableWorkstationProps {
   holdings: PortfolioHolding[];
@@ -151,7 +150,7 @@ export const HoldingsTableWorkstation: React.FC<HoldingsTableWorkstationProps> =
             <Text style={styles.portfolioTitle}>
               {portfolioName || "Portfolio Holdings Workstation"}
             </Text>
-            <StatusBadge type="LIVE" label="LIVE PRICES" />
+            <Text style={{ color: theme.colors.textSecondary }}>Recorded values</Text>
           </View>
           <Text style={styles.headerMeta}>
             {clientName ? `Client: ${clientName} · ` : ""}

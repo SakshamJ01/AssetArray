@@ -13,7 +13,8 @@ export type TaskSourceType =
   | 'TAX' 
   | 'CLIENT_REVIEW' 
   | 'MANUAL'
-  | 'MEETING_FOLLOW_UP';
+  | 'MEETING_FOLLOW_UP'
+  | 'PORTFOLIO_DATE';
 
 export interface TaskEvidence {
   sourceType: TaskSourceType;
@@ -40,6 +41,7 @@ export interface AdvisorTask {
   ownerUserId: string;
   createdBy: string;
   dueAt?: string;
+  dueTimezone?: string;
   source: TaskSourceType;
   sourceEntityId?: string;
   evidence?: TaskEvidence;

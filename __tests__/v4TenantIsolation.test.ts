@@ -134,6 +134,27 @@ describe("V4 MULTI-TENANCY & TENANT ISOLATION RED-TEAM", () => {
     expect(req3.tenant.firmId).toBe("firm-real");
   });
 
+  test("INVARIANT 6b: Middleware rejects tokens with missing tenant or unknown role claims", () => {
+    const middleware = requireAuth(SECRET, true);
+    for (const claims of [
+      { sub: "u1", username: "advisor1", role: "ADVISOR", type: "access" },
+      { sub: "u1", username: "advisor1", role: "UNKNOWN_ROLE", firmId: "firm-real", type: "access" },
+      { sub: "u1", username: "advisor1", firmId: "firm-real", type: "access" },
+    ]) {
+      const token = authCrypto.signToken(claims, SECRET, 900);
+      const req: any = { headers: { authorization: `Bearer ${token}` } };
+      const res: any = {
+        statusCode: 200,
+        status(code: number) { this.statusCode = code; return this; },
+        json(data: any) { this.data = data; },
+      };
+      let nextCalled = false;
+      middleware(req, res, () => { nextCalled = true; });
+      expect(res.statusCode).toBe(401);
+      expect(nextCalled).toBe(false);
+    }
+  });
+
   test("INVARIANT 7: resolveTenant middleware rejects request without tenant", () => {
     const reqWithoutTenant: any = { user: { id: "u1" } };
     const res: any = {

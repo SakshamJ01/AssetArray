@@ -1,76 +1,59 @@
-/**
- * AssetArray 4.0 — Backend Ingestion API Routes
- * POST /api/v4/ingestion
- * GET /api/v4/ingestion/:id
- */
-
 const express = require("express");
-const { enforceTenantScope } = require("../../auth/middleware");
-const { IngestionModel } = require("./ingestionModel");
-const { auditLogger } = require("../../audit/auditLogger");
+const { requirePermission } = require("../../auth/middleware");
+const { PERMISSIONS } = require("../../auth/rbac");
 
-function createIngestionRouter() {
+function createIngestionRouter(imports) {
   const router = express.Router();
 
-  // POST /api/v4/ingestion
-  router.post("/", async (req, res) => {
+  router.get("/targets", requirePermission(PERMISSIONS.PORTFOLIO_READ), async (req, res) => {
+    const { clientId } = req.query;
+    if (clientId !== undefined && (typeof clientId !== "string" || !clientId.trim() || clientId.length > 200)) {
+      return res.status(400).json({ error: "Invalid client filter." });
+    }
     try {
-      const scope = enforceTenantScope(req, {});
-      const firmId = scope.firmId;
-      const { sourceType, sourceName, rawInput } = req.body;
-
-      if (!sourceType || !rawInput) {
-        return res.status(400).json({ error: "Missing required fields: sourceType and rawInput are required." });
-      }
-
-      // Record ingestion job creation
-      const job = IngestionModel.createJob(
-        {
-          sourceType,
-          sourceName,
-          status: "COMPLETED",
-          completedAt: new Date().toISOString(),
-          recordCounts: {
-            totalRaw: Array.isArray(rawInput) ? rawInput.length : 1,
-            accepted: Array.isArray(rawInput) ? rawInput.length : 1,
-            rejected: 0,
-            unmapped: 0,
-          },
-          createdBy: req.user?.username || "system",
-        },
-        firmId
-      );
-
-      // Log Phase 1 audit event
-      await auditLogger.log({
-        firmId,
-        actorId: req.user?.id || "system",
-        action: "INGESTION_CREATED",
-        entityType: "INGESTION_JOB",
-        entityId: job.jobId,
-        details: { sourceType, sourceName, recordCount: job.recordCounts.totalRaw },
-      });
-
-      return res.status(201).json(job);
-    } catch (err) {
-      return res.status(500).json({ error: err.message });
+      return res.json({ portfolios: await imports.listTargets(req.user, clientId) });
+    } catch (error) {
+      return res.status(error.status || 503).json({ error: error.status ? error.message : "Import targets are unavailable." });
     }
   });
 
-  // GET /api/v4/ingestion/:id
-  router.get("/:id", (req, res) => {
+  router.get("/", requirePermission(PERMISSIONS.PORTFOLIO_READ), async (req, res) => {
+    const { portfolioId } = req.query;
+    if (typeof portfolioId !== "string" || !portfolioId.trim() || portfolioId.length > 200) {
+      return res.status(400).json({ error: "Select a server portfolio." });
+    }
     try {
-      const scope = enforceTenantScope(req, {});
-      const job = IngestionModel.getJobById(req.params.id, scope.firmId);
-      if (!job) {
-        return res.status(404).json({ error: "Ingestion job not found or unauthorized." });
-      }
-      return res.json(job);
-    } catch (err) {
-      return res.status(500).json({ error: err.message });
+      return res.json({ jobs: await imports.listJobs(req.user, portfolioId) });
+    } catch (error) {
+      return res.status(error.status || 503).json({ error: error.status ? error.message : "Import history is unavailable." });
     }
   });
 
+  router.post("/", requirePermission(PERMISSIONS.PORTFOLIO_WRITE), async (req, res) => {
+    try {
+      const { job, replayed } = await imports.stage(req.user, req.get("Idempotency-Key"), req.body || {});
+      return res.status(replayed ? 200 : 201).json(job);
+    } catch (error) {
+      return res.status(error.status || 503).json({ error: error.status ? error.message : "Could not store the statement preview." });
+    }
+  });
+
+  router.get("/:id", requirePermission(PERMISSIONS.PORTFOLIO_READ), async (req, res) => {
+    try {
+      const job = await imports.getJob(req.user, req.params.id);
+      return job ? res.json(job) : res.status(404).json({ error: "Ingestion job not found." });
+    } catch (error) {
+      return res.status(error.status || 503).json({ error: error.status ? error.message : "Ingestion storage is unavailable." });
+    }
+  });
+
+  router.post("/:id/commit", requirePermission(PERMISSIONS.PORTFOLIO_WRITE), async (req, res) => {
+    try {
+      return res.json(await imports.apply(req.user, req.params.id));
+    } catch (error) {
+      return res.status(error.status || 503).json({ error: error.status ? error.message : "Could not commit the statement." });
+    }
+  });
   return router;
 }
 

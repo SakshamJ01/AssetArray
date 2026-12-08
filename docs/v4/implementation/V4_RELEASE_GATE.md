@@ -1,5 +1,7 @@
 # AssetArray V4.0 — Final Release Gate Audit & Verification Report
 
+> Historical gate for the September 2026 V4 candidate. See the [release verification record](../../release-verification.md) for today's gates and tested environments.
+
 ## 1. Release Gate Metadata
 - **Release Gate Date**: 17 September 2026
 - **Target Platform**: AssetArray V4.0 Enterprise Wealth Architecture

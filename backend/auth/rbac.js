@@ -18,6 +18,10 @@ const PERMISSIONS = {
   // Client Management
   CLIENT_READ: "client:read",
   CLIENT_WRITE: "client:write",
+
+  // Outreach campaigns
+  BROADCAST_READ: "broadcast:read",
+  BROADCAST_WRITE: "broadcast:write",
   
   // Household Management
   HOUSEHOLD_READ: "household:read",
@@ -66,6 +70,8 @@ const ROLE_PERMISSIONS = {
   [ROLES.ADVISOR]: [
     PERMISSIONS.CLIENT_READ,
     PERMISSIONS.CLIENT_WRITE,
+    PERMISSIONS.BROADCAST_READ,
+    PERMISSIONS.BROADCAST_WRITE,
     PERMISSIONS.HOUSEHOLD_READ,
     PERMISSIONS.HOUSEHOLD_WRITE,
     PERMISSIONS.PORTFOLIO_READ,
@@ -99,6 +105,8 @@ const ROLE_PERMISSIONS = {
   [ROLES.OPERATIONS]: [
     PERMISSIONS.CLIENT_READ,
     PERMISSIONS.CLIENT_WRITE,
+    PERMISSIONS.BROADCAST_READ,
+    PERMISSIONS.BROADCAST_WRITE,
     PERMISSIONS.HOUSEHOLD_READ,
     PERMISSIONS.HOUSEHOLD_WRITE,
     PERMISSIONS.PORTFOLIO_READ,
@@ -131,14 +139,14 @@ const ROLE_PERMISSIONS = {
  * Normalizes legacy role names (e.g. "advisor" -> "ADVISOR", "admin" -> "ADMIN")
  */
 function normalizeRole(role) {
-  if (!role || typeof role !== "string") return ROLES.ADVISOR;
+  if (!role || typeof role !== "string") return null;
   const upper = role.trim().toUpperCase();
   if (ROLES[upper]) return ROLES[upper];
   // Backward compatibility aliases
   if (upper === "PRINCIPAL" || upper === "OWNER") return ROLES.ADMIN;
   if (upper === "RM" || upper === "WEALTH_ADVISOR") return ROLES.ADVISOR;
   if (upper === "OPS") return ROLES.OPERATIONS;
-  return ROLES.ADVISOR;
+  return null;
 }
 
 /**

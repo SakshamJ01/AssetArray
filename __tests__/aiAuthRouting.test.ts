@@ -59,7 +59,8 @@ describe("AI Streaming Authenticated Proxy", () => {
 
     await new Promise<void>((resolve) => {
       streamAiResponse({
-        query: "How healthy is the desk?",
+        query: "What factors influence the equity market?",
+        publicProvider: "gemini",
         taskType: "briefing",
         context: { clientName: "Aurora Trust", totalAum: 5200000, healthScore: 82 },
         accessToken: "session-token-A",
@@ -98,6 +99,6 @@ describe("AI Streaming Authenticated Proxy", () => {
     });
 
     expect(tokens.join("")).toContain("Verified Local Advisory Summary");
-    expect(stateMessage).toContain("AI unavailable");
+    expect(stateMessage).toContain("On-device rule-based summary");
   });
 });

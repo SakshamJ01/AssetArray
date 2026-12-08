@@ -1,5 +1,7 @@
 # AssetArray v3.1 System Architecture
 
+> Historical v3.1 architecture. See the [release verification record](release-verification.md) for the current repair's supported workflows and evidence.
+
 ## 1. Architectural Overview
 
 AssetArray v3.1 is an institutional-grade wealth management and family office advisory platform built on a hybrid on-device client architecture (React Native / Expo cross-platform) backed by a hardened REST API (Node.js / Express / MongoDB). 

@@ -4,7 +4,9 @@
  * timeout enforcement, prompt injection defense, and numerical claim grounding.
  */
 
-import { AiProvider, AiStreamCallbacks, AiTaskType, ProviderStatus, StreamContextPayload } from "./types";
+import { TAX_AVAILABILITY, isTaxAnalysis } from "../../../backend/tax/availability";
+import { CLOUD_TASKS, selectPublicQuery } from "../../../backend/aiPublicQuery";
+import { AiProvider, AiStreamCallbacks, AiTaskType, ProviderStatus, PublicAiProvider, StreamContextPayload } from "./types";
 import { GeminiProvider } from "./providers/gemini";
 import { OllamaProvider } from "./providers/ollama";
 import { OpenAIProvider } from "./providers/openai";
@@ -142,9 +144,29 @@ export class AiRouter {
       accessToken?: string | null;
       endpoint?: string;
       onUnauthorized?: () => Promise<string | null>;
+      publicProvider?: PublicAiProvider;
     }
   ): Promise<void> {
-    const chain = this.resolveProviderChain(taskType);
+    if (isTaxAnalysis(taskType, query)) {
+      callbacks.onStateChange?.("UNAVAILABLE", TAX_AVAILABILITY.message);
+      callbacks.onError?.(new Error(TAX_AVAILABILITY.message));
+      return;
+    }
+    const publicProvider = options?.publicProvider;
+    const selected = publicProvider ? this.providers.get(publicProvider) : undefined;
+    let publicQuery: string | undefined;
+    if (publicProvider) {
+      try {
+        if (!CLOUD_TASKS.has(taskType)) throw new Error("This task stays on the device.");
+        publicQuery = selectPublicQuery(query, true);
+      } catch (error) {
+        callbacks.onStateChange?.("UNAVAILABLE");
+        callbacks.onError?.(error as Error);
+        return;
+      }
+    }
+    const chain = selected ? [selected] : [];
+    const activeContext = publicProvider ? undefined : context;
     const requestId = `req_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
     const startTime = Date.now();
     // In the automated test environment, collapse the timeout budget so a
@@ -157,7 +179,7 @@ export class AiRouter {
 
     // Prompt injection defense: sanitize untrusted input
     const { sanitizedText, injectionDetected } = sanitizeUntrustedInput(query);
-    const effectiveQuery = injectionDetected ? sanitizedText : query;
+    const effectiveQuery = publicQuery ?? (injectionDetected ? sanitizedText : query);
 
     this.lastRoutingDecision = {
       taskType,
@@ -185,7 +207,7 @@ export class AiRouter {
 
         accumulatedText = "";
 
-        await provider.streamResponse(effectiveQuery, taskType, context, {
+        await provider.streamResponse(effectiveQuery, taskType, activeContext, {
           onStateChange: (state, message) => {
             // Suppress intermediate provider FAILED status from poisoning the UI when
             // other fallback providers remain in the candidate chain
@@ -201,7 +223,7 @@ export class AiRouter {
           onComplete: (meta) => {
             // Numerical claim grounding check
             const claims = extractNumericClaims(accumulatedText);
-            const groundingReport = validateClaimsAgainstContext(claims, context);
+            const groundingReport = validateClaimsAgainstContext(claims, activeContext);
 
             aiTelemetry.log({
               requestId,
@@ -230,6 +252,7 @@ export class AiRouter {
           accessToken: options?.accessToken,
           endpoint: options?.endpoint,
           onUnauthorized: options?.onUnauthorized,
+          publicResearchConfirmed: true,
         });
 
         success = true;
@@ -253,8 +276,13 @@ export class AiRouter {
     if (!success) {
       // Deterministic local summary (never fabricates financial data)
       // Standard: explicitly label rule-based deterministic summary
-      callbacks.onStateChange?.("UNAVAILABLE", "AI unavailable · Rule-based summary");
-      const fallbackText = generateDeterministicSummary(query, taskType, context);
+      if (publicProvider) {
+        callbacks.onStateChange?.("UNAVAILABLE");
+        callbacks.onError?.(new Error("The selected public research provider is unavailable."));
+        return;
+      }
+      callbacks.onStateChange?.("UNAVAILABLE", "On-device rule-based summary");
+      const fallbackText = generateDeterministicSummary(effectiveQuery, taskType, activeContext);
       
       const tokens = fallbackText.split(/(\s+)/);
       for (const token of tokens) {
@@ -272,7 +300,7 @@ export class AiRouter {
         groundedAt: new Date().toISOString(),
         taskType,
         isFallback: true,
-        fallbackLabel: "AI unavailable · Rule-based summary",
+        fallbackLabel: "On-device rule-based summary",
         groundingReport,
       } as any);
 

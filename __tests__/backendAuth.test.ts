@@ -122,15 +122,14 @@ describe("AUTH REGRESSION", () => {
     expect(authCrypto.isRefreshSessionUsable({ revoked: false }, Date.now())).toBe(false);
     expect(authCrypto.isRefreshSessionUsable({ revoked: false, expiresAt: future }, Date.now())).toBe(true);
     // Server refresh handler enforces usability before rotation.
-    const serverSrc = readRepo("backend/server.js");
-    expect(serverSrc).toMatch(/isRefreshSessionUsable\(session/);
+    const familySrc = readRepo("backend/auth/sessionFamilies.js");
+    expect(familySrc).toMatch(/isRefreshSessionUsable\(family, now\)/);
   });
 
   test("TEST 8: logout invalidates the refresh session", () => {
     const serverSrc = readRepo("backend/server.js");
     const logoutBlock = serverSrc.slice(serverSrc.indexOf('app.post("/api/auth/logout"'));
-    expect(logoutBlock).toMatch(/revoked: true/);
-    expect(logoutBlock).toMatch(/revokedAt/);
+    expect(logoutBlock).toContain('revokeSessionFamily(sessionsCol, scope, "logout")');
     // A revoked session can no longer mint tokens.
     expect(
       authCrypto.isRefreshSessionUsable(
@@ -156,20 +155,22 @@ describe("AUTH REGRESSION", () => {
     expect(serverSrc).toMatch(/verifyGoogleIdToken/);
   });
 
-  test("TEST 10: Google auth enforces Option B (rejects unregistered email when auto-provision disabled)", () => {
+  test("TEST 10: Google auth rejects unregistered users and never auto-provisions a firm member", () => {
     const serverSrc = readRepo("backend/server.js");
-    // Verifies Option B whitelist protection
-    expect(serverSrc).toMatch(/ALLOW_GOOGLE_AUTO_PROVISION/);
-    expect(serverSrc).toMatch(/is not registered with an authorized firm/);
-    expect(serverSrc).toMatch(/unregistered: true/);
+    // Firm membership must exist before federated login; runtime env cannot open auto-provisioning.
+    expect(serverSrc).not.toMatch(/ALLOW_GOOGLE_AUTO_PROVISION/);
+    expect(serverSrc).not.toMatch(/advisor-owner-|const ownerEmail/);
+    expect(serverSrc).not.toMatch(/auth.google_user_provisioned/);
+    expect(serverSrc).toMatch(/GOOGLE_IDENTITY_NOT_LINKED/);
+    expect(serverSrc).toMatch(/findOne\(\{ googleId: identity.googleId, active: true \}\)/);
   });
 
   test("TEST 11: Google token verification checks audience, issuer, expiration, and email_verified", () => {
-    const serverSrc = readRepo("backend/server.js");
-    expect(serverSrc).toMatch(/Token audience mismatch/);
-    expect(serverSrc).toMatch(/Invalid token issuer/);
-    expect(serverSrc).toMatch(/Google ID token has expired/);
-    expect(serverSrc).toMatch(/Google account email must be verified/);
+    const verifier = readRepo("backend/auth/googleIdentity.js");
+    expect(verifier).toMatch(/Token audience mismatch/);
+    expect(verifier).toMatch(/Invalid token issuer/);
+    expect(verifier).toMatch(/Google ID token has expired/);
+    expect(verifier).toMatch(/Google account email must be verified/);
   });
 
   test("TEST 12: Frontend exposes GoogleSignInButton and loginWithGoogle safely", () => {

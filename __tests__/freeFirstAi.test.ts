@@ -122,7 +122,7 @@ describe("Free-First AI Architecture", () => {
 
     global.fetch = originalFetch;
 
-    expect(stateMessage).toContain("AI unavailable · Rule-based summary");
+    expect(stateMessage).toContain("On-device rule-based summary");
     expect(receivedTokens).toContain("Verified Local Advisory Summary");
     expect(finalMeta).toBeDefined();
     expect(finalMeta.model).toBe("verified-rule-engine");

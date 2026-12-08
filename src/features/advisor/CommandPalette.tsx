@@ -111,7 +111,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         id: "cmd_tax",
         category: "ACTION",
         title: "Open Tax",
-        subtitle: "Section 70/74 statutory capital gain offset opportunities",
+        subtitle: "Tax estimate availability",
         icon: "receipt-outline",
         shortcut: "T",
         onSelect: () => {

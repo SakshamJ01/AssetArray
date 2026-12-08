@@ -21,8 +21,13 @@ import { AssetAllocationBar } from "../components/AssetAllocationBar";
 import { StatementImportModal } from "../components/modals/StatementImportModal";
 import { AccountAggregatorModal } from "../components/modals/AccountAggregatorModal";
 import { ClientPortalModal } from "../components/modals/ClientPortalModal";
-import { SimpleHolding } from "../services/rebalancer";
+import type { createStatementImportClient } from "../services/secureSync";
 import { Client360Workspace, MobileExecutiveBriefCard } from "../components/client360";
+import { ClientIdentityReview } from "../components/ClientIdentityReview";
+import type { loadServerClientIdentities } from "../services/secureSync";
+import type { ClientIdentityChange } from "../services/clientIdentityReview";
+import type { PortfolioDateRequest } from "../components/PortfolioDateSharing";
+import type { PortfolioComparisonRequest } from "../components/PortfolioComparison";
 
 export interface ClientsScreenProps {
   theme: AppTheme;
@@ -38,6 +43,14 @@ export interface ClientsScreenProps {
   clearSelectedClients: () => void;
   setIsBroadcastModalOpen: (open: boolean) => void;
   filteredClients: Client[];
+  identityReview?: {
+    scope: string;
+    clients: Client[];
+    load: (signal: AbortSignal) => ReturnType<typeof loadServerClientIdentities>;
+    changeLink: (signal: AbortSignal, change: ClientIdentityChange) => Promise<void>;
+    requestPortfolioDates: PortfolioDateRequest;
+    requestPortfolioTotals: PortfolioComparisonRequest;
+  };
   selectedClientId: string | null;
   setSelectedClientId: (id: string | null) => void;
   toggleSelectedClient: (id: string) => void;
@@ -57,7 +70,7 @@ export interface ClientsScreenProps {
   selectedClientInsights: string[];
   selectedClientMessageDraft: string;
   selectedClientReportDraft: string;
-  onImportHoldings?: (holdings: SimpleHolding[], mode: "merge" | "replace") => void;
+  statementImportGateway?: ReturnType<typeof createStatementImportClient> | null;
   goals?: Goal[];
   onNavigateTab?: (tab: string, params?: any) => void;
   styles: any;
@@ -212,6 +225,7 @@ export const ClientsScreen: React.FC<ClientsScreenProps> = React.memo(({
   clearSelectedClients,
   setIsBroadcastModalOpen,
   filteredClients,
+  identityReview,
   selectedClientId,
   setSelectedClientId,
   toggleSelectedClient,
@@ -231,7 +245,7 @@ export const ClientsScreen: React.FC<ClientsScreenProps> = React.memo(({
   selectedClientInsights,
   selectedClientMessageDraft,
   selectedClientReportDraft,
-  onImportHoldings,
+  statementImportGateway,
   goals = [],
   onNavigateTab,
   styles,
@@ -526,6 +540,13 @@ export const ClientsScreen: React.FC<ClientsScreenProps> = React.memo(({
         </View>
       )}
 
+      {identityReview ? (
+        <ClientIdentityReview key={identityReview.scope} clients={identityReview.clients}
+          load={identityReview.load} changeLink={identityReview.changeLink}
+          requestPortfolioDates={identityReview.requestPortfolioDates} requestPortfolioTotals={identityReview.requestPortfolioTotals}
+          theme={theme} styles={styles} />
+      ) : null}
+
       {/* Main Dual Column: Roster & Details */}
       <View style={[styles.dualColumn, isDesktop && { flexDirection: "row", alignItems: "flex-start" }]}>
         {/* Left Column: Client List */}
@@ -737,7 +758,7 @@ export const ClientsScreen: React.FC<ClientsScreenProps> = React.memo(({
                     >
                       <Ionicons name="link-outline" size={14} color="#E0A84C" />
                       <Text style={{ fontSize: 11, fontWeight: "800", color: "#E0A84C" }} numberOfLines={1}>
-                        AA Sync
+                        Account Aggregator
                       </Text>
                     </Pressable>
                     <Pressable
@@ -920,17 +941,18 @@ export const ClientsScreen: React.FC<ClientsScreenProps> = React.memo(({
         visible={showImportModal}
         onClose={() => setShowImportModal(false)}
         theme={theme}
-        clientName={selectedClient ? selectedClient.name : "Client Portfolio"}
-        onImportHoldings={onImportHoldings}
+        clientId={selectedClient?.id ?? null}
+        gateway={statementImportGateway}
       />
 
       <AccountAggregatorModal
         visible={showAaModal}
         onClose={() => setShowAaModal(false)}
         theme={theme}
-        clientName={selectedClient ? selectedClient.name : "Client Portfolio"}
-        clientId={selectedClient ? selectedClient.id : "CLIENT-01"}
-        onImportHoldings={onImportHoldings}
+        onOpenStatementImport={() => {
+          setShowAaModal(false);
+          setShowImportModal(true);
+        }}
       />
 
       <ClientPortalModal

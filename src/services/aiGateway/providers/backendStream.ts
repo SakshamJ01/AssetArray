@@ -1,3 +1,5 @@
+import { normalizeBackendEndpoint } from "../../backendEndpoint";
+
 /**
  * Shared authenticated backend streaming request helper.
  * All AI providers route through the Asset Array backend proxy
@@ -12,14 +14,19 @@ export interface BackendStreamRequestOptions {
   endpoint?: string;
   onUnauthorized?: () => Promise<string | null>;
   signal?: AbortSignal;
+  publicResearchConfirmed?: boolean;
   body: Record<string, unknown>;
 }
 
 export async function fetchBackendStream(
   opts: BackendStreamRequestOptions
 ): Promise<Response> {
-  const base = opts.endpoint || opts.backendUrl;
-  const url = `${base.replace(/\/+$/, "")}/api/ai/stream`;
+  const base = normalizeBackendEndpoint(opts.endpoint || opts.backendUrl);
+  const url = `${base}/api/ai/stream`;
+  const { provider, query, taskType } = opts.body;
+  const body = provider === "ollama" ? opts.body : {
+    provider, query, taskType, publicResearchConfirmed: opts.publicResearchConfirmed === true,
+  };
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   if (opts.accessToken) {
     headers.Authorization = `Bearer ${opts.accessToken}`;
@@ -33,7 +40,8 @@ export async function fetchBackendStream(
     return fetch(url, {
       method: "POST",
       headers: requestHeaders,
-      body: JSON.stringify(opts.body),
+      body: JSON.stringify(body),
+      redirect: "error",
       signal: opts.signal,
     });
   };

@@ -119,11 +119,7 @@ describe("Advisor Command Center Aggregation & Scanning", () => {
 
     expect(actions.length).toBeGreaterThanOrEqual(4);
 
-    // Verify tax review action
-    const taxAction = actions.find((a) => a.type === "TAX_REVIEW");
-    expect(taxAction).toBeDefined();
-    expect(taxAction?.clientId).toBe("c2");
-    expect(taxAction?.deepLink.tab).toBe("Portfolios");
+    expect(actions.some(a => a.type === "TAX_REVIEW")).toBe(false);
 
     // Verify overdue follow-up action
     const followupAction = actions.find((a) => a.type === "CLIENT_FOLLOWUP");
@@ -156,9 +152,7 @@ describe("Advisor Command Center Aggregation & Scanning", () => {
 
     expect(opps.length).toBeGreaterThanOrEqual(2);
 
-    // 1. Tax harvesting
-    const taxOpp = opps.find((o) => o.type === "TAX_HARVESTING");
-    expect(taxOpp).toBeDefined();
+    expect(opps.some(o => o.type === "TAX_HARVESTING")).toBe(false);
 
     // 2. Idle cash drag (Rahul Mehta has ₹3L cash out of ₹7L = 42.8% > 25%)
     const cashOpp = opps.find((o) => o.type === "IDLE_CASH_DRAG");

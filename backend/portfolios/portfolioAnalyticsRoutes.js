@@ -6,6 +6,7 @@
  */
 
 const express = require("express");
+const { TAX_AVAILABILITY } = require("../tax/availability");
 
 function createPortfolioAnalyticsRouter() {
   const router = express.Router();
@@ -181,116 +182,8 @@ function createPortfolioAnalyticsRouter() {
     }
   });
 
-  // 3. Indian Tax Loss Harvesting (Finance Act 2024 / AY 2026-27)
-  router.post("/tax-harvest", (req, res) => {
-    try {
-      const { holdings = [], realizedGains = { shortTerm: 0, longTerm: 0 } } = req.body || {};
-
-      if (!Array.isArray(holdings)) {
-        res.status(400).json({ error: "holdings must be an array." });
-        return;
-      }
-
-      let totalHarvestableLoss = 0;
-      let stLoss = 0;
-      let ltLoss = 0;
-      const harvestCandidates = [];
-      const now = Date.now();
-
-      holdings.forEach((h) => {
-        const cur = Number(h.currentValue) || 0;
-        const inv = Number(h.investedValue) || 0;
-        const diff = cur - inv;
-
-        // Determine holding period strictly from acquisition date (Zero synthetic classification)
-        let isLongTerm = null;
-        let dateVerificationStatus = "DATE_MISSING";
-
-        if (h.acquiredAt) {
-          const acqTime = new Date(h.acquiredAt).getTime();
-          if (!isNaN(acqTime) && acqTime > 0) {
-            dateVerificationStatus = "DATE_VERIFIED";
-            // Listed equity threshold is 12 months under Finance Act 2024
-            const holdingMonths = (now - acqTime) / (1000 * 60 * 60 * 24 * 30.4375);
-            isLongTerm = holdingMonths >= 12;
-          } else {
-            dateVerificationStatus = "DATE_INVALID";
-          }
-        }
-
-        if (diff < 0) {
-          const loss = Math.abs(diff);
-          totalHarvestableLoss += loss;
-
-          let applicableRatePct = null;
-          let potentialTaxShield = 0;
-          let offsetCategory = "UNVERIFIED";
-
-          if (dateVerificationStatus === "DATE_VERIFIED" && isLongTerm !== null) {
-            if (isLongTerm) {
-              ltLoss += loss;
-              applicableRatePct = 12.5;
-              offsetCategory = "LONG_TERM";
-              potentialTaxShield = parseFloat(((loss * applicableRatePct) / 100).toFixed(2));
-            } else {
-              stLoss += loss;
-              applicableRatePct = 20.0;
-              offsetCategory = "SHORT_TERM";
-              potentialTaxShield = parseFloat(((loss * applicableRatePct) / 100).toFixed(2));
-            }
-          }
-
-          harvestCandidates.push({
-            holdingId: h.id,
-            assetName: h.assetName,
-            ticker: h.ticker || "HOLDING",
-            unrealizedLoss: loss,
-            isLongTerm,
-            dateVerificationStatus,
-            quality: dateVerificationStatus === "DATE_VERIFIED" ? "HIGH" : "INSUFFICIENT_DATA",
-            applicableRatePct,
-            offsetCategory,
-            potentialTaxShield,
-            suggestedAction: dateVerificationStatus === "DATE_VERIFIED" ? "HARVEST_LOSS" : "VERIFY_ACQUISITION_DATE_FIRST",
-          });
-        }
-      });
-
-      // Section 70/74 Set-off: LTCL offsets LTCG only. STCL offsets STCG first, then LTCG.
-      const grossSTCG = Math.max(0, realizedGains.shortTerm || 0);
-      const grossLTCG = Math.max(0, realizedGains.longTerm || 0);
-
-      const ltclUsed = Math.min(ltLoss, grossLTCG);
-      const remLTCG = grossLTCG - ltclUsed;
-
-      const stclUsedAgainstSTCG = Math.min(stLoss, grossSTCG);
-      const remSTCL = stLoss - stclUsedAgainstSTCG;
-      const stclUsedAgainstLTCG = Math.min(remSTCL, remLTCG);
-      const netLTCG = remLTCG - stclUsedAgainstLTCG;
-
-      // LTCG Exemption under Section 112A: ₹1,25,000
-      const ltcgExemptionLimit = 125000;
-      const taxableLTCG = Math.max(0, netLTCG - ltcgExemptionLimit);
-      const taxableSTCG = grossSTCG - stclUsedAgainstSTCG;
-
-      const baseTax = (grossSTCG * 0.20) + (Math.max(0, grossLTCG - ltcgExemptionLimit) * 0.125);
-      const postHarvestTax = (taxableSTCG * 0.20) + (taxableLTCG * 0.125);
-      const genuineTaxSavings = Math.max(0, (baseTax - postHarvestTax) * 1.04);
-
-      res.json({
-        ok: true,
-        assessmentYear: "AY 2026-27",
-        financialYear: "FY 2025-26",
-        ltcgExemptionAvailable: ltcgExemptionLimit,
-        totalHarvestableLoss: parseFloat(totalHarvestableLoss.toFixed(2)),
-        estimatedImmediateTaxSavings: parseFloat(genuineTaxSavings.toFixed(2)),
-        harvestCandidates,
-        statutoryDisclaimer: "Tax projections computed under Finance Act 2024 (Sections 111A, 112A, 70, 74). Consult a Chartered Accountant before trade execution.",
-        methodologyVersion: "in-tax-finance-act-2024-v2.0",
-      });
-    } catch (err) {
-      res.status(500).json({ error: "Failed to compute tax harvest plan." });
-    }
+  router.post("/tax-harvest", (_req, res) => {
+    return res.status(503).json({ ok: false, error: TAX_AVAILABILITY.message, ...TAX_AVAILABILITY });
   });
 
   // 4. What-If Macro Scenario Sandbox

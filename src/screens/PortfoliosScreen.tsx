@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import { Pressable, ScrollView, Text, useWindowDimensions, View } from "react-native";
 import { AppTheme } from "../theme";
-import { PerformanceChart, Sparkline, HoldingsTreemap, NO_TRAJECTORY } from "../components/charts";
+import { PerformanceChart, HoldingsTreemap, NO_TRAJECTORY } from "../components/charts";
 import { RebalanceModal } from "../components/modals/RebalanceModal";
 import { StressTestModal } from "../components/modals/StressTestModal";
 import { StatementImportModal } from "../components/modals/StatementImportModal";
@@ -15,13 +15,13 @@ import { HoldingsTableWorkstation } from "../components/holdings/HoldingsTableWo
 import { calculateHealthScore } from "../services/healthScore";
 import { buildConsolidatedTrajectory, TrajectoryByPeriod } from "../services/portfolioTrajectory";
 import { Client } from "../types/wealth";
-import { SimpleHolding } from "../services/rebalancer";
+import type { createStatementImportClient } from "../services/secureSync";
 
 export interface PortfoliosScreenProps {
   theme: AppTheme;
   isDesktop?: boolean;
   onNavigateTab?: (tab: string, params?: any) => void;
-  onImportHoldings?: (holdings: SimpleHolding[], mode: "merge" | "replace") => void;
+  statementImportGateway?: ReturnType<typeof createStatementImportClient> | null;
   unifiedPortfolioAnalytics: {
     totalCurrent: number;
     totalInvested: number;
@@ -36,7 +36,6 @@ export interface PortfoliosScreenProps {
   taxReporting: {
     unrealizedGain: number;
     unrealizedLoss: number;
-    taxHints: string[];
     taxSensitiveHoldings: any[];
   };
   isMarketRefreshing: boolean;
@@ -51,7 +50,7 @@ export interface PortfoliosScreenProps {
 export const PortfoliosScreen: React.FC<PortfoliosScreenProps> = React.memo(({
   theme,
   onNavigateTab,
-  onImportHoldings,
+  statementImportGateway,
   unifiedPortfolioAnalytics,
   taxReporting,
   isMarketRefreshing,
@@ -195,7 +194,7 @@ export const PortfoliosScreen: React.FC<PortfoliosScreenProps> = React.memo(({
                 onPress={() => setIsAaSyncOpen(true)}
               >
                 <Text style={[styles.secondaryButtonText, { color: "#10B981", fontWeight: "800" }]}>
-                  🔗 Sync via AA
+                  Account Aggregator
                 </Text>
               </Pressable>
               <Pressable
@@ -315,7 +314,7 @@ export const PortfoliosScreen: React.FC<PortfoliosScreenProps> = React.memo(({
                 disabled={isMarketRefreshing}
               >
                 <Text style={styles.primaryButtonText}>
-                  {isMarketRefreshing ? "Updating..." : "⚡ Refresh Prices"}
+                  {isMarketRefreshing ? "Loading quotes…" : "View USD Quotes"}
                 </Text>
               </Pressable>
             </View>
@@ -359,7 +358,7 @@ export const PortfoliosScreen: React.FC<PortfoliosScreenProps> = React.memo(({
                 onPress={() => setIsAaSyncOpen(true)}
               >
                 <Text style={[styles.secondaryButtonText, { color: "#10B981", fontWeight: "800" }]}>
-                  🔗 Sync via AA
+                  Account Aggregator
                 </Text>
               </Pressable>
               <Pressable
@@ -479,7 +478,7 @@ export const PortfoliosScreen: React.FC<PortfoliosScreenProps> = React.memo(({
                 disabled={isMarketRefreshing}
               >
                 <Text style={styles.primaryButtonText}>
-                  {isMarketRefreshing ? "Updating..." : "⚡ Refresh Prices"}
+                  {isMarketRefreshing ? "Loading quotes…" : "View USD Quotes"}
                 </Text>
               </Pressable>
             </ScrollView>
@@ -546,7 +545,7 @@ export const PortfoliosScreen: React.FC<PortfoliosScreenProps> = React.memo(({
           >
             {marketStatus === "LIVE"
               ? "Provider-connected live prices refresh portfolio valuations."
-              : "Prices pull from configured providers when you refresh. Connect a live provider to enable streaming updates."}
+              : "On-demand quotes are for reference. They do not replace saved portfolio values."}
           </Text>
         </View>
 
@@ -734,12 +733,6 @@ export const PortfoliosScreen: React.FC<PortfoliosScreenProps> = React.memo(({
                       {item.returnPct.toFixed(1)}% | {currencyDisplay(`${item.gainLoss}`)}
                     </Text>
                   </View>
-                  <Sparkline
-                    data={[95, 96, 95.8, 98.2, 97.5, 100 + Math.max(1, item.returnPct)]}
-                    color="#10B981"
-                    width={56}
-                    height={22}
-                  />
                 </View>
               ))
             )}
@@ -777,12 +770,6 @@ export const PortfoliosScreen: React.FC<PortfoliosScreenProps> = React.memo(({
                       {item.returnPct.toFixed(1)}% | {currencyDisplay(`${item.gainLoss}`)}
                     </Text>
                   </View>
-                  <Sparkline
-                    data={[105, 103, 104, 101.5, 100.8, 100 + item.returnPct]}
-                    color="#EF4444"
-                    width={56}
-                    height={22}
-                  />
                 </View>
               ))
             )}
@@ -832,9 +819,9 @@ export const PortfoliosScreen: React.FC<PortfoliosScreenProps> = React.memo(({
       <View style={[styles.dualColumn, isDesktopEffective && { flexDirection: "row", alignItems: "flex-start" }]}>
         <View style={isDesktopEffective ? styles.column : { width: "100%" }}>
           <View style={styles.panel}>
-            <Text style={styles.panelTitle}>Tax optimization & reporting</Text>
+            <Text style={styles.panelTitle}>Unrealized gains and losses</Text>
             <Text style={styles.panelSubtitle}>
-              Unrealized gain/loss snapshot and tax-aware review notes based on tracked holdings.
+              Based on recorded holding values and cost basis.
             </Text>
             <View style={styles.analyticsSummaryRow}>
               <View style={[styles.analyticsMetricCard, styles.analyticsGreen]}>
@@ -850,14 +837,9 @@ export const PortfoliosScreen: React.FC<PortfoliosScreenProps> = React.memo(({
                 </Text>
               </View>
             </View>
-            {taxReporting.taxHints.map((hint) => (
-              <Text key={hint} style={styles.analyticsAlert}>
-                {hint}
-              </Text>
-            ))}
-            <Text style={styles.sectionLabel}>Tax-sensitive holdings</Text>
+            <Text style={styles.sectionLabel}>Largest gains and losses</Text>
             {taxReporting.taxSensitiveHoldings.length === 0 ? (
-              <Text style={styles.detailBlock}>No tax-sensitive holdings detected yet.</Text>
+              <Text style={styles.detailBlock}>No unrealized gains or losses recorded.</Text>
             ) : (
               taxReporting.taxSensitiveHoldings.map((holding) => (
                 <View key={`${holding.clientId}-${holding.id}`} style={styles.analyticsListCard}>
@@ -920,9 +902,7 @@ export const PortfoliosScreen: React.FC<PortfoliosScreenProps> = React.memo(({
           setIsTaxStudioOpen(false);
           onCloseActiveModal?.();
         }}
-        holdings={unifiedPortfolioAnalytics.holdings}
         theme={theme}
-        portfolioName="All Discretionary Portfolios"
       />
 
       <ScenarioSandboxModal
@@ -950,17 +930,17 @@ export const PortfoliosScreen: React.FC<PortfoliosScreenProps> = React.memo(({
         visible={isImportOpen}
         onClose={() => setIsImportOpen(false)}
         theme={theme}
-        clientName="Unified Portfolio"
-        onImportHoldings={onImportHoldings}
+        gateway={statementImportGateway}
       />
 
       <AccountAggregatorModal
         visible={isAaSyncOpen}
         onClose={() => setIsAaSyncOpen(false)}
         theme={theme}
-        clientName="Unified Portfolio"
-        clientId="UNIFIED-AA-01"
-        onImportHoldings={onImportHoldings}
+        onOpenStatementImport={() => {
+          setIsAaSyncOpen(false);
+          setIsImportOpen(true);
+        }}
       />
     </>
   );

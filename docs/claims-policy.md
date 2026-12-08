@@ -39,6 +39,10 @@ Wherever tax harvesting, capital gains offsets, or rebalancing impacts are calcu
 
 ---
 
+## Release Verification Claims
+
+Tie a feature's availability, performance, security, and provider status to a revision, environment, and dated source. Distinguish a JavaScript build from device testing, a synthetic provider response from a live call, and an isolated database exercise from a hosted recovery. Describe any unverified workflows, populations, or environments alongside the result. Reserve hosted and production status for observed runtime checks on the deployed revision. [Release verification record](release-verification.md)
+
 ## Contextual Exceptions
 
 The prohibited terms listed above are strictly forbidden in product-facing copy, UI labels, marketing materials, and default system prompts. However, they may appear in:

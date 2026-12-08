@@ -14,6 +14,10 @@ import fs from "fs";
 import path from "path";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { Client } from "../src/types/wealth";
+import { openQuarantine } from "../src/platform/storage/quarantineCipher";
+import { scopedCacheKey } from "../src/services/accountCache";
+import { readWorkspaceRecords, unwrapWorkspaceValue, writeWorkspaceValue } from "../src/services/protectedWorkspace";
+import { saveWithRestoreJournal } from "../src/services/restoreJournal";
 import {
   filterSyntheticClients,
   isSyntheticClient,
@@ -26,11 +30,36 @@ import {
   loadAndMigrateClients,
   migrateClientPayload,
   persistMigratedClients,
+  protectedRestoreStorage,
+  restoreUnreadableRoster,
 } from "../src/services/clientStorageMigration";
 
 jest.mock("@react-native-async-storage/async-storage", () =>
   require("@react-native-async-storage/async-storage/jest/async-storage-mock")
 );
+jest.mock("../src/platform/storage/quarantineCipher", () => {
+  const { createCipheriv, createDecipheriv, randomBytes } = require("node:crypto");
+  const key = randomBytes(32);
+  return {
+    sealQuarantine: async (scope: string, value: string) => {
+      const iv = randomBytes(12);
+      const cipher = createCipheriv("aes-256-gcm", key, iv).setAAD(Buffer.from(scope));
+      return Buffer.concat([iv, cipher.update(value, "utf8"), cipher.final(), cipher.getAuthTag()]).toString("base64");
+    },
+    openQuarantine: async (scope: string, value: string) => {
+      const raw = Buffer.from(value, "base64");
+      const decipher = createDecipheriv("aes-256-gcm", key, raw.subarray(0, 12))
+        .setAAD(Buffer.from(scope)).setAuthTag(raw.subarray(-16));
+      return Buffer.concat([decipher.update(raw.subarray(12, -16)), decipher.final()]).toString("utf8");
+    },
+  };
+});
+
+async function readArchive(key: string) {
+  const raw = await AsyncStorage.getItem(key);
+  expect(raw).toMatch(/^AQ1\./);
+  return JSON.parse(await openQuarantine(key, raw!.slice(4)));
+}
 
 const realClient = (overrides: Partial<Client> = {}): Client => ({
   id: "cli_real_1",
@@ -272,17 +301,132 @@ describe("[5] Legitimate client records survive the state migration", () => {
     expect(stored.schemaVersion).toBe(CLIENTS_SCHEMA_VERSION);
     expect(stored.clients.map((c: Client) => c.id)).toEqual(["cli_persist_real"]);
 
-    const quarantined = JSON.parse(
-      (await AsyncStorage.getItem("asset_array_clients_quarantine")) as string
-    );
+    const quarantined = await readArchive("asset_array_clients_quarantine");
     expect(quarantined.map((c: Client) => c.id)).toEqual([SYNTHETIC_CLIENT_IDS[0]]);
   });
 
   it("preserves a corrupt payload for review instead of erasing it", async () => {
+    await AsyncStorage.setItem("asset_array_clients_quarantine", '["existing"]');
     await AsyncStorage.setItem("asset_array_clients", "not-valid-json{{{");
-    const result = await loadAndMigrateClients();
-    expect(result.clients).toEqual([]);
-    const quarantined = await AsyncStorage.getItem("asset_array_clients_quarantine");
-    expect(quarantined).toContain("not-valid-json{{{");
+    await expect(loadAndMigrateClients()).rejects.toThrow("unreadable");
+    await expect(persistMigratedClients([])).rejects.toThrow("unreadable");
+    expect(await AsyncStorage.getItem("asset_array_clients")).toBe("not-valid-json{{{");
+    expect(await AsyncStorage.getItem("asset_array_clients_quarantine")).toBe('["existing"]');
+  });
+
+  it.each([
+    JSON.stringify([realClient(), null]),
+    JSON.stringify({ schemaVersion: CLIENTS_SCHEMA_VERSION + 1, clients: [realClient()] }),
+  ])("preserves malformed and future-version rosters", async original => {
+    await AsyncStorage.setItem("asset_array_clients", original);
+    await expect(loadAndMigrateClients()).rejects.toThrow();
+    expect(await AsyncStorage.getItem("asset_array_clients")).toBe(original);
+  });
+
+  it("does not overwrite the roster if quarantine hits the browser quota", async () => {
+    const original = JSON.stringify([realClient(), syntheticClient]);
+    await AsyncStorage.setItem("asset_array_clients", original);
+    jest.mocked(AsyncStorage.setItem).mockRejectedValueOnce(new Error("Quota exceeded"));
+    await expect(loadAndMigrateClients()).rejects.toThrow("could not be loaded or migrated");
+    expect(await AsyncStorage.getItem("asset_array_clients")).toBe(original);
+    expect(await AsyncStorage.getItem("asset_array_clients_quarantine")).toBeNull();
+  });
+
+  it("retries an interrupted migration without duplicating verified quarantine", async () => {
+    const original = JSON.stringify([realClient(), syntheticClient]);
+    await AsyncStorage.setItem("asset_array_clients", original);
+    const setItem = jest.mocked(AsyncStorage.setItem).getMockImplementation();
+    if (!setItem) throw new Error("AsyncStorage mock is missing");
+    jest.mocked(AsyncStorage.setItem)
+      .mockImplementationOnce(setItem)
+      .mockResolvedValueOnce(undefined);
+    await expect(loadAndMigrateClients()).rejects.toThrow("did not confirm");
+    expect(await AsyncStorage.getItem("asset_array_clients")).toBe(original);
+    await expect(loadAndMigrateClients()).resolves.toMatchObject({ didMigrate: true });
+    expect(await readArchive("asset_array_clients_quarantine")).toEqual([syntheticClient]);
+  });
+
+  it("upgrades old plaintext quarantine and rejects ciphertext moved to another account", async () => {
+    const key = scopedCacheKey("asset_array_clients_quarantine", "account-a");
+    const otherKey = scopedCacheKey("asset_array_clients_quarantine", "account-b");
+    await AsyncStorage.setItem(key, JSON.stringify([syntheticClient]));
+    await loadAndMigrateClients("account-a");
+    const sealed = (await AsyncStorage.getItem(key))!;
+    expect(sealed).not.toContain(syntheticClient.name);
+    expect(await readArchive(key)).toEqual([syntheticClient]);
+    await expect(openQuarantine(otherKey, sealed.slice(4))).rejects.toThrow();
+  });
+
+  it("protects the unreadable original before confirmed recovery and preserves future rosters", async () => {
+    const key = scopedCacheKey("asset_array_clients", "account-a");
+    const archive = scopedCacheKey("asset_array_roster_recovery", "account-a");
+    await AsyncStorage.setItem(key, "synthetic unreadable original{{");
+    jest.mocked(AsyncStorage.setItem).mockRejectedValueOnce(new Error("Quota exceeded"));
+    await expect(restoreUnreadableRoster([realClient()], "account-a")).rejects.toThrow("Quota exceeded");
+    expect(await AsyncStorage.getItem(key)).toBe("synthetic unreadable original{{");
+    await restoreUnreadableRoster([realClient()], "account-a");
+    expect(await readArchive(archive)).toEqual(["synthetic unreadable original{{"]);
+    expect((await loadAndMigrateClients("account-a")).clients).toEqual([realClient()]);
+    const future = JSON.stringify({ schemaVersion: CLIENTS_SCHEMA_VERSION + 1, clients: [] });
+    await AsyncStorage.setItem(key, future);
+    await expect(restoreUnreadableRoster([], "account-a")).rejects.toThrow("newer version");
+    expect(await AsyncStorage.getItem(key)).toBe(future);
+  });
+
+  it("reads legacy restore journals and encrypts new journals without storing raw records twice", async () => {
+    const key = "example-journal";
+    const storage = protectedRestoreStorage(key);
+    await AsyncStorage.setItem(key, '["legacy original"]');
+    expect(await storage.getItem(key)).toBe('["legacy original"]');
+    await storage.setItem(key, '["synthetic original"]');
+    expect(await AsyncStorage.getItem(key)).not.toContain("synthetic original");
+    expect(await storage.getItem(key)).toBe('["synthetic original"]');
+  });
+
+  it("encrypts an already versioned account roster without changing its records or exposing it to another scope", async () => {
+    const key = scopedCacheKey("asset_array_clients", "account-a");
+    const other = scopedCacheKey("asset_array_clients", "account-b");
+    const original = JSON.stringify({ schemaVersion: CLIENTS_SCHEMA_VERSION, clients: [realClient()] });
+    await AsyncStorage.setItem(key, original);
+    await expect(loadAndMigrateClients("account-a")).resolves.toMatchObject({ clients: [realClient()] });
+    const encrypted = (await AsyncStorage.getItem(key))!;
+    expect(encrypted).toMatch(/^AW1\./);
+    expect(encrypted).not.toContain(realClient().name);
+    expect(await unwrapWorkspaceValue(key, encrypted)).toBe(original);
+    await AsyncStorage.setItem(other, encrypted);
+    await expect(loadAndMigrateClients("account-b")).rejects.toThrow("could not be loaded or migrated");
+    expect(await AsyncStorage.getItem(other)).toBe(encrypted);
+  });
+
+  it("preserves a plaintext workspace record when encryption cannot be persisted and rejects unrecognized formats", async () => {
+    const key = scopedCacheKey("asset_array_goals", "account-a");
+    const legacy = '[{"id":"goal-1","title":"Synthetic goal"}]';
+    await AsyncStorage.setItem(key, legacy);
+    jest.mocked(AsyncStorage.setItem).mockRejectedValueOnce(new Error("Quota exceeded"));
+    await expect(readWorkspaceRecords(key)).rejects.toThrow("Quota exceeded");
+    expect(await AsyncStorage.getItem(key)).toBe(legacy);
+    await expect(readWorkspaceRecords(key)).resolves.toEqual(JSON.parse(legacy));
+    expect(await AsyncStorage.getItem(key)).toMatch(/^AW1\./);
+    await AsyncStorage.setItem(key, "AW2.future");
+    await expect(readWorkspaceRecords(key)).rejects.toThrow("newer version");
+    expect(await AsyncStorage.getItem(key)).toBe("AW2.future");
+  });
+
+  it("rolls a restore back to protected records without writing plaintext history", async () => {
+    const key = scopedCacheKey("asset_array_market_message", "account-a");
+    const revision = scopedCacheKey("backup_revision", "account-a");
+    const journal = scopedCacheKey("restore_journal", "account-a");
+    const storage = protectedRestoreStorage(journal, [key]);
+    await writeWorkspaceValue(key, "Synthetic protected message");
+    await AsyncStorage.setItem(revision, "2");
+    await expect(saveWithRestoreJournal(storage, journal, [key, revision], async () => {
+      await storage.setItem(key, "Partially restored message");
+      await storage.setItem(revision, "3");
+      throw new Error("Interrupted restore");
+    })).rejects.toThrow("Interrupted restore");
+    expect(await storage.getItem(key)).toBe("Synthetic protected message");
+    expect(await AsyncStorage.getItem(key)).toMatch(/^AW1\./);
+    expect(await storage.getItem(revision)).toBe("2");
+    expect(await storage.getItem(journal)).toBeNull();
   });
 });

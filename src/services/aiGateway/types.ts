@@ -22,6 +22,8 @@ export type AiStreamState =
   | "RETRYING"
   | "UNAVAILABLE";
 
+export type PublicAiProvider = "gemini" | "openrouter" | "openai" | "anthropic";
+
 export type ProviderStatus =
   | "CONFIGURED"
   | "AVAILABLE"
@@ -86,6 +88,7 @@ export interface AiProvider {
       accessToken?: string | null;
       endpoint?: string;
       onUnauthorized?: () => Promise<string | null>;
+      publicResearchConfirmed?: boolean;
     }
   ): Promise<void>;
 }

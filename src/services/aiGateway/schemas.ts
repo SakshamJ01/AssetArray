@@ -59,11 +59,6 @@ export function buildTaskPrompt(
     if (context.criticalAlertsCount != null) {
       parts.push(`Open Critical Alerts: ${context.criticalAlertsCount}`);
     }
-    if (context.taxLossAvailable != null) {
-      parts.push(`Identified Capital Loss Harvest Potential: $${context.taxLossAvailable.toLocaleString()}`);
-    } else {
-      parts.push("Capital Loss Harvest Potential: [No verified losses calculated]");
-    }
     if (context.topHoldings && context.topHoldings.length > 0) {
       parts.push(`Core Holdings: ${context.topHoldings.join(", ")}`);
     } else {

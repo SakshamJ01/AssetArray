@@ -1,1036 +1,266 @@
-import React, { useState, useMemo } from "react";
-import {
-  Modal,
-  View,
-  Text,
-  StyleSheet,
-  Pressable,
-  ScrollView,
-  TextInput,
-  Platform,
-  useWindowDimensions,
-  Alert,
-} from "react-native";
-import { Ionicons } from "@expo/vector-icons";
-import { AppTheme } from "../../theme";
-import { Client, DocumentCategory, PortfolioHolding } from "../../types/wealth";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import type { AppTheme } from "../../theme";
+import type { Client, DocumentCategory, FiduciaryDocument } from "../../types/wealth";
 import { useDocumentVault } from "../../hooks/useDocumentVault";
-import { parseStatement, SAMPLE_STATEMENTS } from "../../services/statementParser";
-import { formatWealthAmount } from "../../services/currency";
+import { MAX_VAULT_PDF_BYTES, removeVaultPdf, saveVaultPdf, vaultPdfBytes } from "../../services/documentVault";
+import { exportVaultPdf, pickNativeVaultPdf } from "../../platform/storage/vaultFileTransfer";
+import type { VaultPdfSelection } from "../../platform/storage/vaultFileTransfer";
+import { ConfirmModal } from "./ConfirmModal";
 
-export interface DocumentVaultModalProps {
+type VaultProps = {
   visible: boolean;
   onClose: () => void;
   theme: AppTheme;
   client: Client | null;
-  clients?: Client[];
-  onSelectClient?: (clientId: string) => void;
-  onUpdateClientHoldings?: (clientId: string, updatedHoldings: PortfolioHolding[]) => void;
-  isDesktop?: boolean;
+  clients: Client[];
+  scope: string;
+  canWrite: boolean;
+  onSelectClient: (id: string) => void;
+  onOpenStatementImport: () => void;
+  isDesktop: boolean;
+};
+
+const categories: Array<[DocumentCategory, string]> = [
+  ["general", "General"], ["statement", "Statement"], ["legal", "Legal"], ["ips", "Investment policy"], ["tax", "Tax"],
+];
+
+export function DocumentVaultModal(props: VaultProps) {
+  return props.visible ? <VaultContent key={JSON.stringify([props.scope, props.client?.id])} {...props} /> : null;
 }
 
-export const DocumentVaultModal: React.FC<DocumentVaultModalProps> = (props) => {
-  if (!props.visible) return null;
-  return <DocumentVaultModalContent {...props} />;
-};
+function VaultContent({ onClose, theme, client, clients, scope, canWrite, onSelectClient, onOpenStatementImport, isDesktop }: VaultProps) {
+  const { documents, showingSamples, loading, error, setStored, reload } = useDocumentVault(scope, client?.id);
+  const [openForm, setOpenForm] = useState(false);
+  const [file, setFile] = useState<VaultPdfSelection | null>(null);
+  const [title, setTitle] = useState("");
+  const [category, setCategory] = useState<DocumentCategory>("general");
+  const [notes, setNotes] = useState("");
+  const [filter, setFilter] = useState("");
+  const [clientFilter, setClientFilter] = useState("");
+  const [feedback, setFeedback] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [removing, setRemoving] = useState<FiduciaryDocument | null>(null);
+  const [exporting, setExporting] = useState<FiduciaryDocument | null>(null);
+  const lifetime = useRef<AbortController | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    lifetime.current = controller;
+    return () => {
+      controller.abort();
+      lifetime.current = null;
+    };
+  }, []);
+  const filtered = useMemo(() => documents.filter(record =>
+    record.name.toLowerCase().includes(filter.trim().toLowerCase())), [documents, filter]);
+  const web = Platform.OS === "web";
+  const native = Platform.OS === "ios" || Platform.OS === "android";
+  const filesSupported = web || native;
+  const text = { color: theme.colors.textPrimary };
+  const muted = { color: theme.colors.textSecondary };
+  const input = [styles.input, text, { borderColor: theme.colors.border }];
+  const action = [styles.action, { borderColor: theme.colors.border }];
+  const disabled = !!error || busy || loading;
 
-const DocumentVaultModalContent: React.FC<DocumentVaultModalProps> = ({
-  onClose,
-  theme,
-  client,
-  clients = [],
-  onSelectClient,
-  onUpdateClientHoldings,
-  isDesktop: propIsDesktop,
-}) => {
-  const { width } = useWindowDimensions();
-  const isDesktop = propIsDesktop ?? width >= 1024;
-  const isMobile = width < 768;
-
-  const isDark =
-    theme.colors.background === "#030712" ||
-    theme.colors.textPrimary === "#ffffff" ||
-    theme.colors.textPrimary === "#FFFFFF";
-
-  const brandColor = theme.colors.brand || "#E0A84C";
-  const bgCard = isDark ? "#0D1424" : "#FFFFFF";
-  const borderCard = isDark ? "rgba(224, 168, 76, 0.25)" : "rgba(179, 126, 40, 0.25)";
-
-  const {
-    documents,
-    isLoading,
-    addDocument,
-    removeDocument,
-    activeReport,
-    selectedTickers,
-    toggleTickerSelection,
-    selectAllTickers,
-    clearTickerSelection,
-    runReconciliation,
-    commitReconciliation,
-    dismissReconciliation,
-    sampleDataEnabled,
-  } = useDocumentVault(client?.id);
-
-  // Local state
-  const [activeCategory, setActiveCategory] = useState<"all" | DocumentCategory>("all");
-  const [searchQuery, setSearchQuery] = useState("");
-  const [isUploadFormOpen, setIsUploadFormOpen] = useState(false);
-  const [newDocName, setNewDocName] = useState("");
-  const [newDocCategory, setNewDocCategory] = useState<DocumentCategory>("kyc");
-  const [newDocNotes, setNewDocNotes] = useState("");
-  const [isManualPasteOpen, setIsManualPasteOpen] = useState(false);
-  const [manualStatementText, setManualStatementText] = useState("");
-  const [feedbackToast, setFeedbackToast] = useState<string | null>(null);
-
-  const showToast = (msg: string) => {
-    setFeedbackToast(msg);
-    setTimeout(() => setFeedbackToast(null), 3000);
-  };
-
-  const filteredDocuments = useMemo(() => {
-    return documents.filter((doc) => {
-      const matchCat = activeCategory === "all" || doc.category === activeCategory;
-      const matchQuery =
-        !searchQuery.trim() ||
-        doc.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        (doc.notes && doc.notes.toLowerCase().includes(searchQuery.toLowerCase()));
-      return matchCat && matchQuery;
-    });
-  }, [documents, activeCategory, searchQuery]);
-
-  // Client portfolio valuation summary
-  const totalPortfolioVal = useMemo(() => {
-    if (!client || !client.portfolio) return 0;
-    return client.portfolio.reduce((sum, h) => sum + (parseFloat(h.currentValue) || 0), 0);
-  }, [client]);
-
-  // Handle sample statement ingestion
-  const handleIngestSample = (key: keyof typeof SAMPLE_STATEMENTS, sourceLabel: string) => {
-    if (!client) {
-      Alert.alert("No Client Selected", "Please select a client before reconciling statements.");
-      return;
+  async function save() {
+    const signal = lifetime.current?.signal;
+    if (!client || !file || !canWrite || disabled || !signal || signal.aborted) return;
+    setBusy(true);
+    setFeedback("");
+    try {
+      if (file.size > MAX_VAULT_PDF_BYTES) throw new Error("Choose a PDF of up to 1 MB.");
+      const bytes = await file.read();
+      if (signal.aborted) return;
+      const result = await saveVaultPdf({
+        scope, clientId: client.id, name: title || file.name, category, notes,
+        bytes,
+      });
+      if (signal.aborted) return;
+      setStored(result);
+      setFile(null);
+      setOpenForm(false);
+      setTitle("");
+      setNotes("");
+      setFeedback("PDF saved on this device.");
+    } catch (cause) {
+      if (!signal.aborted) setFeedback(cause instanceof Error ? cause.message : "The PDF could not be saved.");
+    } finally {
+      if (!signal.aborted) setBusy(false);
     }
-    const raw = SAMPLE_STATEMENTS[key];
-    const parseRes = parseStatement(raw);
-    if (!parseRes.success || parseRes.holdings.length === 0) {
-      Alert.alert("Ingestion Error", "Failed to parse sample statement.");
-      return;
-    }
-    runReconciliation(parseRes.holdings, client.portfolio || [], sourceLabel);
-    showToast(`Parsed ${parseRes.holdings.length} statement holdings. Reviewing reconciliation diff...`);
-  };
+  }
 
-  // Handle manual statement submission
-  const handleExecuteManualReconcile = () => {
-    if (!client) return;
-    if (!manualStatementText.trim()) {
-      Alert.alert("Empty Statement", "Please paste CSV or CAS statement text.");
-      return;
+  async function pick() {
+    const signal = lifetime.current?.signal;
+    if (!client || !canWrite || disabled || !signal || signal.aborted) return;
+    setBusy(true);
+    setFeedback("");
+    try {
+      const selected = await pickNativeVaultPdf(MAX_VAULT_PDF_BYTES, signal);
+      if (selected && !signal.aborted) setFile(selected);
+    } catch (cause) {
+      if (!signal.aborted) setFeedback(cause instanceof Error ? cause.message : "The PDF could not be opened.");
+    } finally {
+      if (!signal.aborted) setBusy(false);
     }
-    const parseRes = parseStatement(manualStatementText);
-    if (!parseRes.success || parseRes.holdings.length === 0) {
-      Alert.alert("Parsing Failed", "Could not detect valid broker holdings in statement text.");
-      return;
+  }
+
+  async function download(record: FiduciaryDocument) {
+    const signal = lifetime.current?.signal;
+    if (disabled || !client || record.clientId !== client.id || !signal || signal.aborted) return;
+    setExporting(null);
+    setBusy(true);
+    setFeedback("");
+    try {
+      await exportVaultPdf(record.name, vaultPdfBytes(record), signal);
+    } catch {
+      if (!signal.aborted) setFeedback("The saved PDF could not be exported.");
+    } finally {
+      if (!signal.aborted) setBusy(false);
     }
-    runReconciliation(parseRes.holdings, client.portfolio || [], "Manual Ingested Statement");
-    setIsManualPasteOpen(false);
-    setManualStatementText("");
-    showToast(`Loaded ${parseRes.holdings.length} positions. Ready for reconciliation.`);
-  };
+  }
 
-  // Handle committing reconciliation diff to client portfolio
-  const handleCommitReconciliation = async () => {
-    if (!client || !activeReport) return;
-    if (selectedTickers.length === 0) {
-      Alert.alert("No Holdings Selected", "Please check at least one holding to merge.");
-      return;
-    }
-
-    await commitReconciliation(
-      client.portfolio || [],
-      (updatedHoldings) => {
-        if (onUpdateClientHoldings && client.id) {
-          onUpdateClientHoldings(client.id, updatedHoldings);
-        }
-      },
-      `Reconciled ${activeReport.statementSource || "Statement"} (${new Date().toLocaleDateString("en-IN")})`
-    );
-
-    showToast(`Successfully merged ${selectedTickers.length} reconciled holdings into ${client.name}'s portfolio!`);
-  };
-
-  // Handle creating a new document entry
-  const handleSaveUploadDoc = async () => {
-    if (!newDocName.trim()) {
-      Alert.alert("Document Title Required", "Please enter a valid document title.");
-      return;
-    }
-    await addDocument(newDocName.trim(), newDocCategory, "1.2 MB", undefined, newDocNotes.trim() || undefined);
-    setNewDocName("");
-    setNewDocNotes("");
-    setIsUploadFormOpen(false);
-    showToast("Document saved to fiduciary vault.");
-  };
-
-  const getCategoryBadge = (cat: DocumentCategory) => {
-    switch (cat) {
-      case "statement":
-        return { label: "CAS Statement", color: "#3B82F6", bg: "rgba(59, 130, 246, 0.12)" };
-      case "kyc":
-        return { label: "CKYC / Identity", color: "#10B981", bg: "rgba(16, 185, 129, 0.12)" };
-      case "tax":
-        return { label: "Tax Return", color: "#F59E0B", bg: "rgba(245, 158, 11, 0.12)" };
-      case "legal":
-        return { label: "Legal & Will", color: "#8B5CF6", bg: "rgba(139, 92, 246, 0.12)" };
-      case "ips":
-        return { label: "IPS Mandate", color: brandColor, bg: "rgba(224, 168, 76, 0.12)" };
-      default:
-        return { label: "General", color: "#94A3B8", bg: "rgba(148, 163, 184, 0.12)" };
-    }
-  };
+  function confirmRemove() {
+    if (!removing || !client || !canWrite || disabled) return;
+    const target = removing;
+    setRemoving(null);
+    setBusy(true);
+    setFeedback("");
+    void removeVaultPdf(scope, client.id, target.id)
+      .then(updated => { setStored(updated); setFeedback("PDF removed from this device."); })
+      .catch(() => setFeedback("The PDF could not be removed. Retry after reopening the vault."))
+      .finally(() => setBusy(false));
+  }
 
   return (
-    <Modal visible animationType="fade" transparent onRequestClose={onClose}>
-      <View style={styles.backdrop}>
-        <View style={[styles.container, { backgroundColor: isDark ? "#060A12" : "#F8F9FA", borderColor: borderCard }]}>
-          {/* Header */}
-          <View style={[styles.header, { borderBottomColor: isDark ? "rgba(255, 255, 255, 0.08)" : "rgba(15, 23, 42, 0.08)" }]}>
-            <View style={{ flex: 1 }}>
-              <View style={[styles.badge, { backgroundColor: isDark ? "rgba(224, 168, 76, 0.12)" : "rgba(179, 126, 40, 0.12)", borderColor: borderCard }]}>
-                <Ionicons name="folder-open-outline" size={12} color={brandColor} style={{ marginRight: 4 }} />
-                <Text style={[styles.badgeText, { color: brandColor }]}>FIDUCIARY DOCUMENT VAULT & RECONCILIATION</Text>
-              </View>
-              <View style={{ flexDirection: "row", alignItems: "center", gap: 10, marginTop: 4 }}>
-                <Text style={[styles.title, { color: isDark ? "#F8FAFC" : theme.colors.textPrimary }]}>
-                  Client Document Vault
-                </Text>
-                {client && (
-                  <View style={[styles.clientPill, { backgroundColor: isDark ? "rgba(255, 255, 255, 0.06)" : "#E2E8F0" }]}>
-                    <Text style={{ fontSize: 12, fontWeight: "700", color: brandColor }}>{client.name}</Text>
-                    <Text style={{ fontSize: 10, color: isDark ? "#94A3B8" : "#64748B", marginLeft: 4 }}>
-                      ({formatWealthAmount(totalPortfolioVal)})
-                    </Text>
-                  </View>
-                )}
-              </View>
-              <Text style={[styles.subtitle, { color: isDark ? "#94A3B8" : "#64748B" }]}>
-                Client-scoped encrypted legal vault, CAS statements, and 1-click portfolio holding reconciliation desk.
-              </Text>
+    <>
+      <Modal visible transparent animationType="fade" onRequestClose={busy ? undefined : onClose}>
+        <View style={styles.overlay}>
+          <View style={[styles.panel, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
+            <View style={styles.heading}>
+              <Text accessibilityRole="header" style={[styles.title, text]}>Client Document Vault</Text>
+              <Pressable accessibilityRole="button" accessibilityLabel="Close document vault" disabled={busy} onPress={onClose} style={action}>
+                <Text style={text}>Close</Text>
+              </Pressable>
             </View>
-
-            <Pressable onPress={onClose} style={styles.closeBtn} hitSlop={8}>
-              <Ionicons name="close" size={20} color={isDark ? "#94A3B8" : "#64748B"} />
-            </Pressable>
-          </View>
-
-          {/* Toast Notification */}
-          {feedbackToast && (
-            <View style={[styles.toast, { backgroundColor: brandColor }]}>
-              <Ionicons name="checkmark-circle" size={16} color="#030712" style={{ marginRight: 6 }} />
-              <Text style={styles.toastText}>{feedbackToast}</Text>
-            </View>
-          )}
-
-          {/* KPI Summary Bar */}
-          <View style={[styles.kpiBar, { backgroundColor: isDark ? "#0A0F1D" : "#EDF2F7", borderColor: isDark ? "rgba(255, 255, 255, 0.05)" : "rgba(0, 0, 0, 0.05)" }]}>
-            <View style={styles.kpiItem}>
-              <Text style={styles.kpiLabel}>STORED DOCUMENTS</Text>
-              <Text style={[styles.kpiValue, { color: isDark ? "#F8FAFC" : theme.colors.textPrimary }]}>
-                {documents.length} Records
-              </Text>
-            </View>
-            <View style={styles.kpiItem}>
-              <Text style={styles.kpiLabel}>CKYC / IDENTITY</Text>
-              <Text style={[styles.kpiValue, { color: "#10B981" }]}>
-                {documents.some((d) => d.category === "kyc") ? "✓ Verified" : "Pending"}
-              </Text>
-            </View>
-            <View style={styles.kpiItem}>
-              <Text style={styles.kpiLabel}>PORTFOLIO VALUATION</Text>
-              <Text style={[styles.kpiValue, { color: brandColor }]}>
-                {formatWealthAmount(totalPortfolioVal)}
-              </Text>
-            </View>
-            <View style={styles.kpiItem}>
-              <Text style={styles.kpiLabel}>RECONCILIATION STATE</Text>
-              <Text style={[styles.kpiValue, { color: activeReport ? "#F59E0B" : "#10B981" }]}>
-                {activeReport ? `⚠️ ${activeReport.items.length} Diff Items` : "100% In-Sync"}
-              </Text>
-            </View>
-          </View>
-
-          {/* Main Body */}
-          <ScrollView style={styles.body} contentContainerStyle={{ paddingBottom: 24 }} showsVerticalScrollIndicator={false}>
-            {/* 1. RECONCILIATION DIFF DESK (when active) */}
-            {activeReport && (
-              <View style={[styles.diffDeskCard, { backgroundColor: isDark ? "#0F172A" : "#FFFFFF", borderColor: "#F59E0B" }]}>
-                <View style={styles.diffDeskHeader}>
-                  <View style={{ flex: 1 }}>
-                    <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                      <Ionicons name="git-compare" size={16} color="#F59E0B" />
-                      <Text style={[styles.diffDeskTitle, { color: isDark ? "#F8FAFC" : "#0F172A" }]}>
-                        Statement Reconciliation Review Desk
-                      </Text>
-                      <View style={[styles.statusBadge, { backgroundColor: "rgba(245, 158, 11, 0.15)", borderColor: "rgba(245, 158, 11, 0.3)" }]}>
-                        <Text style={{ fontSize: 10, fontWeight: "700", color: "#F59E0B" }}>
-                          {activeReport.auditSignature}
-                        </Text>
-                      </View>
-                    </View>
-                    <Text style={{ fontSize: 11, color: isDark ? "#94A3B8" : "#64748B", marginTop: 2 }}>
-                      Source: {activeReport.statementSource} · {activeReport.items.length} holdings evaluated against live portfolio.
-                    </Text>
-                  </View>
-
-                  <View style={{ flexDirection: "row", gap: 8, alignItems: "center" }}>
-                    <Pressable
-                      onPress={selectAllTickers}
-                      style={[styles.smallBtn, { backgroundColor: isDark ? "rgba(255, 255, 255, 0.08)" : "#E2E8F0" }]}
-                    >
-                      <Text style={{ fontSize: 11, color: isDark ? "#F8FAFC" : "#0F172A", fontWeight: "600" }}>Select All</Text>
-                    </Pressable>
-                    <Pressable
-                      onPress={clearTickerSelection}
-                      style={[styles.smallBtn, { backgroundColor: isDark ? "rgba(255, 255, 255, 0.08)" : "#E2E8F0" }]}
-                    >
-                      <Text style={{ fontSize: 11, color: isDark ? "#F8FAFC" : "#0F172A", fontWeight: "600" }}>Clear</Text>
-                    </Pressable>
-                    <Pressable
-                      onPress={dismissReconciliation}
-                      style={[styles.smallBtn, { backgroundColor: "rgba(239, 68, 68, 0.15)" }]}
-                    >
-                      <Text style={{ fontSize: 11, color: "#EF4444", fontWeight: "600" }}>Dismiss</Text>
-                    </Pressable>
-                  </View>
-                </View>
-
-                {/* Diff Items Table */}
-                <View style={styles.diffTable}>
-                  <View style={[styles.diffTableHeader, { backgroundColor: isDark ? "rgba(255, 255, 255, 0.03)" : "rgba(0, 0, 0, 0.03)" }]}>
-                    <Text style={[styles.thCell, { flex: 0.5, textAlign: "center" }]}>✓</Text>
-                    <Text style={[styles.thCell, { flex: 2.2 }]}>SECURITY / TICKER</Text>
-                    <Text style={[styles.thCell, { flex: 1.2 }]}>STATUS</Text>
-                    <Text style={[styles.thCell, { flex: 1.2, textAlign: "right" }]}>PORTFOLIO QTY</Text>
-                    <Text style={[styles.thCell, { flex: 1.2, textAlign: "right" }]}>STATEMENT QTY</Text>
-                    <Text style={[styles.thCell, { flex: 1.5, textAlign: "right" }]}>DELTA VALUE</Text>
-                  </View>
-
-                  {activeReport.items.map((item) => {
-                    const isSelected = selectedTickers.includes(item.ticker);
-                    const isNew = item.diffType === "new";
-                    const isModified = item.diffType === "modified";
-                    const isRemoved = item.diffType === "removed";
-
-                    const badgeColor = isNew ? "#10B981" : isModified ? "#F59E0B" : isRemoved ? "#EF4444" : "#94A3B8";
-                    const badgeBg = isNew
-                      ? "rgba(16, 185, 129, 0.15)"
-                      : isModified
-                      ? "rgba(245, 158, 11, 0.15)"
-                      : isRemoved
-                      ? "rgba(239, 68, 68, 0.15)"
-                      : "rgba(148, 163, 184, 0.15)";
-
-                    return (
-                      <Pressable
-                        key={item.ticker}
-                        onPress={() => toggleTickerSelection(item.ticker)}
-                        style={[
-                          styles.diffTableRow,
-                          isSelected && { backgroundColor: isDark ? "rgba(224, 168, 76, 0.05)" : "rgba(179, 126, 40, 0.05)" },
-                        ]}
-                      >
-                        <View style={{ flex: 0.5, alignItems: "center" }}>
-                          <Ionicons
-                            name={isSelected ? "checkbox" : "square-outline"}
-                            size={18}
-                            color={isSelected ? brandColor : isDark ? "#475569" : "#CBD5E1"}
-                          />
-                        </View>
-                        <View style={{ flex: 2.2 }}>
-                          <Text style={{ fontSize: 12, fontWeight: "700", color: isDark ? "#F8FAFC" : "#0F172A" }}>
-                            {item.ticker}
-                          </Text>
-                          <Text style={{ fontSize: 10, color: isDark ? "#94A3B8" : "#64748B" }} numberOfLines={1}>
-                            {item.assetName} · {item.assetClass}
-                          </Text>
-                        </View>
-                        <View style={{ flex: 1.2, alignItems: "flex-start" }}>
-                          <View style={[styles.statusBadge, { backgroundColor: badgeBg, borderColor: badgeColor }]}>
-                            <Text style={{ fontSize: 9, fontWeight: "700", color: badgeColor }}>
-                              {item.diffType.toUpperCase()}
-                            </Text>
-                          </View>
-                        </View>
-                        <Text style={[styles.tdCell, { flex: 1.2, textAlign: "right" }]}>{item.existingQuantity}</Text>
-                        <Text style={[styles.tdCell, { flex: 1.2, textAlign: "right", fontWeight: "700", color: isDark ? "#F8FAFC" : "#0F172A" }]}>
-                          {item.statementQuantity}
-                        </Text>
-                        <Text
-                          style={[
-                            styles.tdCell,
-                            {
-                              flex: 1.5,
-                              textAlign: "right",
-                              fontWeight: "700",
-                              color: item.deltaValue > 0 ? "#10B981" : item.deltaValue < 0 ? "#EF4444" : "#94A3B8",
-                            },
-                          ]}
-                        >
-                          {item.deltaValue >= 0 ? "+" : ""}
-                          {formatWealthAmount(item.deltaValue)}
-                        </Text>
+            <ScrollView contentContainerStyle={styles.content}>
+              <Text style={muted}>Vault PDFs are encrypted on this device. Keep source copies in your approved document system.</Text>
+              {client ? <Text style={text}>{client.name}</Text> : null}
+              {clients.length ? (
+                <>
+                  <TextInput accessibilityLabel="Find vault client" placeholder="Find client" placeholderTextColor={theme.colors.textSecondary}
+                    style={input} value={clientFilter} onChangeText={setClientFilter} />
+                  <View style={styles.row}>
+                    {clients.filter(item => item.name.toLowerCase().includes(clientFilter.trim().toLowerCase())).slice(0, 12).map(item => (
+                      <Pressable key={item.id} accessibilityRole="button" accessibilityState={{ selected: item.id === client?.id }}
+                        disabled={busy} onPress={() => onSelectClient(item.id)} style={[action, item.id === client?.id && { borderColor: theme.colors.brand }]}>
+                        <Text style={text}>{item.name}</Text>
                       </Pressable>
-                    );
-                  })}
-                </View>
-
-                {/* Commit Action Footer */}
-                <View style={styles.diffDeskFooter}>
-                  <Text style={{ fontSize: 11, color: isDark ? "#94A3B8" : "#64748B" }}>
-                    Selected {selectedTickers.length} of {activeReport.items.length} changes to commit.
-                  </Text>
-                  <Pressable
-                    onPress={handleCommitReconciliation}
-                    style={[styles.primaryActionBtn, { backgroundColor: brandColor }]}
-                  >
-                    <Ionicons name="checkmark-done" size={16} color="#030712" style={{ marginRight: 6 }} />
-                    <Text style={[styles.primaryActionBtnText, { color: "#030712" }]}>
-                      Merge Approved Changes into Client Portfolio
-                    </Text>
-                  </Pressable>
-                </View>
-              </View>
-            )}
-
-            {/* 2. ACTION CONTROLS & INGESTION PRESETS */}
-            <View style={[styles.actionCard, { backgroundColor: bgCard, borderColor: borderCard }]}>
-              <View style={{ flexDirection: isDesktop ? "row" : "column", justifyContent: "space-between", alignItems: isDesktop ? "center" : "flex-start", gap: 10 }}>
-                <View>
-                  <Text style={[styles.sectionTitle, { color: isDark ? "#F8FAFC" : theme.colors.textPrimary }]}>
-                    Fiduciary Ingestion & Actions
-                  </Text>
-                  <Text style={{ fontSize: 11, color: isDark ? "#94A3B8" : "#64748B" }}>
-                    Upload physical deeds/KYC or ingest consolidated account statements (CAS).
-                  </Text>
-                </View>
-
-                <View style={{ flexDirection: "row", gap: 8, flexWrap: "wrap" }}>
-                  <Pressable
-                    onPress={() => setIsUploadFormOpen((prev) => !prev)}
-                    style={[styles.smallBtn, { backgroundColor: isDark ? "rgba(255, 255, 255, 0.08)" : "#E2E8F0" }]}
-                  >
-                    <Ionicons name="add-circle-outline" size={14} color={brandColor} style={{ marginRight: 4 }} />
-                    <Text style={{ fontSize: 11, fontWeight: "600", color: isDark ? "#F8FAFC" : "#0F172A" }}>
-                      + New Document
-                    </Text>
-                  </Pressable>
-
-                  <Pressable
-                    onPress={() => setIsManualPasteOpen((prev) => !prev)}
-                    style={[styles.smallBtn, { backgroundColor: isDark ? "rgba(224, 168, 76, 0.15)" : "rgba(179, 126, 40, 0.15)", borderColor: borderCard, borderWidth: 1 }]}
-                  >
-                    <Ionicons name="document-text-outline" size={14} color={brandColor} style={{ marginRight: 4 }} />
-                    <Text style={{ fontSize: 11, fontWeight: "700", color: brandColor }}>
-                      Paste CAS / CSV
-                    </Text>
-                  </Pressable>
-                </View>
-              </View>
-
-              {/* Sample Data Testing Chips (Gated by sampleDataEnabled setting) */}
-              {sampleDataEnabled && (
-                <View style={{ marginTop: 14, paddingTop: 12, borderTopWidth: 1, borderTopColor: isDark ? "rgba(255, 255, 255, 0.06)" : "rgba(0, 0, 0, 0.06)" }}>
-                  <View style={{ flexDirection: "row", alignItems: "center", gap: 6, marginBottom: 8 }}>
-                    <Ionicons name="flask-outline" size={13} color="#F59E0B" />
-                    <Text style={{ fontSize: 11, fontWeight: "700", color: "#F59E0B" }}>
-                      Testing Mode: 1-Click Institutional Reconciliation Presets
-                    </Text>
-                    <Text style={{ fontSize: 10, color: isDark ? "#64748B" : "#94A3B8" }}>
-                      (Turn off in Settings)
-                    </Text>
+                    ))}
                   </View>
-                  <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-                    <Pressable
-                      onPress={() => handleIngestSample("zerodha", "Zerodha CAS Demo")}
-                      style={[styles.presetChip, { borderColor: borderCard, backgroundColor: isDark ? "rgba(224, 168, 76, 0.08)" : "rgba(179, 126, 40, 0.08)" }]}
-                    >
-                      <Text style={{ fontSize: 11, fontWeight: "700", color: brandColor }}>⚡ Zerodha CAS (₹85L)</Text>
-                    </Pressable>
-
-                    <Pressable
-                      onPress={() => handleIngestSample("camsCas", "CAMS CAS Demo")}
-                      style={[styles.presetChip, { borderColor: borderCard, backgroundColor: isDark ? "rgba(224, 168, 76, 0.08)" : "rgba(179, 126, 40, 0.08)" }]}
-                    >
-                      <Text style={{ fontSize: 11, fontWeight: "700", color: brandColor }}>⚡ CAMS Mutual Fund CAS (₹1.8 Cr)</Text>
-                    </Pressable>
-
-                    <Pressable
-                      onPress={() => handleIngestSample("upstox", "Upstox Demat Demo")}
-                      style={[styles.presetChip, { borderColor: borderCard, backgroundColor: isDark ? "rgba(224, 168, 76, 0.08)" : "rgba(179, 126, 40, 0.08)" }]}
-                    >
-                      <Text style={{ fontSize: 11, fontWeight: "700", color: brandColor }}>⚡ Upstox Demat</Text>
-                    </Pressable>
-                  </View>
+                </>
+              ) : <Text style={muted}>Add a client before opening the vault.</Text>}
+              <View style={styles.row}>
+                {filesSupported && canWrite && client ? (
+                  <Pressable accessibilityRole="button" onPress={() => {
+                    if (openForm) { setFile(null); setTitle(""); setNotes(""); }
+                    setOpenForm(!openForm);
+                  }} disabled={disabled} style={action}>
+                    <Text style={text}>{openForm ? "Cancel PDF upload" : "Add PDF"}</Text>
+                  </Pressable>
+                ) : null}
+                <Pressable accessibilityRole="button" disabled={busy} onPress={onOpenStatementImport} style={action}>
+                  <Text style={text}>Open statement importer</Text>
+                </Pressable>
+              </View>
+              {!filesSupported ? <Text style={muted}>This device cannot add or export PDFs.</Text> : null}
+              {feedback ? <Text accessibilityRole="alert" style={text}>{feedback}</Text> : null}
+              {error ? (
+                <View style={styles.row}>
+                  <Text accessibilityRole="alert" style={text}>{error}</Text>
+                  <Pressable accessibilityRole="button" onPress={reload} style={action}><Text style={text}>Retry vault</Text></Pressable>
                 </View>
-              )}
-
-              {/* Upload Document Inline Form */}
-              {isUploadFormOpen && (
-                <View style={[styles.inlineForm, { backgroundColor: isDark ? "#070D1B" : "#F1F5F9", borderColor: borderCard }]}>
-                  <Text style={[styles.formTitle, { color: isDark ? "#F8FAFC" : "#0F172A" }]}>Upload Fiduciary Record</Text>
-                  <View style={{ gap: 8, marginTop: 8 }}>
-                    <TextInput
-                      style={[styles.input, { color: isDark ? "#F8FAFC" : "#0F172A", backgroundColor: isDark ? "rgba(255, 255, 255, 0.04)" : "#FFFFFF", borderColor: isDark ? "rgba(255, 255, 255, 0.1)" : "#CBD5E1" }]}
-                      placeholder="Document Title (e.g., Client KYC Pan & Passport)"
-                      placeholderTextColor="#64748B"
-                      value={newDocName}
-                      onChangeText={setNewDocName}
-                    />
-
-                    <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap" }}>
-                      {(["kyc", "statement", "tax", "legal", "ips", "general"] as DocumentCategory[]).map((cat) => (
-                        <Pressable
-                          key={cat}
-                          onPress={() => setNewDocCategory(cat)}
-                          style={[
-                            styles.categoryPill,
-                            newDocCategory === cat && { backgroundColor: brandColor, borderColor: brandColor },
-                          ]}
-                        >
-                          <Text style={{ fontSize: 10, fontWeight: "700", color: newDocCategory === cat ? "#030712" : isDark ? "#94A3B8" : "#64748B" }}>
-                            {cat.toUpperCase()}
-                          </Text>
-                        </Pressable>
-                      ))}
-                    </View>
-
-                    <TextInput
-                      style={[styles.input, { color: isDark ? "#F8FAFC" : "#0F172A", backgroundColor: isDark ? "rgba(255, 255, 255, 0.04)" : "#FFFFFF", borderColor: isDark ? "rgba(255, 255, 255, 0.1)" : "#CBD5E1" }]}
-                      placeholder="Fiduciary Notes & DPDP Verification Stamping"
-                      placeholderTextColor="#64748B"
-                      value={newDocNotes}
-                      onChangeText={setNewDocNotes}
-                    />
-
-                    <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: 8, marginTop: 4 }}>
-                      <Pressable onPress={() => setIsUploadFormOpen(false)} style={styles.smallBtn}>
-                        <Text style={{ fontSize: 11, color: isDark ? "#94A3B8" : "#64748B" }}>Cancel</Text>
+              ) : null}
+              {openForm && filesSupported ? (
+                <View style={styles.content}>
+                  <Text style={muted}>PDF only, up to 1 MB. Use the approved identity-document system for KYC files.</Text>
+                  {web ? React.createElement("input", { type: "file", accept: "application/pdf,.pdf", disabled: busy, "aria-label": "Choose PDF",
+                    onChange: (event: React.ChangeEvent<HTMLInputElement>) => {
+                      const selected = event.target.files?.[0];
+                      setFile(selected ? { name: selected.name, size: selected.size,
+                        read: async () => new Uint8Array(await selected.arrayBuffer()) } : null);
+                    } }) : (
+                    <Pressable accessibilityRole="button" disabled={disabled} onPress={() => void pick()} style={action}>
+                      <Text style={text}>{file ? "Choose a different PDF" : "Choose PDF"}</Text>
+                    </Pressable>
+                  )}
+                  {file && native ? <Text style={muted}>{file.name}</Text> : null}
+                  <TextInput accessibilityLabel="Document title" placeholder="Document title" placeholderTextColor={theme.colors.textSecondary}
+                    maxLength={250} value={title} onChangeText={setTitle} style={input} />
+                  <View style={styles.row}>
+                    {categories.map(([value, label]) => (
+                      <Pressable key={value} onPress={() => setCategory(value)} accessibilityRole="button" accessibilityState={{ selected: value === category }}
+                        style={[action, value === category && { borderColor: theme.colors.brand }]}>
+                        <Text style={text}>{label}</Text>
                       </Pressable>
-                      <Pressable onPress={handleSaveUploadDoc} style={[styles.smallBtn, { backgroundColor: brandColor }]}>
-                        <Text style={{ fontSize: 11, fontWeight: "700", color: "#030712" }}>Save Document</Text>
-                      </Pressable>
-                    </View>
+                    ))}
                   </View>
-                </View>
-              )}
-
-              {/* Manual Statement Paste Form */}
-              {isManualPasteOpen && (
-                <View style={[styles.inlineForm, { backgroundColor: isDark ? "#070D1B" : "#F1F5F9", borderColor: borderCard }]}>
-                  <Text style={[styles.formTitle, { color: isDark ? "#F8FAFC" : "#0F172A" }]}>
-                    Paste CAS or Broker CSV Statement
-                  </Text>
-                  <TextInput
-                    style={[
-                      styles.textArea,
-                      { color: isDark ? "#F8FAFC" : "#0F172A", backgroundColor: isDark ? "rgba(255, 255, 255, 0.04)" : "#FFFFFF", borderColor: isDark ? "rgba(255, 255, 255, 0.1)" : "#CBD5E1" },
-                    ]}
-                    placeholder="Paste raw CSV statement text (e.g. Symbol, Qty, Price, Value...)"
-                    placeholderTextColor="#64748B"
-                    value={manualStatementText}
-                    onChangeText={setManualStatementText}
-                    multiline
-                    numberOfLines={4}
-                  />
-                  <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: 8, marginTop: 8 }}>
-                    <Pressable onPress={() => setIsManualPasteOpen(false)} style={styles.smallBtn}>
-                      <Text style={{ fontSize: 11, color: isDark ? "#94A3B8" : "#64748B" }}>Cancel</Text>
-                    </Pressable>
-                    <Pressable onPress={handleExecuteManualReconcile} style={[styles.smallBtn, { backgroundColor: brandColor }]}>
-                      <Text style={{ fontSize: 11, fontWeight: "700", color: "#030712" }}>Run Reconciliation</Text>
-                    </Pressable>
-                  </View>
-                </View>
-              )}
-            </View>
-
-            {/* 3. CATEGORY TABS & SEARCH */}
-            <View style={styles.filterRow}>
-              <View style={styles.tabsContainer}>
-                {[
-                  { key: "all", label: "All Records" },
-                  { key: "statement", label: "Statements (CAS)" },
-                  { key: "kyc", label: "CKYC & ID" },
-                  { key: "tax", label: "Tax Filings" },
-                  { key: "legal", label: "Legal & Wills" },
-                  { key: "ips", label: "IPS Mandates" },
-                ].map((tab) => (
-                  <Pressable
-                    key={tab.key}
-                    onPress={() => setActiveCategory(tab.key as any)}
-                    style={[
-                      styles.filterTab,
-                      activeCategory === tab.key && {
-                        backgroundColor: isDark ? "rgba(224, 168, 76, 0.15)" : "rgba(179, 126, 40, 0.15)",
-                        borderColor: brandColor,
-                      },
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.filterTabText,
-                        { color: activeCategory === tab.key ? brandColor : isDark ? "#94A3B8" : "#64748B" },
-                        activeCategory === tab.key && { fontWeight: "700" },
-                      ]}
-                    >
-                      {tab.label}
-                    </Text>
+                  <TextInput accessibilityLabel="Document notes" placeholder="Document notes" placeholderTextColor={theme.colors.textSecondary}
+                    maxLength={2000} value={notes} onChangeText={setNotes} style={input} />
+                  <Pressable accessibilityRole="button" disabled={!file || disabled} onPress={() => void save()} style={action}>
+                    <Text style={text}>{busy ? "Saving…" : "Save PDF"}</Text>
                   </Pressable>
-                ))}
-              </View>
-
-              <View style={styles.searchBox}>
-                <Ionicons name="search" size={14} color="#64748B" style={{ marginRight: 6 }} />
-                <TextInput
-                  style={[styles.searchInput, { color: isDark ? "#F8FAFC" : "#0F172A" }]}
-                  placeholder="Filter records..."
-                  placeholderTextColor="#64748B"
-                  value={searchQuery}
-                  onChangeText={setSearchQuery}
-                />
-              </View>
-            </View>
-
-            {/* 4. DOCUMENTS ARCHIVE CARDS */}
-            {filteredDocuments.length === 0 ? (
-              <View style={[styles.emptyStateCard, { backgroundColor: bgCard, borderColor: borderCard }]}>
-                <Ionicons name="document-text-outline" size={36} color={brandColor} style={{ opacity: 0.6 }} />
-                <Text style={[styles.emptyStateTitle, { color: isDark ? "#F8FAFC" : theme.colors.textPrimary }]}>
-                  No Documents Found
-                </Text>
-                <Text style={{ fontSize: 11, color: isDark ? "#94A3B8" : "#64748B", textAlign: "center", marginTop: 4, maxWidth: 360 }}>
-                  {searchQuery ? "No records match your search filter." : "This client has no stored fiduciary records in this category. Upload a document or ingest a statement to begin."}
-                </Text>
-              </View>
-            ) : (
-              <View style={{ gap: 10 }}>
-                {filteredDocuments.map((doc) => {
-                  const badge = getCategoryBadge(doc.category);
-                  const isStatement = doc.category === "statement";
-
-                  return (
-                    <View
-                      key={doc.id}
-                      style={[
-                        styles.docCard,
-                        {
-                          backgroundColor: bgCard,
-                          borderColor: isDark ? "rgba(255, 255, 255, 0.08)" : "rgba(15, 23, 42, 0.08)",
-                        },
-                      ]}
-                    >
-                      <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 12, flex: 1 }}>
-                        <View style={[styles.docIconBox, { backgroundColor: badge.bg }]}>
-                          <Ionicons
-                            name={
-                              isStatement
-                                ? "receipt-outline"
-                                : doc.category === "kyc"
-                                ? "shield-checkmark-outline"
-                                : doc.category === "legal"
-                                ? "business-outline"
-                                : "document-text-outline"
-                            }
-                            size={20}
-                            color={badge.color}
-                          />
-                        </View>
-
-                        <View style={{ flex: 1 }}>
-                          <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                            <Text style={[styles.docTitle, { color: isDark ? "#F8FAFC" : theme.colors.textPrimary }]}>
-                              {doc.name}
-                            </Text>
-                            <View style={[styles.statusBadge, { backgroundColor: badge.bg, borderColor: badge.color }]}>
-                              <Text style={{ fontSize: 9, fontWeight: "700", color: badge.color }}>
-                                {badge.label}
-                              </Text>
-                            </View>
-                            <View style={[styles.statusBadge, { backgroundColor: "rgba(16, 185, 129, 0.12)", borderColor: "#10B981" }]}>
-                              <Text style={{ fontSize: 9, fontWeight: "700", color: "#10B981" }}>
-                                {doc.status.toUpperCase()}
-                              </Text>
-                            </View>
-                          </View>
-
-                          {doc.notes && (
-                            <Text style={{ fontSize: 11, color: isDark ? "#94A3B8" : "#64748B", marginTop: 3 }}>
-                              {doc.notes}
-                            </Text>
-                          )}
-
-                          <View style={{ flexDirection: "row", alignItems: "center", gap: 12, marginTop: 6 }}>
-                            <Text style={{ fontSize: 10, color: "#64748B" }}>
-                              Uploaded: {new Date(doc.uploadedAt).toLocaleDateString("en-IN")}
-                            </Text>
-                            <Text style={{ fontSize: 10, color: "#64748B" }}>
-                              Size: {doc.fileSizeFormatted}
-                            </Text>
-                            {doc.extractedHoldingsCount !== undefined && (
-                              <Text style={{ fontSize: 10, color: brandColor, fontWeight: "600" }}>
-                                {doc.extractedHoldingsCount} Extracted Holdings
-                              </Text>
-                            )}
-                          </View>
-                        </View>
+                </View>
+              ) : null}
+              {client && !error && !loading ? (
+                <>
+                  <TextInput accessibilityLabel="Filter documents" placeholder="Filter documents" placeholderTextColor={theme.colors.textSecondary}
+                    style={input} value={filter} onChangeText={setFilter} />
+                  {showingSamples ? <Text style={muted}>Sample records have no downloadable file.</Text> : null}
+                  {!filtered.length ? <Text style={muted}>No documents found.</Text> : null}
+                  {filtered.map(record => (
+                    <View key={record.id} style={[styles.record, { borderColor: theme.colors.border }]}>
+                      <View style={styles.details}>
+                        <Text style={text}>{record.name}</Text>
+                        <Text style={muted}>{showingSamples ? "Sample reference" : record.fileSizeFormatted + " · Stored on this device"}</Text>
+                        {record.notes ? <Text style={muted}>{record.notes}</Text> : null}
                       </View>
-
-                      {/* Card Action Icons */}
-                      <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-                        <Pressable
-                          onPress={() => removeDocument(doc.id)}
-                          style={[styles.iconActionBtn, { backgroundColor: "rgba(239, 68, 68, 0.1)" }]}
-                          hitSlop={8}
-                        >
-                          <Ionicons name="trash-outline" size={14} color="#EF4444" />
-                        </Pressable>
-                      </View>
+                      {filesSupported && record.contentBase64 ? (
+                        <>
+                          <Pressable accessibilityRole="button" disabled={busy} onPress={() => web ? void download(record) : setExporting(record)} style={action}>
+                            <Text style={text}>{web ? "Download PDF" : "Export PDF"}</Text>
+                          </Pressable>
+                          {canWrite ? <Pressable accessibilityRole="button" disabled={busy} onPress={() => setRemoving(record)} style={action}>
+                            <Text style={text}>Delete PDF</Text>
+                          </Pressable> : null}
+                        </>
+                      ) : null}
                     </View>
-                  );
-                })}
-              </View>
-            )}
-          </ScrollView>
-
-          {/* Fiduciary Footer */}
-          <View style={[styles.footer, { borderTopColor: isDark ? "rgba(255, 255, 255, 0.08)" : "rgba(15, 23, 42, 0.08)" }]}>
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-              <Ionicons name="lock-closed" size={12} color="#10B981" />
-              <Text style={{ fontSize: 10, color: isDark ? "#94A3B8" : "#64748B" }}>
-                DPDP Act 2023 Compliant · Zero-PII Boundary · Encrypted Local Vault
-              </Text>
-            </View>
-            <Pressable onPress={onClose} style={[styles.smallBtn, { backgroundColor: isDark ? "rgba(255, 255, 255, 0.08)" : "#E2E8F0" }]}>
-              <Text style={{ fontSize: 11, fontWeight: "600", color: isDark ? "#F8FAFC" : "#0F172A" }}>Close</Text>
-            </Pressable>
+                  ))}
+                </>
+              ) : null}
+            </ScrollView>
           </View>
         </View>
-      </View>
-    </Modal>
+      </Modal>
+      <ConfirmModal visible={removing !== null} theme={theme} isDesktop={isDesktop} title="Delete this PDF?"
+        message="This removes the encrypted local copy from this device." confirmLabel="Delete"
+        onCancel={() => setRemoving(null)} onConfirm={confirmRemove} />
+      <ConfirmModal visible={exporting !== null} theme={theme} isDesktop={isDesktop} title="Export this PDF?"
+        message="The device export sheet opens an unencrypted copy. Choose an approved destination." confirmLabel="Open export sheet"
+        onCancel={() => setExporting(null)} onConfirm={() => { if (exporting) void download(exporting); }} />
+    </>
   );
-};
+}
 
 const styles = StyleSheet.create({
-  backdrop: {
-    flex: 1,
-    backgroundColor: "rgba(0, 0, 0, 0.75)",
-    justifyContent: "center",
-    alignItems: "center",
-    padding: 16,
-  },
-  container: {
-    width: "100%",
-    maxWidth: 960,
-    maxHeight: "92%",
-    borderRadius: 12,
-    borderWidth: 1,
-    overflow: "hidden",
-    flexDirection: "column",
-  },
-  header: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "flex-start",
-    paddingHorizontal: 20,
-    paddingVertical: 14,
-    borderBottomWidth: 1,
-  },
-  badge: {
-    flexDirection: "row",
-    alignItems: "center",
-    alignSelf: "flex-start",
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 4,
-    borderWidth: 1,
-    marginBottom: 4,
-  },
-  badgeText: {
-    fontSize: 9,
-    fontWeight: "800",
-    letterSpacing: 0.8,
-  },
-  title: {
-    fontSize: 18,
-    fontWeight: "800",
-  },
-  clientPill: {
-    flexDirection: "row",
-    alignItems: "center",
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 12,
-  },
-  subtitle: {
-    fontSize: 11,
-    marginTop: 2,
-  },
-  closeBtn: {
-    padding: 6,
-    borderRadius: 6,
-  },
-  toast: {
-    flexDirection: "row",
-    alignItems: "center",
-    paddingHorizontal: 16,
-    paddingVertical: 8,
-  },
-  toastText: {
-    fontSize: 11,
-    fontWeight: "700",
-    color: "#030712",
-  },
-  kpiBar: {
-    flexDirection: "row",
-    borderBottomWidth: 1,
-    paddingHorizontal: 20,
-    paddingVertical: 10,
-    gap: 16,
-    flexWrap: "wrap",
-  },
-  kpiItem: {
-    flex: 1,
-    minWidth: 130,
-  },
-  kpiLabel: {
-    fontSize: 9,
-    fontWeight: "700",
-    color: "#64748B",
-    letterSpacing: 0.5,
-  },
-  kpiValue: {
-    fontSize: 13,
-    fontWeight: "800",
-    marginTop: 2,
-  },
-  body: {
-    flex: 1,
-    paddingHorizontal: 20,
-    paddingTop: 16,
-  },
-  diffDeskCard: {
-    borderWidth: 1,
-    borderRadius: 8,
-    padding: 14,
-    marginBottom: 16,
-  },
-  diffDeskHeader: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "flex-start",
-    flexWrap: "wrap",
-    gap: 10,
-    marginBottom: 12,
-  },
-  diffDeskTitle: {
-    fontSize: 14,
-    fontWeight: "800",
-  },
-  diffTable: {
-    borderRadius: 6,
-    overflow: "hidden",
-    borderWidth: 1,
-    borderColor: "rgba(255, 255, 255, 0.08)",
-  },
-  diffTableHeader: {
-    flexDirection: "row",
-    paddingVertical: 8,
-    paddingHorizontal: 10,
-    borderBottomWidth: 1,
-    borderBottomColor: "rgba(255, 255, 255, 0.08)",
-  },
-  thCell: {
-    fontSize: 10,
-    fontWeight: "800",
-    color: "#64748B",
-    letterSpacing: 0.5,
-  },
-  diffTableRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    paddingVertical: 8,
-    paddingHorizontal: 10,
-    borderBottomWidth: 1,
-    borderBottomColor: "rgba(255, 255, 255, 0.05)",
-  },
-  tdCell: {
-    fontSize: 11,
-    color: "#94A3B8",
-  },
-  diffDeskFooter: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-    flexWrap: "wrap",
-    gap: 10,
-    marginTop: 12,
-    paddingTop: 10,
-    borderTopWidth: 1,
-    borderTopColor: "rgba(255, 255, 255, 0.08)",
-  },
-  primaryActionBtn: {
-    flexDirection: "row",
-    alignItems: "center",
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    borderRadius: 6,
-  },
-  primaryActionBtnText: {
-    fontSize: 12,
-    fontWeight: "800",
-  },
-  actionCard: {
-    borderWidth: 1,
-    borderRadius: 8,
-    padding: 14,
-    marginBottom: 16,
-  },
-  sectionTitle: {
-    fontSize: 13,
-    fontWeight: "800",
-  },
-  presetChip: {
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 6,
-    borderWidth: 1,
-  },
-  inlineForm: {
-    marginTop: 12,
-    padding: 12,
-    borderRadius: 6,
-    borderWidth: 1,
-  },
-  formTitle: {
-    fontSize: 12,
-    fontWeight: "800",
-  },
-  input: {
-    borderWidth: 1,
-    borderRadius: 6,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    fontSize: 12,
-  },
-  textArea: {
-    borderWidth: 1,
-    borderRadius: 6,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    fontSize: 11,
-    minHeight: 80,
-  },
-  categoryPill: {
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 4,
-    borderWidth: 1,
-    borderColor: "rgba(255, 255, 255, 0.15)",
-  },
-  filterRow: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-    flexWrap: "wrap",
-    gap: 10,
-    marginBottom: 12,
-  },
-  tabsContainer: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-    gap: 6,
-  },
-  filterTab: {
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 6,
-    borderWidth: 1,
-    borderColor: "transparent",
-  },
-  filterTabText: {
-    fontSize: 11,
-  },
-  searchBox: {
-    flexDirection: "row",
-    alignItems: "center",
-    backgroundColor: "rgba(255, 255, 255, 0.04)",
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 6,
-    borderWidth: 1,
-    borderColor: "rgba(255, 255, 255, 0.08)",
-    minWidth: 160,
-  },
-  searchInput: {
-    fontSize: 11,
-    padding: 0,
-    flex: 1,
-  },
-  emptyStateCard: {
-    borderWidth: 1,
-    borderRadius: 8,
-    paddingVertical: 40,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  emptyStateTitle: {
-    fontSize: 14,
-    fontWeight: "700",
-    marginTop: 8,
-  },
-  docCard: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    borderWidth: 1,
-    borderRadius: 8,
-    padding: 12,
-  },
-  docIconBox: {
-    width: 38,
-    height: 38,
-    borderRadius: 6,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  docTitle: {
-    fontSize: 12,
-    fontWeight: "700",
-  },
-  statusBadge: {
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: 4,
-    borderWidth: 1,
-  },
-  smallBtn: {
-    flexDirection: "row",
-    alignItems: "center",
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 6,
-  },
-  iconActionBtn: {
-    padding: 6,
-    borderRadius: 6,
-  },
-  footer: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-    paddingHorizontal: 20,
-    paddingVertical: 12,
-    borderTopWidth: 1,
-  },
+  overlay: { flex: 1, backgroundColor: "rgba(0,0,0,0.7)", alignItems: "center", justifyContent: "center", padding: 16 },
+  panel: { width: "100%", maxWidth: 780, maxHeight: "94%", borderRadius: 12, borderWidth: 1 },
+  heading: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", padding: 16, gap: 8 },
+  title: { fontWeight: "700", fontSize: 22 },
+  content: { gap: 12, padding: 16 },
+  row: { flexDirection: "row", flexWrap: "wrap", gap: 8, alignItems: "center" },
+  action: { borderWidth: 1, borderRadius: 8, minHeight: 38, justifyContent: "center", paddingHorizontal: 10 },
+  input: { borderWidth: 1, borderRadius: 8, minHeight: 42, paddingHorizontal: 12 },
+  record: { borderWidth: 1, padding: 10, borderRadius: 8, flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 },
+  details: { flex: 1, minWidth: 160, gap: 4 },
 });

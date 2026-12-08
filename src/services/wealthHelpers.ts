@@ -5,6 +5,7 @@ import {
   HoldingDraft,
   PortfolioHolding,
 } from "../types/wealth";
+import { normalizeFixedIncomeTerms, readFixedIncomeTerms } from "../../backend/portfolios/fixedIncomeTerms";
 
 export function todayISO() {
   return new Date().toISOString().slice(0, 10);
@@ -173,7 +174,9 @@ export function buildHoldingFromDraft(
   draft: HoldingDraft,
   existing?: PortfolioHolding
 ): PortfolioHolding {
+  const { fixedIncomeTerms: existingTerms, ...existingHolding } = existing ?? {};
   return {
+    ...existingHolding,
     id: existing?.id ?? `${Date.now()}`,
     assetName: draft.assetName.trim(),
     assetClass: draft.assetClass,
@@ -183,6 +186,9 @@ export function buildHoldingFromDraft(
     currentValue: draft.currentValue.trim(),
     targetWeight: draft.targetWeight.trim(),
     notes: draft.notes.trim(),
+    ...(draft.assetClass === "Bonds" ? {
+      fixedIncomeTerms: normalizeFixedIncomeTerms(draft.fixedIncomeTerms ?? existingTerms),
+    } : {}),
   };
 }
 
@@ -196,5 +202,6 @@ export function buildHoldingDraftFromHolding(holding: PortfolioHolding): Holding
     currentValue: holding.currentValue,
     targetWeight: holding.targetWeight,
     notes: holding.notes,
+    ...(holding.assetClass === "Bonds" ? { fixedIncomeTerms: readFixedIncomeTerms(holding.fixedIncomeTerms) } : {}),
   };
 }

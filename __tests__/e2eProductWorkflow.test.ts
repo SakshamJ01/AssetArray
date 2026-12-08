@@ -13,6 +13,9 @@ import { calculateSip } from "../src/services/calculators";
 import { buildClient360Snapshot } from "../src/services/advisor/client360";
 import { exportClientPdfReport } from "../src/services/pdfReport";
 import { storageService } from "../src/platform/storage";
+jest.mock("@react-native-async-storage/async-storage", () =>
+  require("@react-native-async-storage/async-storage/jest/async-storage-mock")
+);
 import { Client, Goal } from "../src/types/wealth";
 
 describe("Comprehensive E2E Product Workflow Verification Suite", () => {
@@ -108,7 +111,8 @@ describe("Comprehensive E2E Product Workflow Verification Suite", () => {
     // STEP 2: Command Center State Initialization & Scanning
     // -------------------------------------------------------------
     const alerts = evaluateSmartAlerts(testClients);
-    expect(alerts.length).toBeGreaterThanOrEqual(2); // Concentration breach & Tax harvesting window
+    expect(alerts.length).toBeGreaterThanOrEqual(2);
+    expect(alerts.some(alert => alert.condition === "TAX_HARVEST_WINDOW")).toBe(false);
 
     const scannedActions = scanAdvisorActions({
       clients: testClients,
@@ -128,7 +132,8 @@ describe("Comprehensive E2E Product Workflow Verification Suite", () => {
     });
     expect(dailyBrief.headline).toBeDefined();
     expect(dailyBrief.marketContext.length).toBeGreaterThan(0);
-    expect(dailyBrief.groundedClaims.length).toBeGreaterThanOrEqual(5);
+    expect(dailyBrief.groundedClaims).toHaveLength(4);
+    expect(dailyBrief.taxOpportunities).toBeNull();
 
     // -------------------------------------------------------------
     // STEP 3: Priority Action Selection & Evidence Expansion

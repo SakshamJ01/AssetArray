@@ -23,7 +23,8 @@ export function useAiAdvisor() {
     async (
       query: string,
       endpoint: string,
-      getAccessToken: () => Promise<string | null>
+      getAccessToken: () => Promise<string | null>,
+      publicResearchConfirmed: true
     ) => {
       if (!query.trim()) {
         Alert.alert(
@@ -53,6 +54,7 @@ export function useAiAdvisor() {
         const result = await requestAiResearch({
           endpoint,
           query: query.trim(),
+          publicResearchConfirmed,
           accessToken,
           onUnauthorized: getAccessToken,
         });

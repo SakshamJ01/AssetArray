@@ -10,6 +10,31 @@ const { normalizeRole } = require("../auth/rbac");
 const DEFAULT_FIRM_ID = "firm_default_practice";
 const DEFAULT_FIRM_NAME = "Primary Advisory Practice";
 
+async function migrateOwnedRecords(collection, ownerField, resolveFirm, { uniqueOwner = false } = {}) {
+  let migrated = 0;
+  let unresolved = 0;
+  const records = await collection.find({ firmId: null }, { projection: { [ownerField]: 1 } }).toArray();
+  for (const record of records) {
+    const ownerId = record[ownerField];
+    const firmId = await resolveFirm(ownerId);
+    const scope = { firmId, [ownerField]: ownerId };
+    if (!firmId || (uniqueOwner && await collection.findOne(scope, { projection: { _id: 1 } }))) {
+      unresolved++;
+      continue;
+    }
+    try {
+      const result = await collection.updateOne(
+        { _id: record._id, firmId: null, [ownerField]: ownerId }, { $set: { firmId } },
+      );
+      migrated += result.modifiedCount;
+    } catch (error) {
+      if (!uniqueOwner || error.code !== 11000) throw error;
+      unresolved++;
+    }
+  }
+  return { migrated, unresolved };
+}
+
 class MigrationService {
   /**
    * Executes idempotent migration on the target database collections.
@@ -23,6 +48,7 @@ class MigrationService {
       tasksMigrated: 0,
       activitiesMigrated: 0,
       decisionsMigrated: 0,
+      recordsPendingOwnershipReview: 0,
       errors: [],
     };
 
@@ -50,8 +76,12 @@ class MigrationService {
           status: "ACTIVE",
           tier: "INSTITUTIONAL_CORE",
         });
-        await firmsCol.insertOne(defaultFirm);
-        report.defaultFirmCreated = true;
+        try {
+          await firmsCol.insertOne(defaultFirm);
+          report.defaultFirmCreated = true;
+        } catch (error) {
+          if (error.code !== 11000 || !await firmsCol.findOne({ id: DEFAULT_FIRM_ID })) throw error;
+        }
       }
 
       // 2. Migrate Legacy Users without firmId or with lowercase roles
@@ -81,64 +111,25 @@ class MigrationService {
         report.usersMigrated++;
       }
 
-      // 3. Migrate Sync Records
-      const syncToMigrate = await syncCol.find({
-        $or: [{ firmId: { $exists: false } }, { firmId: null }],
-      }).toArray();
-
-      for (const sync of syncToMigrate) {
-        await syncCol.updateOne(
-          { _id: sync._id },
-          {
-            $set: {
-              firmId: DEFAULT_FIRM_ID,
-              updatedAt: sync.updatedAt || new Date().toISOString(),
-            },
-          }
-        );
-        report.syncRecordsMigrated++;
-      }
-
-      // 4. Migrate Advisor Tasks
-      if (tasksCol) {
-        const tasksToMigrate = await tasksCol.find({
-          $or: [{ firmId: { $exists: false } }, { firmId: null }],
-        }).toArray();
-        for (const task of tasksToMigrate) {
-          await tasksCol.updateOne(
-            { _id: task._id },
-            { $set: { firmId: DEFAULT_FIRM_ID } }
-          );
-          report.tasksMigrated++;
+      const ownerFirms = new Map();
+      const firmIds = new Set((await firmsCol.find({}, { projection: { id: 1 } }).toArray()).map(firm => firm.id));
+      async function resolveFirm(ownerId) {
+        if (typeof ownerId !== "string" || !ownerId.trim()) return null;
+        if (!ownerFirms.has(ownerId)) {
+          const user = await usersCol.findOne({ id: ownerId }, { projection: { firmId: 1 } });
+          ownerFirms.set(ownerId, user && firmIds.has(user.firmId) ? user.firmId : null);
         }
+        return ownerFirms.get(ownerId);
       }
-
-      // 5. Migrate Advisor Activities
-      if (activityCol) {
-        const actToMigrate = await activityCol.find({
-          $or: [{ firmId: { $exists: false } }, { firmId: null }],
-        }).toArray();
-        for (const act of actToMigrate) {
-          await activityCol.updateOne(
-            { _id: act._id },
-            { $set: { firmId: DEFAULT_FIRM_ID } }
-          );
-          report.activitiesMigrated++;
-        }
-      }
-
-      // 6. Migrate Advisor Decisions
-      if (decisionsCol) {
-        const decToMigrate = await decisionsCol.find({
-          $or: [{ firmId: { $exists: false } }, { firmId: null }],
-        }).toArray();
-        for (const dec of decToMigrate) {
-          await decisionsCol.updateOne(
-            { _id: dec._id },
-            { $set: { firmId: DEFAULT_FIRM_ID } }
-          );
-          report.decisionsMigrated++;
-        }
+      for (const [collection, field, counter, options] of [
+        [syncCol, "ownerId", "syncRecordsMigrated", { uniqueOwner: true }],
+        [tasksCol, "userId", "tasksMigrated"],
+        [activityCol, "userId", "activitiesMigrated"],
+        [decisionsCol, "userId", "decisionsMigrated"],
+      ]) {
+        const { migrated, unresolved } = await migrateOwnedRecords(collection, field, resolveFirm, options);
+        report[counter] = migrated;
+        report.recordsPendingOwnershipReview += unresolved;
       }
 
       return report;

@@ -4,6 +4,7 @@
  * Strictly prohibits fabricating financial content, synthetic numbers, or fake holdings.
  */
 
+import { TAX_AVAILABILITY, isTaxAnalysis } from "../../../backend/tax/availability";
 import { AiTaskType, StreamContextPayload } from "./types";
 
 export function generateDeterministicSummary(
@@ -115,35 +116,11 @@ export function generateDeterministicSummary(
     parts.push(`Client: ${client} (Mandate: ${context?.riskProfile || "Moderate"})`);
     parts.push("Key Meeting Agenda Items:");
     parts.push(`1. Portfolio Health: Review current health score of ${health} and overall AUM (${aum}).`);
-    if (context?.taxLossAvailable != null && context.taxLossAvailable > 0) {
-      parts.push(`2. Tax Loss Harvesting: Present ₹${context.taxLossAvailable.toLocaleString("en-IN")} in Section 70/74 harvest opportunities.`);
-    } else {
-      parts.push("2. Tax Efficiency: Confirm holding periods and long-term capital gains status.");
-    }
-    parts.push(`3. Asset Allocation: Review top concentration in ${holdings.split(",")[0] || "core holdings"} against risk targets.`);
+    parts.push(`2. Asset Allocation: Review top concentration in ${holdings.split(",")[0] || "core holdings"} against risk targets.`);
     return parts.join("\n");
   }
 
-  if (lowerQuery.includes("tax opportunity") || lowerQuery.includes("tax harvest") || taskType === "TAX_EXPLANATION") {
-    parts.push(`Client: ${client}`);
-    parts.push(`Monitored Portfolio Value: ${aum}`);
-    if (context?.taxLossAvailable != null && context.taxLossAvailable > 0) {
-      parts.push(
-        `Identified Capital Loss Candidates: ₹${context.taxLossAvailable.toLocaleString("en-IN")}`
-      );
-      parts.push(
-        "Statutory Reference: Under Section 70/74 (Finance Act 2024 / AY 2026-27), STCL may offset STCG and LTCG. LTCL offsets LTCG exclusively."
-      );
-    } else {
-      parts.push(
-        "Tax Loss Harvesting: No verified unrealized capital losses calculated for current holdings."
-      );
-    }
-    parts.push(
-      "Advisor Action: Confirm purchase dates on transaction slips to substantiate holding period classification."
-    );
-    return parts.join("\n");
-  }
+  if (isTaxAnalysis(taskType, lowerQuery)) return TAX_AVAILABILITY.message;
 
   switch (taskType) {
     case "PORTFOLIO_EXPLANATION":

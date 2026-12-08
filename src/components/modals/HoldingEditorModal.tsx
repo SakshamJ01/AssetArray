@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
 import {
   Modal,
   View,
@@ -12,6 +12,7 @@ import {
 } from "react-native";
 import { AppTheme } from "../../theme";
 import { HoldingDraft, ASSET_CLASS_OPTIONS } from "../../types/wealth";
+import { FixedIncomeTermsEditor } from "./FixedIncomeTermsEditor";
 
 export interface HoldingEditorModalProps {
   visible: boolean;
@@ -20,7 +21,7 @@ export interface HoldingEditorModalProps {
   holdingDraft: HoldingDraft;
   updateHoldingDraft: <K extends keyof HoldingDraft>(key: K, value: HoldingDraft[K]) => void;
   onClose: () => void;
-  onSave: () => void;
+  onSave: () => string | void;
   theme: AppTheme;
 }
 
@@ -35,6 +36,8 @@ export const HoldingEditorModal: React.FC<HoldingEditorModalProps> = ({
   theme,
 }) => {
   const isDark = theme.colors.background === "#030712" || theme.colors.textPrimary === "#ffffff" || theme.colors.textPrimary === "#FFFFFF";
+  const [error, setError] = useState("");
+  useEffect(() => { if (!visible) setError(""); }, [visible]);
 
   if (!visible) return null;
 
@@ -128,7 +131,12 @@ export const HoldingEditorModal: React.FC<HoldingEditorModalProps> = ({
                 multiline
                 style={[styles.input, styles.notesInput, { color: theme.colors.textPrimary, borderColor: theme.colors.border, backgroundColor: theme.colors.surfaceStrong }]}
               />
+              {holdingDraft.assetClass === "Bonds" ? (
+                <FixedIncomeTermsEditor value={holdingDraft.fixedIncomeTerms} theme={theme}
+                  onChange={terms => updateHoldingDraft("fixedIncomeTerms", terms)} />
+              ) : null}
             </ScrollView>
+            {error ? <Text accessibilityRole="alert" style={{ color: theme.colors.danger }}>{error}</Text> : null}
             <View style={styles.modalActions}>
               <Pressable
                 hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
@@ -140,7 +148,8 @@ export const HoldingEditorModal: React.FC<HoldingEditorModalProps> = ({
               <Pressable
                 hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
                 style={[styles.primaryButton, { backgroundColor: theme.colors.brand }]}
-                onPress={onSave}
+                accessibilityRole="button"
+                onPress={() => setError(onSave() ?? "")}
               >
                 <Text style={[styles.primaryButtonText, { color: "#030712" }]}>Save Holding</Text>
               </Pressable>

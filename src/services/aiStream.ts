@@ -5,6 +5,7 @@
  */
 
 import { aiRouter, AiStreamState, AiTaskType, StreamContextPayload, isConversationalGreeting } from "./aiGateway";
+import type { PublicAiProvider } from "./aiGateway/types";
 import { marketNewsService } from "./market/newsFeed";
 
 export type StreamEvidence = {
@@ -33,6 +34,7 @@ export interface StreamOptions {
   accessToken?: string | null;
   endpoint?: string;
   onUnauthorized?: () => Promise<string | null>;
+  publicProvider?: PublicAiProvider;
   onStateChange?: (state: AiStreamState, message?: string) => void;
   onToken: (token: string) => void;
   onComplete?: (metadata: { model: string; groundedAt: string; provider?: string }) => void;
@@ -68,7 +70,6 @@ export async function streamAiResponse(options: StreamOptions): Promise<void> {
     riskProfile: context?.riskProfile,
     healthScore: context?.healthScore,
     criticalAlertsCount: context?.criticalAlertsCount,
-    taxLossAvailable: context?.taxLossAvailable,
     topHoldings: context?.topHoldings,
     macroContext,
     evidence: context?.evidence,
@@ -91,6 +92,7 @@ export async function streamAiResponse(options: StreamOptions): Promise<void> {
       accessToken,
       endpoint,
       onUnauthorized,
+    publicProvider: options.publicProvider,
     });
   } catch (err: any) {
     onError?.(err);

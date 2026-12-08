@@ -42,8 +42,12 @@ function requireAuth(tokenSecret, authRequired = true) {
       return;
     }
 
-    const firmId = payload.firmId || DEFAULT_DEV_FIRM_ID;
+    const firmId = typeof payload.firmId === "string" ? payload.firmId.trim() : "";
     const role = normalizeRole(payload.role);
+    if (!payload.sub || !firmId || !role) {
+      res.status(401).json({ error: "Unauthorized: Incomplete or invalid identity claims." });
+      return;
+    }
 
     req.user = {
       id: payload.sub,

@@ -42,13 +42,6 @@ export const INSTITUTIONAL_ALERT_RULES: SmartAlertRule[] = [
     enabled: true,
   },
   {
-    id: "rule_tax_harvest",
-    name: "Year-End Tax Loss Opportunity",
-    condition: "TAX_HARVEST_WINDOW",
-    thresholdValue: 50000.0, // Alert if harvestable loss > ₹50,000
-    enabled: true,
-  },
-  {
     id: "rule_rebalance_drift",
     name: "Target Allocation Drift",
     condition: "REBALANCE_DRIFT",
@@ -241,39 +234,6 @@ export function evaluateSmartAlerts(
               severity: health.healthScore < 50 ? "critical" : "warning",
               metric: "healthScore",
               observedValue: health.healthScore,
-              threshold: rule.thresholdValue,
-              status: "OPEN",
-              createdAt: now,
-              timestamp: now,
-              acknowledged: false,
-              actionableRoute: "Portfolios",
-              methodologyVersion: SMART_ALERTS_METHODOLOGY_VERSION,
-            });
-          }
-          break;
-        }
-
-        case "TAX_HARVEST_WINDOW": {
-          let clientTotalLoss = 0;
-          holdings.forEach((h) => {
-            const cur = Number(h.currentValue) || 0;
-            const inv = Number(h.investedValue) || 0;
-            if (inv > cur) clientTotalLoss += inv - cur;
-          });
-
-          if (clientTotalLoss >= rule.thresholdValue) {
-            alerts.push({
-              id: `alert_tax_${client.id}`,
-              ruleId: rule.id,
-              clientId: client.id,
-              clientName: client.name,
-              portfolioId: `port_${client.id}`,
-              condition: "TAX_HARVEST_WINDOW",
-              title: "Tax Harvesting Opportunity",
-              message: `${client.name} has ₹${Math.round(clientTotalLoss).toLocaleString("en-IN")} in harvestable capital losses available to offset taxable gains.`,
-              severity: "info",
-              metric: "harvestableLossAmount",
-              observedValue: Math.round(clientTotalLoss),
               threshold: rule.thresholdValue,
               status: "OPEN",
               createdAt: now,

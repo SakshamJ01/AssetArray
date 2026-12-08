@@ -1,5 +1,7 @@
 # AssetArray V4.0 — Beta Release Record
 
+> Historical beta release record. See the [release verification record](../../release-verification.md) for the current repair.
+
 **Release:** V4.0 Public Beta
 **Gate Date:** September 19, 2026
 **Deployed Commit:** `5439e4b85c11f432ddd6631d2d738d2ff471e37a`

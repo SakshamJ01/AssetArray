@@ -3,7 +3,9 @@ import { Alert, Pressable, StyleSheet, Switch, Text, View, Platform, TextInput }
 import { AppTheme } from "../theme";
 import { radiusTokens, surfaceTokens, semanticStatusColors } from "../theme/tokens";
 import { storageService } from "../platform/storage";
+import { LegacyBackupRecoveryForm } from "../components/LegacyBackupRecoveryForm";
 import { FirmProfile, defaultFirmProfile } from "../types/wealth";
+import { GoogleSignInButton } from "../components/auth/GoogleSignInButton";
 import {
   getShowSampleDataSetting,
   setShowSampleDataSetting,
@@ -14,6 +16,8 @@ export interface SettingsScreenProps {
   theme: AppTheme;
   authState: string;
   syncState: string;
+  googleLinked?: boolean;
+  linkGoogle?: (idToken: string, password: string) => Promise<void>;
   isPro: boolean;
   setIsPro: (val: boolean) => void;
   setIsPaywallVisible: (val: boolean) => void;
@@ -27,8 +31,9 @@ export interface SettingsScreenProps {
   themeMode?: "light" | "dark" | "terminal";
   onSetThemeMode?: (val: "light" | "dark" | "terminal") => void;
   setIsSyncModalOpen: (val: boolean) => void;
-  syncToCloud: () => Promise<void>;
-  restoreFromCloud: () => Promise<void>;
+  syncToCloud: (passphrase: string) => Promise<void>;
+  restoreFromCloud: (previous: boolean, passphrase: string) => Promise<void>;
+  previewLegacyBackup: (oldPin: string, newPassphrase: string) => Promise<void>;
   clearAllLocalData: () => Promise<void>;
   requestConfirm: (confirm: {
     title: string;
@@ -37,7 +42,6 @@ export interface SettingsScreenProps {
     action: () => void;
   }) => void;
   setIsBroadcastModalOpen: (val: boolean) => void;
-  broadcastState: string;
   appVersion: string;
   openPrivacyPolicy: () => void;
   openTermsAndConditions: () => void;
@@ -50,7 +54,7 @@ export interface SettingsScreenProps {
 
 interface DataSourceRow {
   provider: string;
-  status: "AVAILABLE" | "NOT CONFIGURED" | "SYNCING" | "DELAYED" | "UNKNOWN";
+  status: "AVAILABLE" | "CONFIGURED" | "UNAVAILABLE" | "NOT CONFIGURED" | "SYNCING" | "DELAYED" | "UNKNOWN";
   lastUpdated: string;
   coverage: string;
 }
@@ -93,8 +97,8 @@ function buildDataSources(
     },
     {
       provider: "Finnhub Market Data",
-      status: finnhubConfigured ? "AVAILABLE" : "NOT CONFIGURED",
-      lastUpdated: finnhubConfigured ? "On-demand quotes" : "Set EXPO_PUBLIC_FINNHUB_API_KEY",
+      status: finnhubConfigured ? "CONFIGURED" : "UNAVAILABLE",
+      lastUpdated: finnhubConfigured ? "On-demand USD equity quotes" : "Requires backend configuration",
       coverage: "Equities, ETFs, Indices & FX",
     },
     {
@@ -110,6 +114,8 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   theme,
   authState,
   syncState,
+  googleLinked,
+  linkGoogle,
   isPro,
   setIsPro,
   setIsPaywallVisible,
@@ -125,10 +131,10 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   setIsSyncModalOpen,
   syncToCloud,
   restoreFromCloud,
+  previewLegacyBackup,
   clearAllLocalData,
   requestConfirm,
   setIsBroadcastModalOpen,
-  broadcastState,
   appVersion,
   openPrivacyPolicy,
   openTermsAndConditions,
@@ -141,6 +147,33 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   const [firmProfile, setFirmProfile] = useState<FirmProfile>(defaultFirmProfile);
   const [isFirmProfileSaved, setIsFirmProfileSaved] = useState(false);
   const [showSampleData, setShowSampleData] = useState<boolean>(true);
+  const [backupPassphrase, setBackupPassphrase] = useState("");
+  const [googleLinkOpen, setGoogleLinkOpen] = useState(false);
+  const [googleLinkPassword, setGoogleLinkPassword] = useState("");
+  const [googleLinkBusy, setGoogleLinkBusy] = useState(false);
+  const [googleLinkError, setGoogleLinkError] = useState("");
+
+  async function confirmGoogleLink(idToken: string) {
+    if (!linkGoogle || !googleLinkPassword || googleLinkBusy) return;
+    setGoogleLinkBusy(true);
+    setGoogleLinkError("");
+    const password = googleLinkPassword;
+    setGoogleLinkPassword("");
+    try {
+      await linkGoogle(idToken, password);
+      setGoogleLinkOpen(false);
+    } catch (error) {
+      setGoogleLinkError(error instanceof Error ? error.message : "Could not link Google.");
+    } finally {
+      setGoogleLinkBusy(false);
+    }
+  }
+
+  function useBackupPassphrase(action: (passphrase: string) => Promise<void>) {
+    const passphrase = backupPassphrase;
+    setBackupPassphrase("");
+    void action(passphrase);
+  }
 
   useEffect(() => {
     void getShowSampleDataSetting().then((val) => setShowSampleData(val));
@@ -257,6 +290,37 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
         <Text style={localStyles.sectionSubtitle}>
           Zero-knowledge cryptographic boundaries and hardware biometric credentials.
         </Text>
+
+        {Platform.OS === "web" && linkGoogle ? (
+          <View style={localStyles.rowItem}>
+            <View style={{ flex: 1, gap: 8 }}>
+              <Text style={localStyles.rowTitle}>Google sign-in</Text>
+              {googleLinked ? <Text style={localStyles.rowSubtitle}>Google identity linked</Text> : googleLinkOpen ? (
+                <>
+                  <Text style={localStyles.rowSubtitle}>Enter your AssetArray password, then choose the Google account with your registered email.</Text>
+                  <TextInput accessibilityLabel="Current AssetArray password" secureTextEntry autoComplete="current-password"
+                    value={googleLinkPassword} onChangeText={setGoogleLinkPassword} editable={!googleLinkBusy}
+                    placeholder="Current AssetArray password" placeholderTextColor={theme.colors.textMuted}
+                    style={{ color: theme.colors.textPrimary, borderColor: theme.colors.border, borderWidth: 1, borderRadius: 8, padding: 10 }} />
+                  <GoogleSignInButton disabled={!googleLinkPassword || googleLinkBusy}
+                    onSuccess={idToken => void confirmGoogleLink(idToken)} onError={setGoogleLinkError} />
+                  {googleLinkError ? <Text accessibilityRole="alert" style={{ color: theme.colors.danger }}>{googleLinkError}</Text> : null}
+                  <Pressable accessibilityRole="button" disabled={googleLinkBusy} onPress={() => {
+                    setGoogleLinkPassword("");
+                    setGoogleLinkError("");
+                    setGoogleLinkOpen(false);
+                  }}>
+                    <Text style={{ color: theme.colors.brand }}>{googleLinkBusy ? "Linking…" : "Cancel"}</Text>
+                  </Pressable>
+                </>
+              ) : (
+                <Pressable accessibilityRole="button" onPress={() => setGoogleLinkOpen(true)}>
+                  <Text style={{ color: theme.colors.brand }}>Link Google account</Text>
+                </Pressable>
+              )}
+            </View>
+          </View>
+        ) : null}
 
         <View style={localStyles.rowItem}>
           <View style={{ flex: 1 }}>
@@ -415,21 +479,35 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
 
       {/* 5. SYNC & CLOUD VAULT */}
       <View style={localStyles.sectionPanel}>
-        <Text style={localStyles.sectionTitle}>Zero-Knowledge Cloud Backup</Text>
+        <Text style={localStyles.sectionTitle}>Encrypted Cloud Backup</Text>
         <Text style={localStyles.sectionSubtitle}>
-          Backend stores client data as encrypted ciphertext. Status: {syncState}
+          Use a separate backup passphrase of at least 16 characters. To restore an older PIN-protected backup, enter its original PIN here. Status: {syncState}
         </Text>
+        <TextInput
+          accessibilityLabel="Backup passphrase"
+          placeholder="Backup passphrase"
+          autoCapitalize="none"
+          autoCorrect={false}
+          secureTextEntry
+          value={backupPassphrase}
+          onChangeText={setBackupPassphrase}
+          style={localStyles.input}
+        />
         <View style={localStyles.buttonRow}>
           <Pressable style={localStyles.btnSecondary} onPress={() => setIsSyncModalOpen(true)}>
             <Text style={localStyles.btnSecondaryText}>Configure Keys</Text>
           </Pressable>
-          <Pressable style={localStyles.btnOutline} onPress={() => void syncToCloud()}>
+          <Pressable style={localStyles.btnOutline} onPress={() => useBackupPassphrase(syncToCloud)}>
             <Text style={localStyles.btnOutlineText}>Push Encrypted Backup</Text>
           </Pressable>
-          <Pressable style={localStyles.btnOutline} onPress={() => void restoreFromCloud()}>
-            <Text style={localStyles.btnOutlineText}>Restore from Cloud</Text>
+          <Pressable style={localStyles.btnOutline} onPress={() => useBackupPassphrase((passphrase) => restoreFromCloud(false, passphrase))}>
+            <Text style={localStyles.btnOutlineText}>Preview Latest Backup</Text>
+          </Pressable>
+          <Pressable style={localStyles.btnOutline} onPress={() => useBackupPassphrase((passphrase) => restoreFromCloud(true, passphrase))}>
+            <Text style={localStyles.btnOutlineText}>Preview Previous Backup</Text>
           </Pressable>
         </View>
+        <LegacyBackupRecoveryForm theme={theme} onPreview={previewLegacyBackup} />
       </View>
 
       {/* 6. NOTIFICATIONS & CAMPAIGNS */}
@@ -438,7 +516,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
         <Pressable style={localStyles.actionRowItem} onPress={() => setIsBroadcastModalOpen(true)}>
           <View style={{ flex: 1 }}>
             <Text style={localStyles.rowTitle}>Automated Client Broadcasts</Text>
-            <Text style={localStyles.rowSubtitle}>Dispatch market briefings or tax harvest notices. Status: {broadcastState}</Text>
+            <Text style={localStyles.rowSubtitle}>Prepare individual message drafts for selected clients.</Text>
           </View>
           <View style={localStyles.actionBadge}>
             <Text style={localStyles.actionBadgeText}>Launch Hub</Text>

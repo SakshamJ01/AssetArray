@@ -9,14 +9,16 @@
  */
 
 const express = require("express");
-const { enforceTenantScope } = require("../../auth/middleware");
+const { TAX_AVAILABILITY } = require("../../tax/availability");
+const { requirePermission, enforceTenantScope } = require("../../auth/middleware");
+const { PERMISSIONS } = require("../../auth/rbac");
 const { auditLogger } = require("../../audit/auditLogger");
 
 function createAiRouter() {
   const router = express.Router();
 
   // POST /api/v4/ai/explain
-  router.post("/explain", async (req, res) => {
+  router.post("/explain", requirePermission(PERMISSIONS.FINANCIAL_READ), async (req, res) => {
     try {
       const scope = enforceTenantScope(req, {});
       const firmId = scope.firmId;
@@ -67,7 +69,7 @@ function createAiRouter() {
   });
 
   // POST /api/v4/ai/meeting-brief
-  router.post("/meeting-brief", async (req, res) => {
+  router.post("/meeting-brief", requirePermission(PERMISSIONS.FINANCIAL_READ), async (req, res) => {
     try {
       const scope = enforceTenantScope(req, {});
       const firmId = scope.firmId;
@@ -107,16 +109,16 @@ function createAiRouter() {
           evidenceReferences: ["RISK_ENGINE"]
         },
         taxOpportunities: {
-          title: "Tax Optimization",
-          keyPoints: [`Harvestable Losses: ₹${(contextSnapshot?.taxSnapshot?.harvestableLosses || 0).toLocaleString("en-IN")}`],
-          evidenceReferences: ["TAX_ENGINE"]
+          title: "Tax analysis unavailable",
+          keyPoints: [TAX_AVAILABILITY.message],
+          evidenceReferences: []
         },
         goalsReview: {
           title: "Goals & Mandates",
           keyPoints: [`Open Tasks: ${contextSnapshot?.workflowSnapshot?.openTasksCount || 0}`],
           evidenceReferences: ["TASK_ENGINE"]
         },
-        suggestedDiscussionTopics: ["Review quarterly performance", "Confirm tax harvesting actions"],
+        suggestedDiscussionTopics: ["Review quarterly performance"],
         recommendedFollowUps: ["Record meeting decisions in Meeting Workspace"],
         claims: [],
         limitations: ["Grounded in current snapshot data."],
@@ -141,7 +143,7 @@ function createAiRouter() {
   });
 
   // POST /api/v4/ai/challenge
-  router.post("/challenge", async (req, res) => {
+  router.post("/challenge", requirePermission(PERMISSIONS.FINANCIAL_READ), async (req, res) => {
     try {
       const scope = enforceTenantScope(req, {});
       const firmId = scope.firmId;
@@ -196,7 +198,7 @@ function createAiRouter() {
   });
 
   // POST /api/v4/ai/draft-communication
-  router.post("/draft-communication", async (req, res) => {
+  router.post("/draft-communication", requirePermission(PERMISSIONS.FINANCIAL_READ), async (req, res) => {
     try {
       const scope = enforceTenantScope(req, {});
       const firmId = scope.firmId;

@@ -1,6 +1,5 @@
 import React, { useMemo, useState } from "react";
 import {
-  Alert,
   Modal,
   Pressable,
   ScrollView,
@@ -210,7 +209,7 @@ const RebalanceModalContent: React.FC<RebalanceModalProps> = ({
                           setAlgoModalVisible(true);
                         }}
                       >
-                        <Text style={styles.algoTicketBtnText}>⚡ Algo Slicer (TWAP/VWAP)</Text>
+                        <Text style={styles.algoTicketBtnText}>Simulate order slices</Text>
                       </Pressable>
                     )}
                   </View>
@@ -218,46 +217,6 @@ const RebalanceModalContent: React.FC<RebalanceModalProps> = ({
               );
             })}
 
-            {/* Tax-Loss Harvesting Section */}
-            <View style={styles.tlhSection}>
-              <View style={styles.tlhHeader}>
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.tlhTitle}>Tax-Loss Harvesting Opportunities</Text>
-                  <Text style={styles.tlhSubtitle}>
-                    Offset taxable capital gains by realizing embedded portfolio losses.
-                  </Text>
-                </View>
-                <View style={styles.taxShieldBox}>
-                  <Text style={styles.taxShieldLabel}>ESTIMATED TAX IMPACT</Text>
-                  <Text style={styles.taxShieldValue}>
-                    ₹{result.potentialTaxShield.toLocaleString()}
-                  </Text>
-                </View>
-              </View>
-
-              {result.taxLossCandidates.length === 0 ? (
-                <Text style={styles.emptyTlhText}>
-                  No positions currently trading below cost basis. Zero tax harvesting needed.
-                </Text>
-              ) : (
-                result.taxLossCandidates.map((c) => (
-                  <View key={c.holdingId} style={styles.tlhCard}>
-                    <View style={{ flex: 1 }}>
-                      <Text style={styles.tlhAssetName}>{c.assetName}</Text>
-                      <Text style={styles.tlhAssetClass}>{c.assetClass}</Text>
-                    </View>
-                    <View style={{ alignItems: "flex-end" }}>
-                      <Text style={styles.tlhLossValue}>
-                        -₹{c.unrealizedLoss.toLocaleString()}
-                      </Text>
-                      <Text style={styles.tlhSavingsText}>
-                        Offset ~₹{c.estimatedTaxSavings.toLocaleString()} tax
-                      </Text>
-                    </View>
-                  </View>
-                ))
-              )}
-            </View>
           </ScrollView>
 
           {/* Footer Action */}
@@ -279,20 +238,14 @@ const RebalanceModalContent: React.FC<RebalanceModalProps> = ({
                 setAlgoModalVisible(true);
               }}
             >
-              <Text style={styles.algoDeskBtnText}>⚡ Launch Institutional Algo Execution</Text>
+              <Text style={styles.algoDeskBtnText}>Open algorithmic order simulation</Text>
             </Pressable>
 
             <Pressable
               style={[styles.doneBtn, isMobile && { width: "100%", alignItems: "center", justifyContent: "center" }]}
-              onPress={() => {
-                Alert.alert(
-                  "Rebalance Strategy Generated",
-                  `Trade tickets ready for ${clientName}. Estimated tax impact: ₹${result.potentialTaxShield.toLocaleString()}.`
-                );
-                onClose();
-              }}
+              onPress={onClose}
             >
-              <Text style={styles.doneBtnText}>Apply & Close</Text>
+              <Text style={styles.doneBtnText}>Close</Text>
             </Pressable>
           </View>
         </View>
@@ -540,85 +493,7 @@ const styles = StyleSheet.create({
     fontWeight: "700",
     fontVariant: ["tabular-nums"],
   },
-  tlhSection: {
-    marginTop: 16,
-    backgroundColor: "rgba(16, 185, 129, 0.04)",
-    borderWidth: 1,
-    borderColor: "rgba(16, 185, 129, 0.2)",
-    borderRadius: 8,
-    padding: 14,
-  },
-  tlhHeader: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-    marginBottom: 12,
-    flexWrap: "wrap",
-    gap: 8,
-  },
-  tlhTitle: {
-    fontSize: 14,
-    fontWeight: "800",
-    color: "#10B981",
-  },
-  tlhSubtitle: {
-    fontSize: 11,
-    color: "#94A3B8",
-    marginTop: 2,
-  },
-  taxShieldBox: {
-    alignItems: "flex-end",
-    backgroundColor: "rgba(16, 185, 129, 0.12)",
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 8,
-  },
-  taxShieldLabel: {
-    fontSize: 9,
-    fontWeight: "800",
-    color: "#34D399",
-    letterSpacing: 0.8,
-  },
-  taxShieldValue: {
-    fontSize: 16,
-    fontWeight: "900",
-    color: "#F8FAFC",
-    fontVariant: ["tabular-nums"],
-    marginTop: 2,
-  },
-  emptyTlhText: {
-    fontSize: 12,
-    color: "#64748B",
-    fontStyle: "italic",
-  },
-  tlhCard: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-    backgroundColor: "rgba(255, 255, 255, 0.03)",
-    padding: 8,
-    borderRadius: 6,
-    marginBottom: 6,
-  },
-  tlhAssetName: {
-    fontSize: 12,
-    fontWeight: "700",
-    color: "#F8FAFC",
-  },
-  tlhAssetClass: {
-    fontSize: 10,
-    color: "#94A3B8",
-  },
-  tlhLossValue: {
-    fontSize: 12,
-    fontWeight: "700",
-    color: "#EF4444",
-  },
-  tlhSavingsText: {
-    fontSize: 10,
-    color: "#10B981",
-    fontWeight: "600",
-  },
+
   footer: {
     padding: 16,
     borderTopWidth: 1,

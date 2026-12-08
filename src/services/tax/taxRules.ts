@@ -1,21 +1,24 @@
 import { TaxRuleSet } from "./types";
+import { TAX_AVAILABILITY } from "../../../backend/tax/availability";
 
-export const TAX_ENGINE_METHODOLOGY_VERSION = "in-tax-finance-act-2024-v1.1";
+const archived = TAX_AVAILABILITY.archivedMethodology;
+
+export const TAX_ENGINE_METHODOLOGY_VERSION = archived.version;
 
 export const STATUTORY_TAX_DISCLAIMER =
   "Tax projections are computed strictly for educational and portfolio diagnostic purposes under the provisions of the Indian Income Tax Act, 1961 (as amended by Finance Act 2024 / FY 2025-26, AY 2026-27). India does not possess statutory US IRC §1091 wash-sale rules; however, trades executed without commercial substance may face scrutiny under General Anti-Avoidance Rules (GAAR). All tax harvesting figures are non-binding estimates. Consult a certified Chartered Accountant (CA) or qualified tax professional prior to trade execution.";
 
 /**
- * Authoritative Indian Tax Ruleset under Finance Act 2024
+ * Archived Indian tax model for FY 2025–26 calculations and fixtures.
  */
 export const DEFAULT_INDIAN_TAX_RULESET: TaxRuleSet = {
   jurisdiction: "IN",
-  financialYear: "2025-26",
+  financialYear: archived.financialYear,
   assessmentYear: "AY 2026-27",
-  effectiveFrom: "2024-07-23",
-  effectiveTo: "2026-03-31",
+  effectiveFrom: archived.effectiveFrom,
+  effectiveTo: archived.effectiveTo,
   source: "Ministry of Finance, Government of India — Finance Act 2024 (Sections 111A, 112A, 50AA, 70, 74)",
-  lastVerified: "2026-04-01",
+  lastVerified: null,
   rates: {
     stcgEquityPct: 20.0, // Section 111A: 20% on listed equity / equity MF units
     ltcgEquityPct: 12.5, // Section 112A: 12.5% on listed equity / equity MF units

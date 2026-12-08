@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useState } from "react";
 import { Alert, Modal } from "react-native";
 import { AppTheme } from "../../theme";
 import {
@@ -9,7 +9,6 @@ import {
   ClientDraft,
   CloudSettings,
   HoldingDraft,
-  PortfolioHolding,
 } from "../../types/wealth";
 import { BillingPackage } from "../../platform/billing";
 import { purchasePackage, restorePurchases } from "../../services/revenueCat";
@@ -21,6 +20,8 @@ import { SyncConfigModal } from "./SyncConfigModal";
 import { BroadcastModal } from "./BroadcastModal";
 import { AboutLegalModal } from "./AboutLegalModal";
 import { DocumentVaultModal } from "./DocumentVaultModal";
+import { StatementImportModal } from "./StatementImportModal";
+import type { createStatementImportClient } from "../../services/secureSync";
 import { PaywallScreen } from "../../screens/PaywallScreen";
 
 export interface PendingConfirmState {
@@ -49,7 +50,7 @@ export interface AppModalsHostProps {
   holdingDraft: HoldingDraft;
   updateHoldingDraft: (field: keyof HoldingDraft, value: any) => void;
   closeHoldingModal: () => void;
-  saveHolding: () => void;
+  saveHolding: () => string | void;
 
   // Confirm Modal
   pendingConfirm: PendingConfirmState | null;
@@ -69,7 +70,6 @@ export interface AppModalsHostProps {
   // Broadcast Modal
   isBroadcastModalOpen: boolean;
   setIsBroadcastModalOpen: (open: boolean) => void;
-  runBroadcastCampaign: () => Promise<void>;
   broadcastChannel: BroadcastChannel;
   setBroadcastChannel: (channel: BroadcastChannel) => void;
   broadcastMessage: string;
@@ -78,9 +78,6 @@ export interface AppModalsHostProps {
   selectedClientIds: string[];
   setSelectedClientIds: (ids: string[]) => void;
   toggleSelectedClient: (id: string) => void;
-  broadcastPreview: { eligible: Client[]; skipped: Array<{ name: string; reason: string }> };
-  broadcastTargets: Client[];
-  resolveBroadcastContact: (client: Client, channel: BroadcastChannel) => string;
 
   // About Legal Modal
   aboutSheet: AboutSheet | null;
@@ -98,7 +95,9 @@ export interface AppModalsHostProps {
   isDocumentVaultOpen?: boolean;
   setIsDocumentVaultOpen?: (open: boolean) => void;
   selectedClient?: Client | null;
-  onUpdateClientHoldings?: (clientId: string, updatedHoldings: PortfolioHolding[]) => void;
+  vaultScope: string;
+  onSelectVaultClient: (clientId: string) => void;
+  statementImportGateway: ReturnType<typeof createStatementImportClient> | null;
 }
 
 export const AppModalsHost: React.FC<AppModalsHostProps> = ({
@@ -130,7 +129,6 @@ export const AppModalsHost: React.FC<AppModalsHostProps> = ({
   saveCloudSettingsAction,
   isBroadcastModalOpen,
   setIsBroadcastModalOpen,
-  runBroadcastCampaign,
   broadcastChannel,
   setBroadcastChannel,
   broadcastMessage,
@@ -139,9 +137,6 @@ export const AppModalsHost: React.FC<AppModalsHostProps> = ({
   selectedClientIds,
   setSelectedClientIds,
   toggleSelectedClient,
-  broadcastPreview,
-  broadcastTargets,
-  resolveBroadcastContact,
   aboutSheet,
   setAboutSheet,
   isPaywallVisible,
@@ -153,8 +148,11 @@ export const AppModalsHost: React.FC<AppModalsHostProps> = ({
   isDocumentVaultOpen = false,
   setIsDocumentVaultOpen,
   selectedClient = null,
-  onUpdateClientHoldings,
+  vaultScope,
+  onSelectVaultClient,
+  statementImportGateway,
 }) => {
+  const [vaultImportOpen, setVaultImportOpen] = useState(false);
   return (
     <>
       <DocumentVaultModal
@@ -163,9 +161,17 @@ export const AppModalsHost: React.FC<AppModalsHostProps> = ({
         theme={theme}
         client={selectedClient}
         clients={clients}
-        onUpdateClientHoldings={onUpdateClientHoldings}
+        scope={vaultScope}
+        canWrite={["ADMIN", "ADVISOR", "OPERATIONS"].includes(authSession?.user.role ?? "")}
+        onSelectClient={onSelectVaultClient}
+        onOpenStatementImport={() => {
+          setIsDocumentVaultOpen?.(false);
+          setVaultImportOpen(true);
+        }}
         isDesktop={isDesktop}
       />
+      <StatementImportModal visible={vaultImportOpen} onClose={() => setVaultImportOpen(false)}
+        theme={theme} gateway={statementImportGateway} />
 
       <ClientEditorModal
         visible={isEditorOpen}
@@ -222,7 +228,6 @@ export const AppModalsHost: React.FC<AppModalsHostProps> = ({
         isDesktop={isDesktop}
         insetsBottom={insetsBottom}
         onClose={() => setIsBroadcastModalOpen(false)}
-        onSend={() => void runBroadcastCampaign()}
         broadcastChannel={broadcastChannel}
         setBroadcastChannel={setBroadcastChannel}
         broadcastMessage={broadcastMessage}
@@ -231,9 +236,6 @@ export const AppModalsHost: React.FC<AppModalsHostProps> = ({
         selectedClientIds={selectedClientIds}
         setSelectedClientIds={setSelectedClientIds}
         toggleSelectedClient={toggleSelectedClient}
-        broadcastPreview={broadcastPreview}
-        broadcastTargets={broadcastTargets}
-        resolveBroadcastContact={resolveBroadcastContact}
         authSession={authSession}
         cloudSettings={cloudSettings}
         theme={theme}

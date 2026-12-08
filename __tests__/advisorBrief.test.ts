@@ -134,10 +134,10 @@ describe("Daily AI Advisor Brief Grounding", () => {
     expect(brief.openCriticalAlerts).toBe(1);
     expect(brief.openHighPriorityTasks).toBe(2); // 1 URGENT + 1 HIGH
     expect(brief.goalWarnings).toBe(1);
-    expect(brief.taxOpportunities).toBe(1);
+    expect(brief.taxOpportunities).toBeNull();
 
     // Verify Grounded Metric Claims
-    expect(brief.groundedClaims).toHaveLength(5);
+    expect(brief.groundedClaims).toHaveLength(4);
     const criticalClaim = brief.groundedClaims.find(
       (c) => c.sourceMetric === "advisor.openCriticalAlerts"
     );
@@ -148,7 +148,7 @@ describe("Daily AI Advisor Brief Grounding", () => {
     const taxClaim = brief.groundedClaims.find(
       (c) => c.sourceMetric === "advisor.taxOpportunities"
     );
-    expect(taxClaim?.value).toBe(1);
+    expect(taxClaim).toBeUndefined();
 
     // Headline mentions the 1 critical alert
     expect(brief.headline).toContain("1 Critical Alert");

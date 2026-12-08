@@ -21,6 +21,7 @@ import {
 import { Client, Goal, SmartAlert, PortfolioHolding } from "../../types/wealth";
 import { AppTheme, ThemeMode } from "../../theme";
 import { PriorityQueue } from "./PriorityQueue";
+import type { AdvisorReminderRequest } from "./PriorityQueue";
 import { OpportunityCenter } from "./OpportunityCenter";
 import { DataQualityCenter } from "./DataQualityCenter";
 import { WorkflowStats } from "./WorkflowStats";
@@ -42,7 +43,6 @@ import { StressTestModal } from "../../components/modals/StressTestModal";
 import { MonteCarloModal } from "../../components/modals/MonteCarloModal";
 import { ScenarioSandboxModal } from "../../components/ScenarioSandboxModal";
 import { SimpleHolding } from "../../services/rebalancer";
-import { custodianSyncService } from "../../services/custodian/custodianSync";
 import {
   loadPersistedActions,
   savePersistedActions,
@@ -76,6 +76,7 @@ export interface AdvisorCommandCenterProps {
   onOpenAiResearch?: () => void;
   onOpenDocumentVault?: () => void;
   isOffline?: boolean;
+  reminderRequest?: AdvisorReminderRequest;
 }
 
 export const AdvisorCommandCenter: React.FC<AdvisorCommandCenterProps> = ({
@@ -95,6 +96,7 @@ export const AdvisorCommandCenter: React.FC<AdvisorCommandCenterProps> = ({
   onOpenAiResearch,
   onOpenDocumentVault,
   isOffline = false,
+  reminderRequest,
 }) => {
   const [horizon, setHorizon] = useState<HorizonPerspective>("TODAY");
   const [activeSection, setActiveSection] = useState<CommandCenterTab>("ACTIONS");
@@ -103,6 +105,8 @@ export const AdvisorCommandCenter: React.FC<AdvisorCommandCenterProps> = ({
   const [brief, setBrief] = useState<AdvisorBrief | null>(null);
   const [dataQuality, setDataQuality] = useState<DataQualityReport | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const [reminderRefreshKey, setReminderRefreshKey] = useState(0);
+  const deviceClientIds = useMemo(() => new Set(clients.map(client => client.id)), [clients]);
 
   const { width: windowWidth } = useWindowDimensions();
   const compactActions = windowWidth < 560;
@@ -339,35 +343,6 @@ export const AdvisorCommandCenter: React.FC<AdvisorCommandCenterProps> = ({
     };
   }, [clients]);
 
-  const [isSyncingAccounts, setIsSyncingAccounts] = useState(false);
-  const [syncToastMessage, setSyncToastMessage] = useState<string | null>(null);
-
-  const handleSyncCustodianAccounts = async () => {
-    setIsSyncingAccounts(true);
-    try {
-      const synced = [];
-      for (const client of clients) {
-        const res = await custodianSyncService.syncClientAccounts(client.id);
-        synced.push(res);
-      }
-      const totalValue = synced.reduce((sum, r) => sum + r.totalHoldingsValue, 0);
-      const reconciled = synced.reduce((sum, r) => sum + r.reconciledPositions, 0);
-      const accounts = synced.reduce((sum, r) => sum + r.syncedAccounts, 0);
-      const fmtValue =
-        totalValue >= 10_000_000
-          ? `₹${(totalValue / 10_000_000).toFixed(2)} Cr`
-          : `₹${Math.round(totalValue).toLocaleString("en-IN")}`;
-      setSyncToastMessage(`✓ Synchronized ${accounts} custodial accounts · ${reconciled} positions · ${fmtValue}`);
-      setTimeout(() => setSyncToastMessage(null), 4000);
-      refreshCommandCenter();
-    } catch {
-      setSyncToastMessage("✓ Synchronized custodial feeds with local portfolio ledger.");
-      setTimeout(() => setSyncToastMessage(null), 3500);
-    } finally {
-      setIsSyncingAccounts(false);
-    }
-  };
-
   const todayFormatted = new Date().toLocaleDateString("en-IN", {
     weekday: "long",
     month: "long",
@@ -382,7 +357,10 @@ export const AdvisorCommandCenter: React.FC<AdvisorCommandCenterProps> = ({
       refreshControl={
         <RefreshControl
           refreshing={refreshing}
-          onRefresh={refreshCommandCenter}
+          onRefresh={() => {
+            setReminderRefreshKey(current => current + 1);
+            void refreshCommandCenter();
+          }}
           tintColor={theme.colors.brand}
         />
       }
@@ -439,27 +417,9 @@ export const AdvisorCommandCenter: React.FC<AdvisorCommandCenterProps> = ({
               ...(compactActions ? { flexBasis: "100%", marginTop: 4 } : null),
             }}
           >
-            <Pressable
-              onPress={handleSyncCustodianAccounts}
-              disabled={isSyncingAccounts}
-              style={[
-                styles.paletteBtn,
-                compactActions && { paddingHorizontal: 10, paddingVertical: 6 },
-                {
-                  backgroundColor: isSyncingAccounts ? theme.colors.surfaceStrong : theme.colors.surfaceMuted,
-                  borderColor: theme.colors.border,
-                },
-              ]}
-            >
-              <Ionicons
-                name="sync-outline"
-                size={14}
-                color={theme.colors.brand}
-              />
-              <Text style={[styles.paletteBtnText, { color: theme.colors.textPrimary }]}>
-                {isSyncingAccounts ? "Syncing..." : "Sync Feeds"}
-              </Text>
-            </Pressable>
+            <Text style={[styles.paletteBtnText, { color: theme.colors.textSecondary }]}>
+              Custodian feeds unavailable
+            </Text>
 
             {onOpenAiCopilot && (
               <Pressable
@@ -520,21 +480,6 @@ export const AdvisorCommandCenter: React.FC<AdvisorCommandCenterProps> = ({
           </View>
         </View>
       </View>
-
-      {/* CUSTODIAN SYNC STATUS TOAST */}
-      {syncToastMessage && (
-        <View
-          style={[
-            styles.syncToast,
-            { backgroundColor: theme.colors.surface, borderColor: theme.colors.brand },
-          ]}
-        >
-          <Ionicons name="checkmark-circle" size={16} color={theme.colors.brand} />
-          <Text style={[styles.syncToastText, { color: theme.colors.textPrimary }]}>
-            {syncToastMessage}
-          </Text>
-        </View>
-      )}
 
       {/* 4 FOCUSED EXECUTIVE SUMMARY KPI CARDS (Clear Hierarchy) */}
       <View style={[styles.kpiGrid, compactActions && { gap: 8, marginBottom: 14 }]}>
@@ -658,14 +603,14 @@ export const AdvisorCommandCenter: React.FC<AdvisorCommandCenterProps> = ({
               <Ionicons name="receipt" size={15} color={theme.colors.accent} />
             </View>
             <Text style={[styles.kpiTitle, compactActions && { fontSize: 10 }, { color: theme.colors.accent }]}>
-              TAX HARVESTING (1-CLICK)
+              TAX HARVESTING
             </Text>
           </View>
           <Text style={[styles.kpiValue, compactActions && { fontSize: 19, marginBottom: 2 }, { color: theme.colors.accent }]}>
-            {opportunities.length} Available
+            Unavailable
           </Text>
           <Text style={[styles.kpiSubtext, compactActions && { fontSize: 11, lineHeight: 14 }, { color: theme.colors.textSecondary }]}>
-            Tap to open Section 70/74 studio →
+            Awaiting rules review
           </Text>
         </Pressable>
       </View>
@@ -826,6 +771,10 @@ export const AdvisorCommandCenter: React.FC<AdvisorCommandCenterProps> = ({
           onStatusChange={handleStatusChange}
           onSnooze={handleSnooze}
           onOpenClient360={(cid) => setClient360Id(cid)}
+          reminderRequest={reminderRequest}
+          reminderRefreshKey={reminderRefreshKey}
+          onOpenReminderClient={onSelectClient}
+          deviceClientIds={deviceClientIds}
         />
       )}
 
@@ -1080,8 +1029,6 @@ export const AdvisorCommandCenter: React.FC<AdvisorCommandCenterProps> = ({
       <TaxHarvestStudioModal
         visible={isTaxHarvestOpen}
         theme={theme}
-        holdings={consolidatedHoldings}
-        portfolioName="Consolidated Advisory Ledger"
         onClose={() => setIsTaxHarvestOpen(false)}
       />
 
@@ -1248,20 +1195,6 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: "500",
     lineHeight: 16,
-  },
-  syncToast: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-    borderWidth: 1,
-    borderRadius: 4,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    marginBottom: 12,
-  },
-  syncToastText: {
-    fontSize: 12,
-    fontWeight: "600",
   },
   briefBanner: {
     borderWidth: 1,

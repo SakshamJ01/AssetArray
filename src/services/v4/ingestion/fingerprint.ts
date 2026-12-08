@@ -3,7 +3,8 @@
  * Generates deterministic hashes for source data payloads to prevent duplicate ingestion.
  */
 
-import crypto from "crypto";
+import CryptoJS from "crypto-js";
+import { Buffer } from "buffer";
 
 export function computeSourceFingerprint(
   tenantId: string,
@@ -16,5 +17,6 @@ export function computeSourceFingerprint(
       : JSON.stringify(rawContent);
 
   const hashInput = `${tenantId.trim()}::${sourceType.trim().toUpperCase()}::${normalizedContent}`;
-  return crypto.createHash("sha256").update(hashInput).digest("hex");
+  const bytes = CryptoJS.enc.Base64.parse(Buffer.from(hashInput, "utf8").toString("base64"));
+  return CryptoJS.SHA256(bytes).toString(CryptoJS.enc.Hex);
 }

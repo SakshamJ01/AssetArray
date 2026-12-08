@@ -8,9 +8,8 @@ const { UserModel } = require("./userModel");
 const { requirePermission, enforceTenantScope } = require("../auth/middleware");
 const { PERMISSIONS, normalizeRole } = require("../auth/rbac");
 const { newPasswordSalt, hashPassword } = require("../auth/crypto");
-const { auditLogger } = require("../audit/auditLogger");
 
-function createUserRouter(dbManager, tokenSecret) {
+function createUserRouter(dbManager, tokenSecret, commit) {
   const router = express.Router();
 
   // GET /api/v4/users — List all users belonging to the current firm tenant
@@ -35,8 +34,14 @@ function createUserRouter(dbManager, tokenSecret) {
       const usersCol = dbManager.getCollection("users");
       const { username, password, role, fullName, email } = req.body || {};
 
-      if (!username || !password) {
+      if (typeof username !== "string" || !username.trim() || username.length > 200 ||
+          typeof password !== "string" || !password || password.length > 256) {
         res.status(400).json({ error: "username and password are required." });
+        return;
+      }
+      const normalizedRole = normalizeRole(role || "ADVISOR");
+      if (!normalizedRole) {
+        res.status(400).json({ error: "A valid user role is required." });
         return;
       }
 
@@ -57,7 +62,7 @@ function createUserRouter(dbManager, tokenSecret) {
           username: cleanUsername,
           fullName: fullName || cleanUsername,
           email: email || null,
-          role: normalizeRole(role),
+          role: normalizedRole,
           passwordSalt: salt,
           passwordHash: pwdHash,
           active: true,
@@ -67,9 +72,10 @@ function createUserRouter(dbManager, tokenSecret) {
         req.tenant.firmId
       );
 
-      await usersCol.insertOne(newUser);
-
-      await auditLogger.log({
+      await commit(async session => {
+        await usersCol.insertOne({ ...newUser }, { session });
+        return true;
+      }, () => ({
         firmId: req.tenant.firmId,
         actorId: req.user.id,
         actorUsername: req.user.username,
@@ -77,13 +83,13 @@ function createUserRouter(dbManager, tokenSecret) {
         action: "USER_PROVISIONED",
         entityType: "USER",
         entityId: newUser.id,
-        afterSnapshot: UserModel.toPublic(newUser),
-        ipAddress: req.ip,
-      });
+        metadata: { newRole: newUser.role, status: newUser.status, active: newUser.active },
+      }));
 
       res.status(201).json({ ok: true, user: UserModel.toPublic(newUser) });
     } catch (err) {
-      res.status(500).json({ error: "Failed to provision user." });
+      if (err.code === 11000 && err.keyPattern?.username) return res.status(409).json({ error: "Username is already taken." });
+      res.status(err.status || 503).json({ error: "Failed to provision user with its audit record." });
     }
   });
 
@@ -94,24 +100,26 @@ function createUserRouter(dbManager, tokenSecret) {
       const targetId = req.params.id;
       const query = enforceTenantScope(req, { id: targetId });
 
-      const targetUser = await usersCol.findOne(query);
-      if (!targetUser) {
-        res.status(404).json({ error: "User not found in current firm." });
-        return;
-      }
-
       const { role, active, status, fullName } = req.body || {};
+      const nextRole = role === undefined ? undefined : normalizeRole(role);
+      if ((role !== undefined && !nextRole) || (active !== undefined && typeof active !== "boolean") ||
+          (status !== undefined && !["ACTIVE", "SUSPENDED", "INVITED"].includes(status)) ||
+          (fullName !== undefined && (typeof fullName !== "string" || !fullName.trim() || fullName.length > 200))) {
+        return res.status(400).json({ error: "Invalid user update." });
+      }
       const updateData = { updatedAt: new Date().toISOString() };
 
-      if (role) updateData.role = normalizeRole(role);
-      if (active !== undefined) updateData.active = Boolean(active);
-      if (status) updateData.status = status;
-      if (fullName) updateData.fullName = String(fullName).trim();
+      if (nextRole) updateData.role = nextRole;
+      if (active !== undefined) updateData.active = active;
+      if (status !== undefined) updateData.status = status;
+      if (fullName !== undefined) updateData.fullName = fullName.trim();
 
-      await usersCol.updateOne(query, { $set: updateData });
-      const updated = await usersCol.findOne(query);
-
-      await auditLogger.log({
+      const result = await commit(async session => {
+        const current = await usersCol.findOne(query, { session });
+        if (!current) return false;
+        await usersCol.updateOne(query, { $set: updateData }, { session });
+        return { current, updated: { ...current, ...updateData } };
+      }, ({ current, updated }) => ({
         firmId: req.tenant.firmId,
         actorId: req.user.id,
         actorUsername: req.user.username,
@@ -119,14 +127,15 @@ function createUserRouter(dbManager, tokenSecret) {
         action: "USER_UPDATED",
         entityType: "USER",
         entityId: targetId,
-        beforeSnapshot: UserModel.toPublic(targetUser),
-        afterSnapshot: UserModel.toPublic(updated),
-        ipAddress: req.ip,
-      });
+        metadata: {
+          priorRole: normalizeRole(current.role), newRole: normalizeRole(updated.role), status: updated.status, active: updated.active,
+        },
+      }));
 
-      res.json({ ok: true, user: UserModel.toPublic(updated) });
+      if (!result) return res.status(404).json({ error: "User not found in current firm." });
+      res.json({ ok: true, user: UserModel.toPublic(result.updated) });
     } catch (err) {
-      res.status(500).json({ error: "Failed to update user." });
+      res.status(err.status || 503).json({ error: "Failed to update user with its audit record." });
     }
   });
 

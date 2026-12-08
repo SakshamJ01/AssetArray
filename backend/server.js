@@ -1,20 +1,33 @@
 const express = require("express");
 const cors = require("cors");
 const crypto = require("crypto");
-const { MongoClient } = require("mongodb");
+const { releaseMetadata } = require("./releaseMetadata");
 const { GoogleGenAI } = require("@google/genai");
-require("dotenv").config();
+require("dotenv").config({ path: require("node:path").join(__dirname, ".env"), quiet: true });
+require("dotenv").config({ quiet: true });
 
 const app = express();
+const release = releaseMetadata();
 const port = process.env.PORT || 4000;
 
-const MONGO_URI = process.env.MONGO_URI || "mongodb://127.0.0.1:27017";
+const MONGO_URI = process.env.MONGO_URI || process.env.MONGODB_URI || "mongodb://127.0.0.1:27017";
 const MONGO_DB_NAME = process.env.MONGO_DB_NAME || "asset_array";
 const AUTH_REQUIRED = process.env.AUTH_REQUIRED !== "false";
 const IS_PRODUCTION = process.env.NODE_ENV === "production";
 
-const DEFAULT_DEV_TOKEN_SECRET = "asset-array-dev-secret-change-in-production";
-const DEFAULT_DEV_REFRESH_SECRET = "asset-array-dev-refresh-secret-change-in-production";
+const { validateEnv, parseTrustedProxyCidrs, DEFAULT_DEV_TOKEN_SECRET, DEFAULT_DEV_REFRESH_SECRET } = require("./config/env");
+const { createSharedRateLimiter } = require("./auth/sharedRateLimiter");
+const { validLegacyOwnerId, validSourceDigest, isAuthenticatedBackup, findLegacyBackup, migrateLegacyBackup } =
+  require("./db/legacyBackupRecovery");
+const { createFinnhubRouter } = require("./market/finnhubRoutes");
+const { readPortfolioDataQuality } = require("./portfolios/dataQuality");
+const { readAllocationOpportunities } = require("./portfolios/allocationOpportunities");
+const securityConfig = validateEnv({ strict: IS_PRODUCTION });
+if (!securityConfig.isValid) {
+  throw new Error(`Production config invalid: ${securityConfig.errors.join(" ")}`);
+}
+const trustedProxyCidrs = parseTrustedProxyCidrs(process.env.TRUSTED_PROXY_CIDRS || "");
+if (trustedProxyCidrs.length) app.set("trust proxy", trustedProxyCidrs);
 const DEFAULT_PROD_CORS = "https://asset-array.web.app,https://asset-array.firebaseapp.com,https://assetarray.onrender.com";
 const DEFAULT_DEV_CORS = "https://asset-array.web.app,https://asset-array.firebaseapp.com,https://assetarray.onrender.com,http://localhost:8081,http://localhost:3000,http://localhost:4000";
 
@@ -28,15 +41,8 @@ if (!CORS_ORIGIN || (IS_PRODUCTION && CORS_ORIGIN === "*")) {
   }
 }
 
-let TOKEN_SECRET = process.env.TOKEN_SECRET;
-if (!TOKEN_SECRET || (IS_PRODUCTION && TOKEN_SECRET === DEFAULT_DEV_TOKEN_SECRET)) {
-  TOKEN_SECRET = IS_PRODUCTION ? crypto.randomBytes(32).toString("hex") : DEFAULT_DEV_TOKEN_SECRET;
-}
-
-let REFRESH_SECRET = process.env.REFRESH_SECRET;
-if (!REFRESH_SECRET || (IS_PRODUCTION && REFRESH_SECRET === DEFAULT_DEV_REFRESH_SECRET)) {
-  REFRESH_SECRET = IS_PRODUCTION ? crypto.randomBytes(32).toString("hex") : DEFAULT_DEV_REFRESH_SECRET;
-}
+const TOKEN_SECRET = process.env.TOKEN_SECRET || DEFAULT_DEV_TOKEN_SECRET;
+const REFRESH_SECRET = process.env.REFRESH_SECRET || DEFAULT_DEV_REFRESH_SECRET;
 
 const ACCESS_TOKEN_TTL_SECONDS = Number(process.env.ACCESS_TOKEN_TTL_SECONDS || 15 * 60);
 const REFRESH_TOKEN_TTL_SECONDS = Number(process.env.REFRESH_TOKEN_TTL_SECONDS || 30 * 24 * 60 * 60);
@@ -44,6 +50,10 @@ const RATE_LIMIT_WINDOW_MS = Number(process.env.RATE_LIMIT_WINDOW_MS || 60_000);
 const RATE_LIMIT_MAX = Number(process.env.RATE_LIMIT_MAX || 120);
 const AUTH_MAX_FAILURES = Number(process.env.AUTH_MAX_FAILURES || 5);
 const AUTH_LOCK_WINDOW_MS = Number(process.env.AUTH_LOCK_WINDOW_MS || 15 * 60_000);
+if (!Number.isSafeInteger(AUTH_MAX_FAILURES) || AUTH_MAX_FAILURES <= 0 ||
+    !Number.isSafeInteger(AUTH_LOCK_WINDOW_MS) || AUTH_LOCK_WINDOW_MS <= 0) {
+  throw new Error("Auth lock configuration must use positive integers.");
+}
 const GEMINI_API_KEY = process.env.GEMINI_API_KEY || "";
 const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-2.5-flash";
 const OPENAI_API_KEY = process.env.OPENAI_API_KEY || "";
@@ -59,14 +69,16 @@ const AI_ANTHROPIC_RESEARCH_MODEL = process.env.AI_ANTHROPIC_RESEARCH_MODEL || "
 const AI_OPENROUTER_FAST_MODEL = process.env.AI_OPENROUTER_FAST_MODEL || "openrouter/free";
 const AI_OPENROUTER_RESEARCH_MODEL = process.env.AI_OPENROUTER_RESEARCH_MODEL || "openrouter/free";
 
-const OLLAMA_BASE_URL = process.env.OLLAMA_BASE_URL || "http://127.0.0.1:11434";
+const { CLOUD_PROVIDERS, CLOUD_TASKS, selectPublicQuery, selectLoopbackOrigin, hasUnsourcedFinancialClaim } = require("./aiPublicQuery");
+const OLLAMA_BASE_URL = selectLoopbackOrigin(process.env.OLLAMA_BASE_URL || "http://127.0.0.1:11434");
 const OLLAMA_MODEL = process.env.OLLAMA_MODEL || "llama3.2";
 
+const { verifyGoogleIdToken, registeredGoogleEmail, isGoogleCredential } = require("./auth/googleIdentity");
 const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID || "902530205082-pn6q621bbjfsdvofpp6svsuljss9ekk7.apps.googleusercontent.com";
-const ALLOW_GOOGLE_AUTO_PROVISION =
-  String(process.env.ALLOW_GOOGLE_AUTO_PROVISION || "true").toLowerCase() !== "false";
 
 const { DatabaseManager } = require("./db/mongo");
+const { saveBackup } = require("./db/syncBackups");
+const { createAuditedTransaction } = require("./db/auditedTransaction");
 const { MigrationService, DEFAULT_FIRM_ID } = require("./db/migration");
 const { auditLogger } = require("./audit/auditLogger");
 const { ROLES, PERMISSIONS, normalizeRole, hasPermission } = require("./auth/rbac");
@@ -76,20 +88,28 @@ const { createUserRouter } = require("./users/userRoutes");
 const { createClientRouter } = require("./clients/clientRoutes");
 const { createHouseholdRouter } = require("./households/householdRoutes");
 const { createPortfolioRouter } = require("./portfolios/portfolioRoutes");
+const { TAX_AVAILABILITY, isTaxAnalysis } = require("./tax/availability");
 const { createPortfolioAnalyticsRouter } = require("./portfolios/portfolioAnalyticsRoutes");
 const { createAuditRouter } = require("./audit/auditRoutes");
 
-const rateLimitMap = new Map();
-const authAttemptMap = new Map();
+if (!Number.isSafeInteger(RATE_LIMIT_WINDOW_MS) || RATE_LIMIT_WINDOW_MS <= 0 ||
+    !Number.isSafeInteger(RATE_LIMIT_MAX) || RATE_LIMIT_MAX <= 0) {
+  throw new Error("Rate limit configuration must use positive integers.");
+}
 const dbManager = new DatabaseManager(MONGO_URI, MONGO_DB_NAME);
-const mongo = new MongoClient(MONGO_URI, {
-  serverSelectionTimeoutMS: 5000,
-  connectTimeoutMS: 10000,
-  socketTimeoutMS: 30000,
-});
+const { createClientAccess } = require("./auth/clientAccess");
+const clientAccess = createClientAccess(dbManager);
 const gemini = GEMINI_API_KEY ? new GoogleGenAI({ apiKey: GEMINI_API_KEY }) : null;
 
 let isDbConnected = false;
+const auditedCommit = createAuditedTransaction({
+  getClient: () => isDbConnected && dbManager.supportsTransactions ? dbManager.client : null,
+  audit: auditLogger,
+});
+const consumeSharedRate = createSharedRateLimiter({
+  getCollection: () => isDbConnected ? dbManager.getCollection("rateLimits") : null,
+  secret: TOKEN_SECRET,
+});
 let isConnecting = false;
 
 let usersCol;
@@ -98,13 +118,7 @@ let syncCol;
 let broadcastsCol;
 let auditCol;
 let aiResearchCol;
-let advisorTasksCol;
-let advisorActivityCol;
-let advisorDecisionsCol;
 
-const memAdvisorTasks = [];
-const memAdvisorActivities = [];
-const memAdvisorDecisions = [];
 
 app.disable("x-powered-by");
 app.use(cors({
@@ -135,10 +149,10 @@ const {
   newPasswordSalt,
   hashPassword: hashPasswordWith,
   verifyPasswordHash: verifyPasswordHashWith,
-  signToken,
   verifyToken,
-  isRefreshSessionUsable,
 } = require("./auth/crypto");
+const { sessionScope, isCurrentSession, createSessionFamily, signFamilyTokens,
+  revokeSessionFamily, rotateSessionFamily } = require("./auth/sessionFamilies");
 
 function hashPassword(password, salt) {
   return hashPasswordWith(password, salt, TOKEN_SECRET);
@@ -157,6 +171,7 @@ function sanitizeUser(user) {
     email: user.email || null,
     picture: user.picture || null,
     authProvider: user.authProvider || (user.googleId ? "GOOGLE" : "LOCAL"),
+    googleLinked: typeof user.googleId === "string" && !!user.googleId.trim(),
     createdAt: user.createdAt,
     active: user.active,
   };
@@ -213,6 +228,7 @@ function buildResearchPrompt(query) {
     "You do not guarantee returns, tax savings, or legal/tax outcomes. You do not provide legal or tax advice.",
     "You clearly distinguish: FACT, MODEL RESULT, SCENARIO INTERPRETATION, and ADVISOR DECISION.",
     "RESEARCH HANDLING RULES:",
+    "No verified sources are attached. Describe market themes qualitatively and do not state numeric financial claims.",
     "1. For known companies/macro topics: Provide factual fundamentals, verifiable growth drivers, and primary risks.",
     "2. For unknown/fictitious companies: Clearly state that the entity cannot be identified in recognized market databases and refuse to invent financial data.",
     "3. For historical questions: Synthesize established historical market data (e.g. 1970s stagflation, 2008 GFC) clearly differentiating past empirical performance from forward estimates.",
@@ -234,21 +250,21 @@ function isConversationalGreeting(text) {
   return greetings.has(clean);
 }
 
-function buildStreamPrompt(query, taskType, portfolioContext, clientContext, macroContext, rawContextPrompt) {
+const { selectStreamContext } = require("./aiStreamContext");
+
+function buildStreamPrompt(query, taskType, portfolioContext, clientContext) {
   if (isConversationalGreeting(query)) {
     const scopeName = clientContext?.name || portfolioContext?.clientName || "Entire Practice";
     return [
       "You are AssetArray Wealth Copilot, an elite AI wealth intelligence assistant.",
       `The advisor said: "${query}".`,
       `Active Scope: ${scopeName}.`,
-      "Respond in 1-2 friendly, crisp, professional sentences. Greet the advisor, confirm the active scope, and state 2-3 specific things you can help analyze (such as portfolio breakdown, asset allocation drift, tax-loss harvesting, or meeting notes). Do NOT output memorandum headers, dates, disclaimers, or compliance fact sheets.",
+      "Respond in 1-2 friendly, crisp, professional sentences. Greet the advisor, confirm the active scope, and state 2-3 specific things you can help analyze (such as portfolio breakdown, asset allocation drift or meeting notes). Do NOT output memorandum headers, dates, disclaimers, or compliance fact sheets.",
     ].join("\n");
   }
 
   const modelSpecialization =
-    taskType === "tax_analytics"
-      ? "SPECIALIZATION: Indian Income Tax Act (Finance Act 2024 / AY 2026-27, Sections 111A, 112A, 70, 74). Explain loss set-off rules. Disclaim that this is not statutory tax advice."
-      : taskType === "portfolio_attribution"
+    taskType === "portfolio_attribution"
       ? "SPECIALIZATION: Brinson-Fachler Multi-Factor Attribution (Allocation, Selection, Interaction effect). Ground explanation in portfolio weights and benchmark delta."
       : taskType === "scenario_stress"
       ? "SPECIALIZATION: Macroeconomic Scenario Sandbox. Analyze beta and asset class sensitivities under factor shocks."
@@ -261,27 +277,15 @@ function buildStreamPrompt(query, taskType, portfolioContext, clientContext, mac
     "You are the AssetArray AI Wealth Intelligence Engine, an institutional wealth copilot.",
     modelSpecialization,
     "GROUNDING RULES:",
-    "1. Cite exact quantitative metrics (AUM, specific tickers, weights %, return %, tax lots, gains/losses) from the VERIFIED CLIENT PORTFOLIO CONTEXT provided below.",
+    "When no verified source is attached, do not state numeric financial claims.",
+    "1. Cite exact quantitative metrics (AUM, specific tickers, weights %, return %, tax lots, gains/losses) only when present in the advisor-supplied context below; do not present these inputs as independently verified.",
     "2. Do not hallucinate numbers or cite generic hypotheticals when concrete data is provided.",
-    "3. Adhere strictly to institutional claims policy: never claim GIPS compliance, never guarantee returns, never promise tax savings.",
+    "3. Adhere strictly to institutional claims policy: never claim GIPS compliance, never guarantee returns, do not estimate tax or recommend tax harvesting.",
     "4. Answer the user's specific inquiry directly and concisely in clean Markdown. Do NOT generate unnecessary boilerplate headers, memorandum dates, or 'OBSERVED FACTS' sections unless specifically asked.",
     "5. Whenever relevant, propose concrete advisor action items (e.g. Rebalance Holdings, Draft WhatsApp, Export PDF, View Goals).",
   ];
 
-  if (rawContextPrompt) {
-    promptSections.push("--- VERIFIED CLIENT & PORTFOLIO RECORD ---", rawContextPrompt);
-  } else {
-    promptSections.push(
-      "--- PORTFOLIO DATA ---",
-      portfolioStr,
-      "--- CLIENT MANDATE ---",
-      clientStr
-    );
-  }
-
-  if (macroContext && String(macroContext).trim() && !isConversationalGreeting(query)) {
-    promptSections.push("--- MACRO CONTEXT ---", String(macroContext));
-  }
+  promptSections.push("--- PORTFOLIO DATA ---", portfolioStr, "--- CLIENT MANDATE ---", clientStr);
 
   promptSections.push(
     "--- USER / ADVISOR INQUIRY ---",
@@ -296,17 +300,9 @@ function generateGroundedFallbackText(query, taskType, portfolioContext, clientC
   const aum = portfolioContext?.totalAum != null ? `$${Number(portfolioContext.totalAum).toLocaleString()}` : "AUM data not supplied";
   const healthScore = portfolioContext?.healthScore != null ? `${portfolioContext.healthScore}/100` : "Not calculated";
   const criticalAlerts = portfolioContext?.criticalAlertsCount != null ? `${portfolioContext.criticalAlertsCount} critical alert(s)` : "Zero pending alerts";
-  const taxLoss = portfolioContext?.taxLossAvailable != null ? `$${Number(portfolioContext.taxLossAvailable).toLocaleString()}` : null;
   const topHoldings = Array.isArray(portfolioContext?.topHoldings) && portfolioContext.topHoldings.length > 0
     ? portfolioContext.topHoldings.join(", ")
     : "No positions recorded";
-
-  if (taskType === "tax_analytics") {
-    return `[Tax Intelligence Model - AY 2026-27 / Finance Act 2024]\n` +
-      `Portfolio analysis for ${clientName} indicates ${taxLoss ? `${taxLoss} in identified unrealized capital loss candidates` : "no verified unrealized capital loss candidates"} across holdings.\n` +
-      `Under Section 70 and Section 74, short-term capital losses (STCL) can offset both STCG and LTCG, while long-term capital losses (LTCL) can only offset LTCG.\n` +
-      `Recommended Advisor Step: Verify acquisition timestamps on tax lots to substantiate holding periods before generating execution trade slips. Note: Statutory tax projections do not constitute individualized legal or tax advice.`;
-  }
 
   if (taskType === "portfolio_attribution") {
     return `[Brinson-Fachler Multi-Factor Attribution Engine]\n` +
@@ -350,34 +346,21 @@ function resolveBroadcastDestination(client, deliveryChannel) {
   return phone || email;
 }
 
-function buildBroadcastDeliveries(clients, campaignChannel) {
-  return clients.map((client) => {
-    const deliveryChannel = resolveBroadcastChannel(client, campaignChannel);
-    const destination = resolveBroadcastDestination(client, deliveryChannel);
-    const valid = Boolean(destination);
-
-    return {
-      deliveryId: crypto.randomUUID(),
-      clientId: client.id || "",
-      clientName: client.name || "Unknown client",
-      preferredChannel: client.preferredChannel || "Preferred",
-      channel: deliveryChannel,
-      destination,
-      status: valid ? "queued" : "skipped",
-      reason: valid ? null : `Missing contact details for ${deliveryChannel}.`,
-      processedAt: new Date().toISOString(),
-    };
-  });
-}
-
 async function audit(action, meta) {
   if (!auditCol) return;
+  if (meta.firmId) {
+    await auditLogger.log({
+      firmId: meta.firmId, actorId: meta.userId, action, entityType: "SECURITY_EVENT",
+      metadata: { sessionFamilyId: meta.sessionFamilyId, reasonCode: meta.reason, sentiment: meta.sentiment, limit: meta.limit },
+    });
+    return;
+  }
   try {
     await auditCol.insertOne({
       id: crypto.randomUUID(),
       action,
       date: new Date().toISOString(),
-      ...meta,
+      ...(meta.reason ? { reason: meta.reason } : {}),
     });
   } catch (err) {
     console.warn(`[Audit] Failed to record audit log: ${err.message}`);
@@ -388,144 +371,75 @@ function getClientIp(req) {
   return req.ip || req.socket?.remoteAddress || "unknown";
 }
 
-function getAuthAttemptKey(req, username) {
-  return `${getClientIp(req)}:${String(username || "").trim().toLowerCase()}`;
-}
-
-function getAuthAttemptState(req, username) {
-  const key = getAuthAttemptKey(req, username);
-  const current = authAttemptMap.get(key);
-
-  if (!current) {
-    return { key, count: 0, lockedUntil: 0 };
-  }
-
-  if (current.lockedUntil && current.lockedUntil < Date.now()) {
-    authAttemptMap.delete(key);
-    return { key, count: 0, lockedUntil: 0 };
-  }
-
-  return { key, ...current };
-}
-
-function recordAuthFailure(req, username) {
-  const key = getAuthAttemptKey(req, username);
-  const current = getAuthAttemptState(req, username);
-  const nextCount = current.count + 1;
-  const lockedUntil =
-    nextCount >= AUTH_MAX_FAILURES ? Date.now() + AUTH_LOCK_WINDOW_MS : current.lockedUntil || 0;
-
-  authAttemptMap.set(key, {
-    count: nextCount,
-    lockedUntil,
-  });
-
-  return { count: nextCount, lockedUntil };
-}
-
-function clearAuthFailures(req, username) {
-  authAttemptMap.delete(getAuthAttemptKey(req, username));
-}
-
-function validateStartupSecurity() {
-  // Centralized env validation (backend/config/env.js is authoritative).
-  try {
-    const { validateEnv } = require("./config/env");
-    const result = validateEnv({ strict: true });
-    if (IS_PRODUCTION && AUTH_REQUIRED && result.errors.length > 0) {
-      throw new Error(`Production config invalid: ${result.errors.join(" ")}`);
-    }
-    return;
-  } catch (e) {
-    if (e && e.message && e.message.startsWith("Production config invalid")) throw e;
-    // Fallback to inline checks if config module unavailable.
-  }
-  const usingDefaultTokenSecret =
-    TOKEN_SECRET === "asset-array-dev-secret-change-in-production";
-  const usingDefaultRefreshSecret =
-    REFRESH_SECRET === "asset-array-dev-refresh-secret-change-in-production";
-  const usingDefaultAdminPassword =
-    (process.env.ADMIN_PASSWORD || "ChangeMeNow123!") === "ChangeMeNow123!";
-
-  if (IS_PRODUCTION && AUTH_REQUIRED) {
-    if (usingDefaultTokenSecret || usingDefaultRefreshSecret) {
-      throw new Error("Production auth cannot start with default token secrets.");
-    }
-
-    if (usingDefaultAdminPassword) {
-      throw new Error("Production auth cannot start with the default admin password.");
-    }
-  }
-}
-
 async function buildTokens(user) {
-  const tokenVersion = crypto.randomUUID();
-  const firmId = user.firmId || DEFAULT_FIRM_ID;
-  const role = normalizeRole(user.role);
-  const accessToken = signToken(
-    { sub: user.id, username: user.username, role, firmId, type: "access" },
-    TOKEN_SECRET,
-    ACCESS_TOKEN_TTL_SECONDS
-  );
-  const refreshToken = signToken(
-    { sub: user.id, username: user.username, role, firmId, type: "refresh", tokenVersion },
-    REFRESH_SECRET,
-    REFRESH_TOKEN_TTL_SECONDS
-  );
-
-  await sessionsCol.insertOne({
-    id: tokenVersion,
-    userId: user.id,
-    firmId,
-    issuedAt: new Date().toISOString(),
-    expiresAt: new Date(Date.now() + REFRESH_TOKEN_TTL_SECONDS * 1000).toISOString(),
-    revoked: false,
-  });
-
-  return { accessToken, refreshToken };
+  const firmId = typeof user.firmId === "string" ? user.firmId.trim() : "";
+  if (!user.id || !user.username || !firmId || !normalizeRole(user.role)) {
+    throw new Error("Cannot issue session tokens without a valid user, firm, and role.");
+  }
+  const family = createSessionFamily({ ...user, firmId }, REFRESH_TOKEN_TTL_SECONDS, ACCESS_TOKEN_TTL_SECONDS);
+  await sessionsCol.insertOne(family);
+  return signFamilyTokens(family, TOKEN_SECRET, REFRESH_SECRET);
 }
 
-function rateLimiter(req, res, next) {
-  const ip = req.ip || req.socket.remoteAddress || "unknown";
-  const bucketKey = `${ip}:${Math.floor(Date.now() / RATE_LIMIT_WINDOW_MS)}`;
-  const count = rateLimitMap.get(bucketKey) || 0;
-  rateLimitMap.set(bucketKey, count + 1);
-  if (count + 1 > RATE_LIMIT_MAX) {
-    res.status(429).json({ error: "Too many requests. Try again shortly." });
-    return;
+function readBearer(req) {
+  const header = req.headers.authorization;
+  return typeof header === "string" && header.startsWith("Bearer ") ? header.slice(7).trim() : null;
+}
+
+function activeSessionUser(user) {
+  return user?.active === true && (!user.status || user.status === "ACTIVE") && Boolean(normalizeRole(user.role));
+}
+
+async function rateLimiter(req, res, next) {
+  const key = getClientIp(req);
+  try {
+    const shared = await consumeSharedRate({
+      namespace: "requests", key, windowMs: RATE_LIMIT_WINDOW_MS, limit: RATE_LIMIT_MAX,
+    });
+    if (!shared.allowed) return sendRateLimit(res, shared.retryAfter);
+  } catch {
+    return res.status(503).json({ error: "Request limiting is temporarily unavailable." });
   }
   next();
 }
 
-function requireAuth(req, res, next) {
+function sendRateLimit(res, retryAfter) {
+  res.setHeader("Retry-After", String(retryAfter));
+  return res.status(429).json({ error: "Too many requests. Try again shortly." });
+}
+
+async function requireAuth(req, res, next) {
   if (!AUTH_REQUIRED) {
     req.user = { id: "dev-owner", username: "dev-owner", role: "ADVISOR", firmId: DEFAULT_FIRM_ID };
     req.tenant = { firmId: DEFAULT_FIRM_ID };
     return next();
   }
-  const authHeader = req.headers.authorization || "";
-  const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7) : null;
-  const payload = verifyToken(token, TOKEN_SECRET);
+  const payload = verifyToken(readBearer(req), TOKEN_SECRET);
   if (!payload || payload.type !== "access") {
     res.status(401).json({ error: "Unauthorized." });
     return;
   }
-  const firmId = payload.firmId || DEFAULT_FIRM_ID;
+  const scope = sessionScope(payload);
   const role = normalizeRole(payload.role);
-  req.user = { id: payload.sub, username: payload.username, role, firmId };
-  req.tenant = { firmId };
-  next();
-}
-
-function requireRole(roles) {
-  const normRoles = roles.map((r) => normalizeRole(r));
-  return (req, res, next) => {
-    if (!req.user || (!roles.includes(req.user.role) && !normRoles.includes(normalizeRole(req.user.role)))) {
-      res.status(403).json({ error: "Forbidden." });
-      return;
+  if (!scope || !role) {
+    return res.status(401).json({ error: "Unauthorized: Incomplete or invalid identity claims." });
+  }
+  if (!isDbConnected || !sessionsCol) return res.status(503).json({ error: "Session storage unavailable." });
+  try {
+    const [family, user] = await Promise.all([
+      sessionsCol.findOne(scope),
+      usersCol.findOne({ id: scope.userId, firmId: scope.firmId, active: true }),
+    ]);
+    if (!isCurrentSession(family, payload.tokenVersion, Date.now()) || !activeSessionUser(user) || normalizeRole(user.role) !== role) {
+      return res.status(401).json({ error: "Session is no longer active, or account permissions changed." });
     }
-    next();
-  };
+    req.user = { id: scope.userId, username: user.username, role, firmId: scope.firmId,
+      sessionId: payload.tokenVersion, sessionFamilyId: scope.id };
+    req.tenant = { firmId: scope.firmId };
+  } catch {
+    return res.status(503).json({ error: "Session storage unavailable." });
+  }
+  next();
 }
 
 function requireDb(_req, res, next) {
@@ -540,7 +454,6 @@ function requireDb(_req, res, next) {
 }
 
 async function initMongo() {
-  validateStartupSecurity();
   if (isDbConnected || isConnecting) return;
   isConnecting = true;
 
@@ -553,16 +466,15 @@ async function initMongo() {
     broadcastsCol = dbManager.getCollection("broadcasts");
     auditCol = dbManager.getCollection("legacyAudit");
     aiResearchCol = dbManager.getCollection("aiResearch");
-    advisorTasksCol = dbManager.getCollection("advisorTasks");
-    advisorActivityCol = dbManager.getCollection("advisorActivity");
-    advisorDecisionsCol = dbManager.getCollection("advisorDecisions");
 
-    auditLogger.setCollection(dbManager.getCollection("auditEvents"));
+    auditLogger.configureLedger(dbManager.getCollection("auditEvents"), dbManager.getCollection("auditHeads"), auditedCommit);
 
-    // Run idempotent single-firm data migration
+    // Resolve legacy ownership before exposing advisor records.
     const migrationReport = await MigrationService.runMigration(db);
-    if (migrationReport.usersMigrated > 0 || migrationReport.defaultFirmCreated) {
-      console.log(`[Migration] V4 Migration complete: ${JSON.stringify(migrationReport)}`);
+    if (migrationReport.errors.length) throw new Error("Legacy ownership migration failed.");
+    if (migrationReport.defaultFirmCreated || Object.entries(migrationReport)
+      .some(([key, value]) => (key.endsWith("Migrated") || key === "recordsPendingOwnershipReview") && value > 0)) {
+      console.log(`[Migration] V4 migration status: ${JSON.stringify(migrationReport)}`);
     }
 
     const adminUsername = process.env.ADMIN_USERNAME || "admin";
@@ -615,26 +527,6 @@ async function initMongo() {
       }
     }
 
-    const ownerEmail = "jainsaksham8b@gmail.com";
-    const existingOwner = await usersCol.findOne({
-      $or: [{ email: ownerEmail }, { username: "saksham" }],
-    });
-    if (!existingOwner) {
-      await usersCol.insertOne({
-        id: "advisor-owner-saksham",
-        firmId: DEFAULT_FIRM_ID,
-        username: "saksham",
-        fullName: "Saksham Jain",
-        email: ownerEmail,
-        role: "ADMIN",
-        active: true,
-        status: "ACTIVE",
-        createdAt: new Date().toISOString(),
-        authProvider: "GOOGLE",
-      });
-      console.log(`[Auth] Registered owner email ${ownerEmail} as authorized admin advisor.`);
-    }
-
     isDbConnected = true;
     console.log(`[MongoDB] Connected successfully to database: ${MONGO_DB_NAME}`);
   } catch (err) {
@@ -648,52 +540,87 @@ async function initMongo() {
   }
 }
 
-app.use(rateLimiter);
-
 app.get("/api/health", (_req, res) => {
+  res.set("Cache-Control", "no-store");
   res.json({
     status: "ok",
     app: "Asset Array backend",
-    version: "3.3.1",
+    version: release.version,
+    release,
     authRequired: AUTH_REQUIRED,
     db: isDbConnected ? "connected" : "connecting",
+    transactionalWrites: isDbConnected && dbManager.supportsTransactions,
     date: new Date().toISOString(),
   });
 });
 
+app.get("/api/ready", async (_req, res) => {
+  res.set("Cache-Control", "no-store");
+  let dbReady = false;
+  if (isDbConnected && dbManager.db) {
+    try {
+      await dbManager.db.command({ ping: 1 }, { timeoutMS: 2000 });
+      dbReady = true;
+    } catch {
+      // Liveness remains available while the database is disconnected.
+    }
+  }
+  const transactionalWrites = dbReady && dbManager.supportsTransactions;
+  return res.status(transactionalWrites ? 200 : 503).json({
+    ready: transactionalWrites, db: dbReady ? "connected" : "unavailable", transactionalWrites,
+    authRequired: AUTH_REQUIRED, release,
+  });
+});
+
+app.use(rateLimiter);
+
+const stagingProbeKey = process.env.ASSETARRAY_STAGING_PROBE_KEY;
+if (stagingProbeKey) {
+  const { createStagingVerificationRouter, probeKeyPattern } = require("./staging/verificationRoutes");
+  if (!AUTH_REQUIRED || !probeKeyPattern.test(stagingProbeKey)) throw new Error("The staging probe requires authentication and a 32-byte hexadecimal key.");
+  app.use("/api/staging", createStagingVerificationRouter({
+    key: stagingProbeKey, release, getClientIp, consumeSharedRate,
+  }));
+}
+app.use("/api/market", requireAuth, requirePermission(PERMISSIONS.FINANCIAL_READ), createFinnhubRouter({
+  key: (process.env.FINNHUB_API_KEY || "").trim(),
+  takeBudget: () => consumeSharedRate({ namespace: "provider", key: "finnhub", windowMs: 60_000, limit: 30 }),
+}));
+
 app.post("/api/auth/login", requireDb, async (req, res) => {
   try {
     const { username, password } = req.body || {};
-    if (!username || !password) {
+    if (typeof username !== "string" || !username.trim() || username.length > 254 ||
+        typeof password !== "string" || !password || password.length > 1024) {
       res.status(400).json({ error: "username and password are required." });
       return;
     }
-    const attemptState = getAuthAttemptState(req, username);
-    if (attemptState.lockedUntil && attemptState.lockedUntil > Date.now()) {
-      await audit("auth.login_locked", {
-        username,
-        ip: getClientIp(req),
-        lockedUntil: new Date(attemptState.lockedUntil).toISOString(),
+    let attempt;
+    try {
+      attempt = await consumeSharedRate({
+        namespace: "password-login",
+        key: [getClientIp(req), username.trim().toLowerCase()],
+        windowMs: AUTH_LOCK_WINDOW_MS,
+        limit: AUTH_MAX_FAILURES,
       });
-      res.status(429).json({ error: "Too many failed attempts. Try again later." });
-      return;
+    } catch {
+      return res.status(503).json({ error: "Login limiting is temporarily unavailable." });
     }
+    if (!attempt.allowed) return sendRateLimit(res, attempt.retryAfter);
 
     const user = await usersCol.findOne({ username, active: true });
-    if (!user || !verifyPasswordHash(password, user)) {
-      const failure = recordAuthFailure(req, username);
+    if (!activeSessionUser(user) || !verifyPasswordHash(password, user)) {
       await audit("auth.login_failed", {
-        username,
-        ip: getClientIp(req),
-        failures: failure.count,
+        firmId: user?.firmId,
+        userId: user?.id,
+        reason: "invalid_credentials",
       });
       res.status(401).json({ error: "Invalid credentials." });
       return;
     }
 
-    clearAuthFailures(req, username);
     const { accessToken, refreshToken } = await buildTokens(user);
-    await audit("auth.login_success", { userId: user.id, username: user.username, role: user.role });
+    await audit("auth.login_success", { firmId: user.firmId, userId: user.id, username: user.username, role: user.role });
     res.json({
       ok: true,
       user: sanitizeUser(user),
@@ -706,202 +633,151 @@ app.post("/api/auth/login", requireDb, async (req, res) => {
   }
 });
 
-async function verifyGoogleIdToken(idToken) {
-  if (!idToken || typeof idToken !== "string") {
-    throw new Error("idToken string is required.");
-  }
-  const tokenUrl = `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(idToken)}`;
-  const response = await fetch(tokenUrl);
-  if (!response.ok) {
-    const errBody = await response.json().catch(() => ({}));
-    throw new Error(errBody.error_description || "Invalid Google token signature.");
-  }
-  const payload = await response.json();
-  if (GOOGLE_CLIENT_ID && payload.aud !== GOOGLE_CLIENT_ID) {
-    throw new Error("Token audience mismatch: not issued for AssetArray.");
-  }
-  const validIssuers = ["accounts.google.com", "https://accounts.google.com"];
-  if (!validIssuers.includes(payload.iss)) {
-    throw new Error("Invalid token issuer.");
-  }
-  const nowSec = Math.floor(Date.now() / 1000);
-  if (Number(payload.exp) < nowSec) {
-    throw new Error("Google ID token has expired.");
-  }
-  if (payload.email_verified !== "true" && payload.email_verified !== true) {
-    throw new Error("Google account email must be verified.");
-  }
-  return {
-    googleId: payload.sub,
-    email: (payload.email || "").toLowerCase(),
-    name: payload.name || (payload.email || "").split("@")[0],
-    picture: payload.picture || null,
-  };
+async function activeGoogleMember(user, session) {
+  if (user?.active !== true || (user.status && user.status !== "ACTIVE") ||
+      !normalizeRole(user.role) || typeof user.firmId !== "string" || !user.firmId.trim()) return false;
+  const firm = await dbManager.getCollection("firms").findOne(
+    { id: user.firmId, status: "ACTIVE" }, { session, projection: { _id: 1 } },
+  );
+  return Boolean(firm);
 }
 
 app.post("/api/auth/google", requireDb, async (req, res) => {
+  const { idToken } = req.body || {};
+  if (!isGoogleCredential(idToken)) return res.status(400).json({ error: "A valid Google idToken is required." });
+  let identity;
   try {
-    const { idToken } = req.body || {};
-    if (!idToken || typeof idToken !== "string") {
-      res.status(400).json({ error: "idToken is required." });
-      return;
-    }
+    identity = await verifyGoogleIdToken(idToken, GOOGLE_CLIENT_ID);
+  } catch {
+    await audit("auth.google_login_failed", { reason: "invalid_google_credential", ip: getClientIp(req) });
+    return res.status(401).json({ error: "Google credentials could not be verified." });
+  }
 
-    let googleProfile;
-    try {
-      const verifier = req.app.get("mockGoogleVerifier") || verifyGoogleIdToken;
-      googleProfile = await verifier(idToken);
-    } catch (err) {
-      await audit("auth.google_login_failed", {
-        reason: err.message,
-        ip: getClientIp(req),
+  try {
+    const user = await usersCol.findOne({ googleId: identity.googleId, active: true });
+    if (!await activeGoogleMember(user) || registeredGoogleEmail(user) !== identity.email) {
+      return res.status(403).json({
+        error: "This Google identity is not linked to an active account. Sign in with your password and link Google in Settings.",
+        code: "GOOGLE_IDENTITY_NOT_LINKED",
       });
-      res.status(401).json({ error: err.message || "Invalid Google token." });
-      return;
     }
 
-    const { googleId, email, name, picture } = googleProfile;
-    if (!email) {
-      res.status(400).json({ error: "Google account did not return a valid email address." });
-      return;
+    const tokens = await buildTokens(user);
+    await audit("auth.google_login_success", { firmId: user.firmId, userId: user.id, role: user.role });
+    return res.json({ ok: true, user: sanitizeUser(user), ...tokens, expiresIn: ACCESS_TOKEN_TTL_SECONDS });
+  } catch {
+    return res.status(503).json({ error: "Google sign-in is temporarily unavailable." });
+  }
+});
+
+app.post("/api/auth/google/link", requireAuth, requireDb, async (req, res) => {
+  const { idToken, password } = req.body || {};
+  if (!req.user.sessionId) return res.status(403).json({ error: "Sign in before linking Google." });
+  if (!isGoogleCredential(idToken) || typeof password !== "string" || !password || password.length > 1024) {
+    return res.status(400).json({ error: "Google credentials and your current password are required." });
+  }
+  const { id, firmId } = req.user;
+  try {
+    const attempt = await consumeSharedRate({
+      namespace: "google-link-password", key: [firmId, id],
+      windowMs: AUTH_LOCK_WINDOW_MS, limit: AUTH_MAX_FAILURES,
+    });
+    if (!attempt.allowed) return sendRateLimit(res, attempt.retryAfter);
+    const user = await usersCol.findOne({ id, firmId, active: true });
+    if (!await activeGoogleMember(user) || !verifyPasswordHash(password, user)) {
+      return res.status(401).json({ error: "Could not verify the active account password." });
     }
 
-    const cleanEmail = email.toLowerCase().trim();
-    let user = await usersCol.findOne({
-      $or: [
-        { googleId },
-        { email: cleanEmail },
-        { username: cleanEmail },
-      ],
-    });
-
-    if (!user) {
-      // Option B: Whitelist / Pre-Registered Email Only
-      if (!ALLOW_GOOGLE_AUTO_PROVISION) {
-        await audit("auth.google_login_unregistered", {
-          email: cleanEmail,
-          ip: getClientIp(req),
-        });
-        res.status(403).json({
-          error: `Your Google account (${cleanEmail}) is not registered with an authorized firm. Please contact your firm administrator to invite your email.`,
-          unregistered: true,
-          email: cleanEmail,
-        });
-        return;
-      }
-
-      // Auto-provision fallback if enabled
-      const cleanUsername = cleanEmail.split("@")[0].replace(/[^a-z0-9_-]/g, "_");
-      const newUserId = `usr_${Date.now()}_${crypto.randomUUID().substring(0, 6)}`;
-      const newUser = {
-        id: newUserId,
-        firmId: DEFAULT_FIRM_ID,
-        username: cleanUsername,
-        fullName: name || cleanUsername,
-        email: cleanEmail,
-        googleId,
-        picture,
-        role: "ADVISOR",
-        active: true,
-        status: "ACTIVE",
-        createdAt: new Date().toISOString(),
-        authProvider: "GOOGLE",
-      };
-      await usersCol.insertOne(newUser);
-      user = newUser;
-      await audit("auth.google_user_provisioned", { userId: user.id, email: cleanEmail, role: user.role });
-    } else {
-      if (user.active === false) {
-        await audit("auth.google_login_disabled", { userId: user.id, email: cleanEmail, ip: getClientIp(req) });
-        res.status(403).json({ error: "Account is disabled. Contact your firm administrator." });
-        return;
-      }
-
-      const updates = {};
-      if (!user.googleId) updates.googleId = googleId;
-      if (!user.email) updates.email = cleanEmail;
-      if (picture && !user.picture) updates.picture = picture;
-      if (!user.authProvider) updates.authProvider = "GOOGLE";
-      if (Object.keys(updates).length > 0) {
-        await usersCol.updateOne({ id: user.id }, { $set: updates });
-        user = { ...user, ...updates };
-      }
+    let identity;
+    try {
+      identity = await verifyGoogleIdToken(idToken, GOOGLE_CLIENT_ID);
+    } catch {
+      return res.status(400).json({ error: "Google credentials could not be verified." });
     }
+    if (registeredGoogleEmail(user) !== identity.email) {
+      return res.status(403).json({ error: "Use the Google account with the email registered for this advisor account." });
+    }
+    if (user.googleId === identity.googleId) return res.json({ ok: true, googleLinked: true });
+    if (user.googleId) return res.status(409).json({ error: "This account is already linked to another Google identity." });
 
-    const { accessToken, refreshToken } = await buildTokens(user);
-    await audit("auth.google_login_success", {
-      userId: user.id,
-      username: user.username,
-      email: user.email,
-      role: user.role,
-    });
-
-    res.json({
-      ok: true,
-      user: sanitizeUser(user),
-      accessToken,
-      refreshToken,
-      expiresIn: ACCESS_TOKEN_TTL_SECONDS,
-    });
+    const linked = await auditedCommit(async session => {
+      const liveSession = await sessionsCol.findOne(
+        { id: req.user.sessionFamilyId, userId: id, firmId, revoked: false }, { session },
+      );
+      if (!isCurrentSession(liveSession, req.user.sessionId, Date.now()) || !await activeGoogleMember(user, session)) return false;
+      const result = await usersCol.updateOne({
+        id, firmId, active: true, role: user.role, passwordHash: user.passwordHash,
+        username: user.username, email: user.email ?? null, googleId: { $in: [null, ""] },
+      }, { $set: { googleId: identity.googleId, googleLinkedAt: new Date().toISOString() } }, { session });
+      return result.modifiedCount === 1;
+    }, () => ({
+      firmId, actorId: id, action: "GOOGLE_IDENTITY_LINKED", entityType: "USER", entityId: id,
+    }));
+    if (linked) return res.json({ ok: true, googleLinked: true });
+    return res.status(409).json({ error: "The account changed while linking. Sign in and retry." });
   } catch (error) {
-    console.error("[Auth] Google sign-in exception:", error);
-    res.status(500).json({ error: "Google authentication failed." });
+    if (error.code === 11000 && error.keyPattern?.googleId) {
+      return res.status(409).json({ error: "This Google identity is already linked." });
+    }
+    return res.status(503).json({ error: "Google linking is temporarily unavailable." });
   }
 });
 
 app.post("/api/auth/refresh", requireDb, async (req, res) => {
+  const { refreshToken, requestId } = req.body || {};
+  if (requestId !== undefined && (typeof requestId !== "string" || !/^[a-f\d]{32,64}$/i.test(requestId))) {
+    return res.status(400).json({ error: "Invalid refresh request ID." });
+  }
+  const payload = verifyToken(refreshToken, REFRESH_SECRET);
+  const scope = payload?.type === "refresh" ? sessionScope(payload) : null;
+  if (!scope) return res.status(401).json({ error: "Invalid refresh token." });
+
   try {
-    const { refreshToken } = req.body || {};
-    const payload = verifyToken(refreshToken, REFRESH_SECRET);
-    if (!payload || payload.type !== "refresh") {
-      res.status(401).json({ error: "Invalid refresh token." });
-      return;
+    const user = await usersCol.findOne({ id: scope.userId, firmId: scope.firmId, active: true });
+    if (!activeSessionUser(user)) {
+      await revokeSessionFamily(sessionsCol, scope, "inactive_account");
+      return res.status(401).json({ error: "Refresh session not active." });
     }
-    const session = await sessionsCol.findOne({ id: payload.tokenVersion, revoked: false });
-    const user = await usersCol.findOne({ id: payload.sub, active: true });
-    if (!session || !user) {
-      res.status(401).json({ error: "Refresh session not active." });
-      return;
+    const outcome = await rotateSessionFamily(sessionsCol, scope, payload.tokenVersion, requestId, user, ACCESS_TOKEN_TTL_SECONDS);
+    if (outcome.kind === "busy") return res.status(503).json({ error: "Refresh is busy. Retry the same request." });
+    if (outcome.kind === "reuse") {
+      await audit("auth.refresh_reuse", { firmId: scope.firmId, userId: scope.userId, sessionFamilyId: scope.id });
+      return res.status(401).json({ error: "Refresh reuse detected. Sign in again.", code: "REFRESH_REUSE" });
     }
-    if (!isRefreshSessionUsable(session, Date.now())) {
-      await sessionsCol.updateOne(
-        { id: payload.tokenVersion },
-        { $set: { revoked: true, revokedAt: new Date().toISOString() } }
-      );
-      res.status(401).json({ error: "Refresh session expired." });
-      return;
+    if (outcome.kind === "inactive") return res.status(401).json({ error: "Refresh session not active." });
+    const tokens = signFamilyTokens(outcome.family, TOKEN_SECRET, REFRESH_SECRET);
+    if (outcome.kind === "rotated") {
+      await audit("auth.refreshed", { firmId: scope.firmId, userId: scope.userId, sessionFamilyId: scope.id });
     }
-    await sessionsCol.updateOne(
-      { id: payload.tokenVersion },
-      { $set: { revoked: true, revokedAt: new Date().toISOString() } }
-    );
-    const tokens = await buildTokens(user);
-    await audit("auth.refreshed", { userId: user.id, username: user.username });
-    res.json({ ok: true, user: sanitizeUser(user), ...tokens, expiresIn: ACCESS_TOKEN_TTL_SECONDS });
-  } catch (error) {
-    res.status(500).json({ error: "Refresh failed." });
+    return res.json({ ok: true, user: sanitizeUser(user), ...tokens });
+  } catch {
+    return res.status(503).json({ error: "Refresh storage is unavailable. Retry the same request." });
   }
 });
 
-app.post("/api/auth/logout", requireAuth, requireDb, async (req, res) => {
+app.post("/api/auth/logout", requireDb, async (req, res) => {
+  const access = verifyToken(readBearer(req), TOKEN_SECRET);
+  const refresh = verifyToken(req.body?.refreshToken, REFRESH_SECRET);
+  const accessScope = access?.type === "access" ? sessionScope(access) : null;
+  const refreshScope = refresh?.type === "refresh" ? sessionScope(refresh) : null;
+  if (accessScope && refreshScope &&
+      (accessScope.id !== refreshScope.id || accessScope.userId !== refreshScope.userId || accessScope.firmId !== refreshScope.firmId)) {
+    return res.status(400).json({ error: "Logout credentials refer to different sessions." });
+  }
+  const scope = refreshScope ?? accessScope;
+  if (!scope) return res.status(401).json({ error: "Logout requires an active credential." });
   try {
-    const { refreshToken } = req.body || {};
-    const payload = verifyToken(refreshToken, REFRESH_SECRET);
-    if (payload?.tokenVersion) {
-      await sessionsCol.updateOne(
-        { id: payload.tokenVersion },
-        { $set: { revoked: true, revokedAt: new Date().toISOString() } }
-      );
+    if (await revokeSessionFamily(sessionsCol, scope, "logout")) {
+      await audit("auth.logout", { firmId: scope.firmId, userId: scope.userId, sessionFamilyId: scope.id });
     }
-    await audit("auth.logout", { userId: req.user.id, username: req.user.username });
-    res.json({ ok: true });
-  } catch (error) {
-    res.status(500).json({ error: "Logout failed." });
+    return res.json({ ok: true });
+  } catch {
+    return res.status(503).json({ error: "Logout failed on the server." });
   }
 });
 
 app.get("/api/auth/me", requireAuth, requireDb, async (req, res) => {
-  const user = await usersCol.findOne({ id: req.user.id });
+  const user = await usersCol.findOne({ id: req.user.id, firmId: req.tenant.firmId });
   if (!user) {
     res.status(404).json({ error: "User not found." });
     return;
@@ -909,22 +785,39 @@ app.get("/api/auth/me", requireAuth, requireDb, async (req, res) => {
   res.json({ ok: true, user: sanitizeUser(user) });
 });
 
-app.get("/api/audit", requireAuth, requireRole(["advisor"]), requireDb, async (_req, res) => {
-  const logs = await auditCol.find({}).sort({ date: -1 }).limit(200).toArray();
-  res.json({ ok: true, total: logs.length, logs });
+app.get("/api/audit", requireAuth, requirePermission(PERMISSIONS.AUDIT_READ), requireDb, async (req, res) => {
+  try {
+    const firmId = req.tenant.firmId;
+    const [legacy, current] = await Promise.all([
+      auditCol.find({ firmId }, {
+        projection: { _id: 0, id: 1, action: 1, date: 1, userId: 1, ownerId: 1, campaignId: 1, taskId: 1, decisionId: 1, status: 1 },
+      }).sort({ date: -1 }).limit(200).toArray(),
+      auditLogger.getEvents(firmId, { limit: 200, entityType: "SECURITY_EVENT", requireStorage: true }),
+    ]);
+    const logs = [
+      ...legacy.map(event => ({ ...event, source: "legacy" })),
+      ...current.map(event => ({ id: event.id, date: event.timestamp, action: event.action, userId: event.actorId, source: "sequenced" })),
+    ].sort((a, b) => String(b.date).localeCompare(String(a.date))).slice(0, 200);
+    res.json({ ok: true, total: logs.length, logs });
+  } catch {
+    res.status(503).json({ error: "Audit history is unavailable." });
+  }
 });
 
-app.post("/api/ai/research", requireAuth, requireDb, async (req, res) => {
-  const query = typeof req.body?.query === "string" ? req.body.query.trim() : "";
-
-  if (!query || query.length < 2 || query.length > 4000) {
-    res.status(400).json({ error: "query is required and must be 2-4000 characters." });
-    return;
+app.post("/api/ai/research", requireAuth, requirePermission(PERMISSIONS.FINANCIAL_READ), requireDb, async (req, res) => {
+  let query;
+  try {
+    query = selectPublicQuery(req.body?.query, req.body?.publicResearchConfirmed);
+  } catch (error) {
+    return res.status(error.status).json({ error: error.message, code: error.code });
+  }
+  if (isTaxAnalysis("DEEP_RESEARCH", query)) {
+    return res.status(503).json({ ok: false, error: TAX_AVAILABILITY.message, ...TAX_AVAILABILITY });
   }
 
   if (!gemini) {
     await audit("ai.research_unavailable", {
-      query,
+      firmId: req.tenant.firmId,
       userId: req.user.id,
       username: req.user.username,
       reason: "missing_gemini_api_key",
@@ -944,6 +837,9 @@ app.post("/api/ai/research", requireAuth, requireDb, async (req, res) => {
     });
 
     const response = parseGeminiJson(geminiResponse.text);
+    if (hasUnsourcedFinancialClaim(JSON.stringify(response))) {
+      return res.status(422).json({ error: "The response contained financial figures without verified sources.", code: "UNSOURCED_FINANCIAL_CLAIM" });
+    }
     const timestamp = new Date().toISOString();
 
     try {
@@ -952,7 +848,7 @@ app.post("/api/ai/research", requireAuth, requireDb, async (req, res) => {
         return;
       }
       await aiResearchCol.insertOne({
-        query,
+        firmId: req.tenant.firmId,
         userId: req.user.id,
         username: req.user.username,
         response,
@@ -964,7 +860,7 @@ app.post("/api/ai/research", requireAuth, requireDb, async (req, res) => {
     }
 
     await audit("ai.research_requested", {
-      query,
+      firmId: req.tenant.firmId,
       userId: req.user.id,
       username: req.user.username,
       sentiment: response.sentiment,
@@ -973,10 +869,10 @@ app.post("/api/ai/research", requireAuth, requireDb, async (req, res) => {
     res.json(response);
   } catch (error) {
     await audit("ai.research_failed", {
-      query,
+      firmId: req.tenant.firmId,
       userId: req.user.id,
       username: req.user.username,
-      reason: error.message,
+      reason: "provider_or_store_error",
     });
 
     res.status(502).json({
@@ -1035,14 +931,33 @@ app.get("/api/ai/status", requireAuth, (req, res) => {
 });
 
 // Streaming AI Intelligence Proxy with SSE, Model Ensemble & Grounded Token Generator
-app.post("/api/ai/stream", requireAuth, async (req, res) => {
-  const { provider = "gemini", query, taskType = "briefing", portfolioContext, clientContext, macroContext, rawContextPrompt: explicitPrompt } = req.body || {};
-  const effectiveRawContext = explicitPrompt || portfolioContext?.rawContextPrompt || null;
-
-  if (!query || typeof query !== "string") {
-    res.status(400).json({ error: "query string is required." });
-    return;
+app.post("/api/ai/stream", requireAuth, requirePermission(PERMISSIONS.FINANCIAL_READ), async (req, res) => {
+  const { provider = "deterministic", query: input, taskType = "briefing" } = req.body || {};
+  if (isTaxAnalysis(taskType, input)) {
+    return res.status(503).json({ ok: false, error: TAX_AVAILABILITY.message, ...TAX_AVAILABILITY });
   }
+
+  const isCloud = CLOUD_PROVIDERS.has(provider);
+  if (!isCloud && provider !== "deterministic" && provider !== "ollama") {
+    return res.status(400).json({ error: "Unknown AI provider." });
+  }
+  if (typeof taskType !== "string" || taskType.length > 64 || typeof input !== "string" || !input.trim() || input.length > 4000) {
+    return res.status(400).json({ error: "A valid task and a query of 1 to 4000 characters are required." });
+  }
+  let query = input;
+  if (isCloud) {
+    if (!CLOUD_TASKS.has(taskType)) {
+      return res.status(400).json({ error: "This task cannot use a cloud provider.", code: "PRIVATE_AI_TASK" });
+    }
+    try {
+      query = selectPublicQuery(input, req.body.publicResearchConfirmed);
+    } catch (error) {
+      return res.status(error.status).json({ error: error.message, code: error.code });
+    }
+  }
+  const { portfolioContext, clientContext } = isCloud
+    ? { portfolioContext: undefined, clientContext: undefined }
+    : selectStreamContext(req.body?.portfolioContext, req.body?.clientContext);
 
   // Configure Server-Sent Events headers
   res.setHeader("Content-Type", "text/event-stream");
@@ -1053,13 +968,38 @@ app.post("/api/ai/stream", requireAuth, async (req, res) => {
 
   const groundedAt = new Date().toISOString();
 
+  let publicText = "";
+  let publicTextTooLong = false;
+
+  function capturePublicToken(token) {
+    if (typeof token !== "string" || publicTextTooLong) return;
+    if (publicText.length + token.length > 24000) {
+      publicTextTooLong = true;
+      return;
+    }
+    publicText += token;
+  }
+
+  function completePublicStream(model, provider) {
+    if (!publicText.trim() || publicTextTooLong || hasUnsourcedFinancialClaim(publicText)) {
+      res.write("data: " + JSON.stringify({
+        provider, error: "No verified financial figures are available for this response.",
+      }) + "\n\n");
+    } else {
+      res.write("data: " + JSON.stringify({ token: publicText, model, provider, taskType }) + "\n\n");
+      res.write("data: " + JSON.stringify({ done: true, model, provider, taskType, groundedAt }) + "\n\n");
+    }
+    res.end();
+  }
+
   // 0. OLLAMA Provider Stream (Zero-Cost Local Inference)
-  if (provider === "ollama") {
+  if (provider === "ollama" && OLLAMA_BASE_URL) {
     try {
-      const selectedModel = req.body.model || OLLAMA_MODEL;
-      const fullPrompt = buildStreamPrompt(query, taskType, portfolioContext, clientContext, macroContext, effectiveRawContext);
+      const selectedModel = OLLAMA_MODEL;
+      const fullPrompt = buildStreamPrompt(query, taskType, portfolioContext, clientContext);
       const ollamaRes = await fetch(`${OLLAMA_BASE_URL}/api/generate`, {
         method: "POST",
+        redirect: "error",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           model: selectedModel,
@@ -1103,7 +1043,7 @@ app.post("/api/ai/stream", requireAuth, async (req, res) => {
       res.end();
       return;
     } catch (err) {
-      console.warn("[AI Stream] Ollama local stream exception:", err.message);
+      console.warn("[AI Stream] Ollama local stream exception:");
     }
   }
 
@@ -1117,7 +1057,7 @@ app.post("/api/ai/stream", requireAuth, async (req, res) => {
 
     try {
       const selectedModel = taskType === "DEEP_RESEARCH" ? AI_OPENAI_RESEARCH_MODEL : AI_OPENAI_FAST_MODEL;
-      const fullPrompt = buildStreamPrompt(query, taskType, portfolioContext, clientContext, macroContext);
+      const fullPrompt = buildStreamPrompt(query, taskType, portfolioContext, clientContext);
       const openAiRes = await fetch("https://api.openai.com/v1/chat/completions", {
         method: "POST",
         headers: {
@@ -1150,8 +1090,7 @@ app.post("/api/ai/stream", requireAuth, async (req, res) => {
         for (const line of lines) {
           const trimmed = line.trim();
           if (trimmed === "data: [DONE]") {
-            res.write(`data: ${JSON.stringify({ done: true, model: selectedModel, provider: "openai", taskType, groundedAt })}\n\n`);
-            res.end();
+            completePublicStream(selectedModel, "openai");
             return;
           }
           if (trimmed.startsWith("data:")) {
@@ -1159,17 +1098,16 @@ app.post("/api/ai/stream", requireAuth, async (req, res) => {
               const parsed = JSON.parse(trimmed.replace(/^data:\s*/, ""));
               const token = parsed.choices?.[0]?.delta?.content;
               if (token) {
-                res.write(`data: ${JSON.stringify({ token, model: selectedModel, provider: "openai", taskType })}\n\n`);
+                capturePublicToken(token);
               }
             } catch {}
           }
         }
       }
-      res.write(`data: ${JSON.stringify({ done: true, model: selectedModel, provider: "openai", taskType, groundedAt })}\n\n`);
-      res.end();
+      completePublicStream(selectedModel, "openai");
       return;
     } catch (err) {
-      console.warn("[AI Stream] OpenAI stream exception:", err.message);
+      console.warn("[AI Stream] OpenAI stream exception:");
     }
   }
 
@@ -1183,7 +1121,7 @@ app.post("/api/ai/stream", requireAuth, async (req, res) => {
 
     try {
       const selectedModel = taskType === "DEEP_RESEARCH" ? AI_ANTHROPIC_RESEARCH_MODEL : AI_ANTHROPIC_FAST_MODEL;
-      const fullPrompt = buildStreamPrompt(query, taskType, portfolioContext, clientContext, macroContext);
+      const fullPrompt = buildStreamPrompt(query, taskType, portfolioContext, clientContext);
       const anthropicRes = await fetch("https://api.anthropic.com/v1/messages", {
         method: "POST",
         headers: {
@@ -1220,22 +1158,20 @@ app.post("/api/ai/stream", requireAuth, async (req, res) => {
             try {
               const parsed = JSON.parse(trimmed.replace(/^data:\s*/, ""));
               if (parsed.type === "content_block_delta" && parsed.delta?.text) {
-                res.write(`data: ${JSON.stringify({ token: parsed.delta.text, model: selectedModel, provider: "anthropic", taskType })}\n\n`);
+                capturePublicToken(parsed.delta.text);
               }
               if (parsed.type === "message_stop") {
-                res.write(`data: ${JSON.stringify({ done: true, model: selectedModel, provider: "anthropic", taskType, groundedAt })}\n\n`);
-                res.end();
+                completePublicStream(selectedModel, "anthropic");
                 return;
               }
             } catch {}
           }
         }
       }
-      res.write(`data: ${JSON.stringify({ done: true, model: selectedModel, provider: "anthropic", taskType, groundedAt })}\n\n`);
-      res.end();
+      completePublicStream(selectedModel, "anthropic");
       return;
     } catch (err) {
-      console.warn("[AI Stream] Anthropic stream exception:", err.message);
+      console.warn("[AI Stream] Anthropic stream exception:");
     }
   }
 
@@ -1248,8 +1184,8 @@ app.post("/api/ai/stream", requireAuth, async (req, res) => {
     }
 
     try {
-      const selectedModel = req.body.model || (taskType === "DEEP_RESEARCH" ? AI_OPENROUTER_RESEARCH_MODEL : AI_OPENROUTER_FAST_MODEL);
-      const fullPrompt = buildStreamPrompt(query, taskType, portfolioContext, clientContext, macroContext, effectiveRawContext);
+      const selectedModel = taskType === "DEEP_RESEARCH" ? AI_OPENROUTER_RESEARCH_MODEL : AI_OPENROUTER_FAST_MODEL;
+      const fullPrompt = buildStreamPrompt(query, taskType, portfolioContext, clientContext);
       const openRouterRes = await fetch("https://openrouter.ai/api/v1/chat/completions", {
         method: "POST",
         headers: {
@@ -1290,8 +1226,7 @@ app.post("/api/ai/stream", requireAuth, async (req, res) => {
         for (const line of lines) {
           const trimmed = line.trim();
           if (trimmed === "data: [DONE]") {
-            res.write(`data: ${JSON.stringify({ done: true, model: selectedModel, provider: "openrouter", taskType, groundedAt })}\n\n`);
-            res.end();
+            completePublicStream(selectedModel, "openrouter");
             return;
           }
           if (trimmed.startsWith("data:")) {
@@ -1299,17 +1234,18 @@ app.post("/api/ai/stream", requireAuth, async (req, res) => {
               const parsed = JSON.parse(trimmed.replace(/^data:\s*/, ""));
               const token = parsed.choices?.[0]?.delta?.content;
               if (token) {
-                res.write(`data: ${JSON.stringify({ token, model: selectedModel, provider: "openrouter", taskType })}\n\n`);
+                capturePublicToken(token);
               }
             } catch {}
           }
         }
       }
-      res.write(`data: ${JSON.stringify({ done: true, model: selectedModel, provider: "openrouter", taskType, groundedAt })}\n\n`);
+      throw new Error("OpenRouter ended the stream before completion.");
+    } catch (err) {
+      console.warn("[AI Stream] OpenRouter stream exception:");
+      res.write(`data: ${JSON.stringify({ error: "OpenRouter could not complete the response.", provider: "openrouter" })}\n\n`);
       res.end();
       return;
-    } catch (err) {
-      console.warn("[AI Stream] OpenRouter stream exception:", err.message);
     }
   }
 
@@ -1319,9 +1255,9 @@ app.post("/api/ai/stream", requireAuth, async (req, res) => {
       ? AI_GEMINI_RESEARCH_MODEL
       : AI_GEMINI_FAST_MODEL;
 
-  if (gemini) {
+  if (provider === "gemini" && gemini) {
     try {
-      const fullPrompt = buildStreamPrompt(query, taskType, portfolioContext, clientContext, macroContext, effectiveRawContext);
+      const fullPrompt = buildStreamPrompt(query, taskType, portfolioContext, clientContext);
       const responseStream = await gemini.models.generateContentStream({
         model: selectedModel,
         contents: fullPrompt,
@@ -1333,19 +1269,24 @@ app.post("/api/ai/stream", requireAuth, async (req, res) => {
 
       for await (const chunk of responseStream) {
         if (chunk.text) {
-          res.write(`data: ${JSON.stringify({ token: chunk.text, model: selectedModel, provider: "gemini", taskType })}\n\n`);
+          capturePublicToken(chunk.text);
         }
       }
 
-      res.write(`data: ${JSON.stringify({ done: true, model: selectedModel, provider: "gemini", taskType, groundedAt })}\n\n`);
-      res.end();
+      completePublicStream(selectedModel, "gemini");
       return;
     } catch (err) {
-      console.warn("[AI Stream] Gemini stream exception, invoking grounded resilience engine:", err.message);
+      console.warn("[AI Stream] Gemini stream exception, invoking grounded resilience engine:");
     }
   }
 
   // 4. Resilient token-by-token streamer (ensures real-time typewriter responsiveness & portfolio grounding)
+  if (isCloud) {
+    res.write("data: " + JSON.stringify({ error: "The selected public research provider is unavailable.", provider }) + "\n\n");
+    res.end();
+    return;
+  }
+
   const fullText = generateGroundedFallbackText(query, taskType, portfolioContext, clientContext);
   const tokens = fullText.split(/(\s+)/);
 
@@ -1370,50 +1311,96 @@ app.post("/api/ai/stream", requireAuth, async (req, res) => {
   });
 });
 
-app.post("/api/sync", requireAuth, requireDb, async (req, res) => {
-  const { ownerId, ciphertext, updatedAt } = req.body || {};
-  if (!ownerId || !ciphertext) {
-    res.status(400).json({ error: "ownerId and ciphertext are required." });
-    return;
+app.post("/api/sync", requireAuth, requirePermission(PERMISSIONS.SYNC_MANAGE), requireDb, async (req, res) => {
+  const { ownerId, ciphertext, expectedRevision } = req.body || {};
+  if (ownerId !== undefined && ownerId !== req.user.id) {
+    return res.status(403).json({ error: "Only the signed-in owner can modify this backup." });
   }
-  // Enforce server-side ownership and tenant boundary: non-admin users cannot write to other users' sync data
-  const userRole = normalizeRole(req.user.role);
-  if (userRole !== "ADMIN" && ownerId !== req.user.id && ownerId !== req.user.username) {
-    res.status(403).json({ error: "Forbidden: You cannot modify sync data for another owner." });
-    return;
+  if (typeof ciphertext !== "string" || !ciphertext.trim()) {
+    return res.status(400).json({ error: "Encrypted backup ciphertext is required." });
   }
-  const nextUpdatedAt = updatedAt || new Date().toISOString();
-  // Data provenance: record the environment that produced this backup so a
-  // development/test backup can never be restored into a production tenant.
-  const sourceEnvironment = (process.env.NODE_ENV || "development").toLowerCase();
-  await syncCol.updateOne(
-    { ownerId, firmId: req.tenant.firmId },
-    {
-      $set: {
-        ownerId,
-        firmId: req.tenant.firmId,
-        ciphertext,
-        updatedAt: nextUpdatedAt,
-        updatedBy: req.user.username,
-        updatedById: req.user.id,
-        environment: sourceEnvironment,
-        provenance: "client-encrypted-sync",
-      },
-    },
-    { upsert: true }
-  );
-  await audit("sync.saved", { ownerId, firmId: req.tenant.firmId, userId: req.user.id, by: req.user.username });
-  res.json({ ok: true, ownerId, updatedAt: nextUpdatedAt });
+  if (Buffer.byteLength(ciphertext, "utf8") > 4 * 1024 * 1024) {
+    return res.status(413).json({ error: "The encrypted backup exceeds the 4 MiB limit." });
+  }
+  if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0 || expectedRevision >= Number.MAX_SAFE_INTEGER) {
+    return res.status(428).json({ error: "A valid expected backup revision is required." });
+  }
+  let record;
+  try {
+    record = await auditedCommit(session => saveBackup(syncCol, {
+      user: req.user, ciphertext, expectedRevision,
+      environment: (process.env.NODE_ENV || "development").toLowerCase(),
+    }, session), saved => ({
+      firmId: req.user.firmId, actorId: req.user.id, action: "BACKUP_SAVED",
+      entityType: "BACKUP", entityId: saved.ownerId, metadata: { revision: saved.revision },
+    }));
+  } catch (error) {
+    if (error.code !== 11000 || !error.keyPattern?.ownerId) {
+      return res.status(error.status || 503).json({ error: "Backup and audit storage could not commit the write." });
+    }
+  }
+  if (!record) {
+    return res.status(409).json({ error: "Cloud backup changed. Review the latest revision before retrying.", code: "BACKUP_REVISION_CONFLICT" });
+  }
+  return res.json({ ok: true, ...record });
 });
 
-app.get("/api/sync/:ownerId", requireAuth, requireDb, async (req, res) => {
-  // Enforce server-side ownership: non-admin users cannot read other users' sync data
-  const userRole = normalizeRole(req.user.role);
-  if (userRole !== "ADMIN" && req.params.ownerId !== req.user.id && req.params.ownerId !== req.user.username) {
-    res.status(403).json({ error: "Forbidden: You cannot access sync data for another owner." });
-    return;
+app.post("/api/sync/legacy/preview", requireAuth, requirePermission(PERMISSIONS.SYNC_MANAGE), requireDb, async (req, res) => {
+  const { legacyOwnerId } = req.body || {};
+  if (!validLegacyOwnerId(legacyOwnerId)) return res.status(400).json({ error: "Invalid legacy backup reference." });
+  res.set("Cache-Control", "no-store");
+  try {
+    const source = await auditedCommit(session => findLegacyBackup(syncCol, {
+      user: req.user, legacyOwnerId, environment: (process.env.NODE_ENV || "development").toLowerCase(),
+    }, session), () => ({
+      firmId: req.user.firmId, actorId: req.user.id, action: "LEGACY_BACKUP_PREVIEWED",
+      entityType: "BACKUP", entityId: req.user.id,
+    }));
+    if (!source) return res.status(404).json({ error: "No verified older backup was found for this account." });
+    return res.json(source);
+  } catch {
+    return res.status(503).json({ error: "Older backup recovery is temporarily unavailable." });
   }
-  const record = await syncCol.findOne({ ownerId: req.params.ownerId, firmId: req.tenant.firmId });
+});
+
+app.post("/api/sync/legacy/migrate", requireAuth, requirePermission(PERMISSIONS.SYNC_MANAGE), requireDb, async (req, res) => {
+  const { legacyOwnerId, sourceDigest, ciphertext } = req.body || {};
+  if (!validLegacyOwnerId(legacyOwnerId) || !validSourceDigest(sourceDigest) || !isAuthenticatedBackup(ciphertext)) {
+    return res.status(400).json({ error: "A verified source and authenticated encrypted backup are required." });
+  }
+  res.set("Cache-Control", "no-store");
+  let outcome;
+  try {
+    await auditedCommit(async session => {
+      outcome = await migrateLegacyBackup(syncCol, {
+        user: req.user, legacyOwnerId, sourceDigest, ciphertext, environment: (process.env.NODE_ENV || "development").toLowerCase(),
+      }, session);
+      return outcome.kind === "migrated" ? outcome.saved : false;
+    }, saved => ({
+      firmId: req.user.firmId, actorId: req.user.id, action: "LEGACY_BACKUP_MIGRATED",
+      entityType: "BACKUP", entityId: saved.ownerId, metadata: { revision: saved.revision },
+    }));
+  } catch (error) {
+    if (error.code === 11000 && error.keyPattern?.ownerId) {
+      return res.status(409).json({ error: "This account already has a cloud backup. It was preserved." });
+    }
+    return res.status(503).json({ error: "The older backup could not be committed with its audit record." });
+  }
+  if (outcome.kind === "unavailable") return res.status(404).json({ error: "No verified older backup was found for this account." });
+  if (outcome.kind === "changed") return res.status(409).json({ error: "The older backup changed. Preview it again." });
+  if (outcome.kind === "existing") return res.status(409).json({ error: "This account already has a cloud backup. It was preserved." });
+  return res.status(outcome.kind === "migrated" ? 201 : 200).json(outcome.saved);
+});
+
+app.get("/api/sync/:ownerId", requireAuth, requirePermission(PERMISSIONS.SYNC_MANAGE), requireDb, async (req, res) => {
+  if (req.params.ownerId !== req.user.id) {
+    return res.status(403).json({ error: "Only the signed-in owner can read this backup." });
+  }
+  if (req.query.version !== undefined && req.query.version !== "previous") {
+    return res.status(400).json({ error: "Invalid backup version." });
+  }
+  const latest = await syncCol.findOne({ ownerId: req.params.ownerId, firmId: req.tenant.firmId });
+  const record = req.query.version === "previous" ? latest?.previous : latest;
   if (!record) {
     res.status(404).json({ error: "Encrypted backup not found." });
     return;
@@ -1446,58 +1433,116 @@ app.get("/api/sync/:ownerId", requireAuth, requireDb, async (req, res) => {
   }
 
   await audit("sync.read", { ownerId: req.params.ownerId, firmId: req.tenant.firmId, userId: req.user.id, by: req.user.username });
-  res.json({ ciphertext: record.ciphertext, updatedAt: record.updatedAt });
-});
-
-app.post("/api/broadcast", requireAuth, requireDb, async (req, res) => {
-  const { ownerName, channel, message, clients, createdAt } = req.body || {};
-  if (!message || !Array.isArray(clients) || clients.length === 0) {
-    res.status(400).json({ error: "message and at least one client are required." });
-    return;
-  }
-  const deliveries = buildBroadcastDeliveries(clients, channel || "Preferred");
-  const queuedCount = deliveries.filter((item) => item.status === "queued").length;
-  const skippedCount = deliveries.filter((item) => item.status === "skipped").length;
-  const campaign = {
-    campaignId: crypto.randomUUID(),
-    ownerName: ownerName || "Asset Array Owner",
-    channel: channel || "Preferred",
-    message,
-    clients,
-    deliveries,
-    createdAt: createdAt || new Date().toISOString(),
-    totalClients: clients.length,
-    queuedCount,
-    skippedCount,
-    status: queuedCount > 0 ? (skippedCount > 0 ? "partial" : "queued") : "skipped",
-    createdBy: req.user.username,
-    createdById: req.user.id,
-  };
-  await broadcastsCol.insertOne(campaign);
-  await audit("broadcast.sent", {
-    campaignId: campaign.campaignId,
-    totalClients: campaign.totalClients,
-    queuedCount,
-    skippedCount,
-    channel: campaign.channel,
-    userId: req.user.id,
-    by: req.user.username,
-  });
   res.json({
-    ok: true,
-    campaignId: campaign.campaignId,
-    totalClients: campaign.totalClients,
-    queuedCount,
-    skippedCount,
-    status: campaign.status,
-    deliveries: deliveries.slice(0, 20),
+    ciphertext: record.ciphertext, updatedAt: record.updatedAt, revision: record.revision || 1,
+    headRevision: latest.revision || 1,
   });
 });
 
-app.get("/api/broadcast/history", requireAuth, requireDb, async (req, res) => {
-  const limit = Math.min(Math.max(Number(req.query.limit || 10), 1), 25);
+const broadcastChannels = new Set(["Email", "SMS", "WhatsApp"]);
+const broadcastCampaignChannels = new Set(["Preferred", ...broadcastChannels]);
+
+function broadcastPayload(campaign) {
+  const { campaignId, totalClients, preparedCount, skippedCount, deliveries } = campaign;
+  return { ok: true, campaignId, totalClients, preparedCount, skippedCount, deliveries, sentCount: null, deliveredCount: null,
+    status: preparedCount ? "prepared" : "skipped" };
+}
+
+app.post("/api/broadcast", requireAuth, requirePermission(PERMISSIONS.BROADCAST_WRITE), requireDb, async (req, res) => {
+  const { recipients, clients, channel = "Preferred", message, ownerName, requestId } = req.body || {};
+  if (!broadcastCampaignChannels.has(channel) ||
+      (requestId !== undefined && (typeof requestId !== "string" || !/^[a-zA-Z0-9_-]{20,90}$/.test(requestId)))) {
+    return res.status(400).json({ error: "Invalid campaign channel or request ID." });
+  }
+  const legacy = recipients === undefined;
+  const entries = legacy ? clients : recipients;
+  if (!Array.isArray(entries) || !entries.length || entries.length > 200 ||
+      (legacy && (typeof message !== "string" || !message.trim() || message.length > 8000))) {
+    return res.status(400).json({ error: "Select 1 to 200 recipients." });
+  }
+
+  const items = entries.map(entry => {
+    const preferred = legacy ? resolveBroadcastChannel(entry, channel) : entry?.channel;
+    const deliveryChannel = legacy && !broadcastCampaignChannels.has(preferred) ? "Preferred" : preferred;
+    const ready = legacy ? Boolean(resolveBroadcastDestination(entry, deliveryChannel)) && broadcastChannels.has(deliveryChannel) : entry?.ready;
+    return { clientId: legacy ? entry?.id : entry?.clientId, channel: deliveryChannel, ready };
+  });
+  if (items.some(item => typeof item.clientId !== "string" || !item.clientId.trim() || item.clientId.length > 200 ||
+      !broadcastCampaignChannels.has(item.channel) || typeof item.ready !== "boolean" ||
+      (item.ready && !broadcastChannels.has(item.channel)) || (channel !== "Preferred" && item.channel !== channel)) ||
+      new Set(items.map(item => item.clientId)).size !== items.length) {
+    return res.status(400).json({ error: "The recipient list is invalid." });
+  }
+
+  const { firmId, id: createdById } = req.user;
+  const requestHash = crypto.createHash("sha256").update(JSON.stringify([channel, items, legacy ? message : null])).digest("hex");
+  const preparedCount = items.filter(item => item.ready).length;
+  const deliveries = items.map(({ clientId, channel, ready }) => ({
+    clientId, channel, status: ready ? "prepared" : "skipped", deliveryId: crypto.randomUUID(),
+  }));
+  const campaign = {
+    firmId, campaignId: crypto.randomUUID(), createdById,
+    ...(requestId ? { requestId, requestHash } : {}),
+    ownerName: typeof ownerName === "string" ? ownerName.slice(0, 160) : req.user.username,
+    ...(legacy ? { message: message.trim() } : {}),
+    channel, deliveries, createdAt: new Date().toISOString(),
+    totalClients: items.length, preparedCount, skippedCount: items.length - preparedCount,
+    status: preparedCount ? "prepared" : "skipped",
+  };
+  try {
+    await auditedCommit(async session => {
+      await broadcastsCol.insertOne(campaign, { session });
+      return campaign;
+    }, () => ({ firmId, actorId: createdById, action: "BROADCAST_PREPARED",
+      entityType: "BROADCAST", entityId: campaign.campaignId, metadata: { preparedCount } }));
+    return res.json(broadcastPayload(campaign));
+  } catch (error) {
+    if (requestId && error.code === 11000 && error.keyPattern?.requestId) {
+      const existing = await broadcastsCol.findOne({ firmId, createdById, requestId }).catch(() => null);
+      if (existing) {
+        return existing.requestHash === requestHash ? res.json(broadcastPayload(existing)) :
+          res.status(409).json({ error: "The request ID was already used for a different campaign." });
+      }
+    }
+    return res.status(error.status || 503).json({ error: "The prepared campaign could not be saved." });
+  }
+});
+
+app.post("/api/broadcast/:campaignId/recipients/:deliveryId/handoff", requireAuth,
+  requirePermission(PERMISSIONS.BROADCAST_WRITE), requireDb, async (req, res) => {
+    const { campaignId, deliveryId } = req.params;
+    const { firmId, id: createdById } = req.user;
+    const scope = { firmId, createdById, campaignId };
+    try {
+      const handedOff = await auditedCommit(async session => {
+        const result = await broadcastsCol.updateOne(
+          { ...scope, deliveries: { $elemMatch: { deliveryId, status: "prepared" } } },
+          { $set: { "deliveries.$.status": "handoff_requested", "deliveries.$.handoffRequestedAt": new Date().toISOString() } },
+          { session },
+        );
+        return result.modifiedCount === 1;
+      }, () => ({ firmId, actorId: createdById, action: "BROADCAST_HANDOFF_REQUESTED",
+        entityType: "BROADCAST", entityId: campaignId, metadata: { deliveryId } }));
+      if (handedOff || await broadcastsCol.findOne({
+        ...scope, deliveries: { $elemMatch: { deliveryId, status: "handoff_requested" } },
+      }, { projection: { _id: 1 } })) {
+        return res.json({ status: "handoff_requested" });
+      }
+      return res.status(404).json({ error: "Prepared recipient not found." });
+    } catch (error) {
+      return res.status(error.status || 503).json({ error: "The handoff could not be recorded." });
+    }
+  });
+
+app.get("/api/broadcast/history", requireAuth, requirePermission(PERMISSIONS.BROADCAST_READ), requireDb, async (req, res) => {
+  const requestedLimit = req.query.limit ?? "10";
+  if (typeof requestedLimit !== "string" || !/^\d{1,8}$/.test(requestedLimit)) {
+    return res.status(400).json({ error: "Invalid history limit." });
+  }
+  const limit = Math.min(Math.max(Number(requestedLimit), 1), 25);
+  const { firmId } = req.tenant;
   const campaigns = await broadcastsCol
-    .find({})
+    .find({ firmId })
     .sort({ createdAt: -1 })
     .limit(limit)
     .project({
@@ -1509,17 +1554,26 @@ app.get("/api/broadcast/history", requireAuth, requireDb, async (req, res) => {
       createdAt: 1,
       totalClients: 1,
       queuedCount: 1,
+      preparedCount: 1,
+      deliveries: 1,
       skippedCount: 1,
       status: 1,
     })
     .toArray();
 
   await audit("broadcast.history_read", {
+    firmId,
     limit,
     userId: req.user.id,
     by: req.user.username,
   });
-  res.json({ ok: true, campaigns });
+  res.json({ ok: true, campaigns: campaigns.map(({ queuedCount, deliveries, ...item }) => {
+    const handoffRequestedCount = Array.isArray(deliveries)
+      ? deliveries.filter(row => row?.status === "handoff_requested").length : 0;
+    const preparedCount = item.preparedCount ?? queuedCount ?? 0;
+    const status = handoffRequestedCount ? "handoff_requested" : preparedCount ? "prepared" : "skipped";
+    return { ...item, status, preparedCount, handoffRequestedCount, sentCount: null, deliveredCount: null };
+  }) });
 });
 
 // --- AssetArray Institutional Portfolio Analytical Endpoints ---
@@ -1529,338 +1583,29 @@ app.use("/api/portfolios", requireAuth, createPortfolioAnalyticsRouter());
 // ASSETARRAY V3.3 — ADVISOR OS API ENDPOINTS
 // ==========================================
 
-// 1. Advisor Summary Metrics
-app.get("/api/advisor/summary", requireAuth, async (req, res) => {
+const { createAdvisorRouter } = require("./advisor/advisorRoutes");
+
+app.get("/api/advisor/opportunities", requireAuth, requirePermission(PERMISSIONS.PORTFOLIO_READ), requireDb, async (req, res) => {
   try {
-    const userId = req.user.id;
-    let tasks = [];
-    if (advisorTasksCol) {
-      tasks = await advisorTasksCol.find({ userId }).toArray();
-    } else {
-      tasks = memAdvisorTasks.filter((t) => t.userId === userId);
-    }
-
-    const openCriticalAlerts = tasks.filter((t) => t.severity === "critical" && t.status !== "DONE").length;
-    const openHighPriorityTasks = tasks.filter((t) => t.priority === "HIGH" && t.status !== "DONE").length;
-    const clientsNeedingReview = new Set(tasks.filter((t) => t.status !== "DONE").map((t) => t.clientId)).size;
-
-    res.json({
-      ok: true,
-      asOf: new Date().toISOString(),
-      openCriticalAlerts,
-      openHighPriorityTasks,
-      clientsNeedingReview,
-      goalWarnings: tasks.filter((t) => t.type === "GOAL_WARNING" && t.status !== "DONE").length,
-      taxOpportunities: tasks.filter((t) => (t.type === "TAX_HARVESTING" || t.type === "TAX_LOSS_HARVEST") && t.status !== "DONE").length,
-      totalActiveTasks: tasks.filter((t) => t.status !== "DONE").length,
-    });
-  } catch (err) {
-    res.status(500).json({ error: "Failed to load advisor summary." });
+    const { firmId } = enforceTenantScope(req);
+    return res.json(await readAllocationOpportunities(dbManager.getCollection("portfolios"), firmId,
+      await clientAccess.scopeFilters(req, {})));
+  } catch {
+    return res.status(503).json({ ok: false, status: "UNAVAILABLE", error: "Allocation opportunities are unavailable." });
   }
 });
 
-// 2. Advisor Task Management (GET / POST / PATCH)
-app.get("/api/advisor/tasks", requireAuth, async (req, res) => {
+app.get("/api/advisor/data-quality", requireAuth, requirePermission(PERMISSIONS.PORTFOLIO_READ), requireDb, async (req, res) => {
   try {
-    const userId = req.user.id;
-    let tasks = [];
-    if (advisorTasksCol) {
-      tasks = await advisorTasksCol.find({ userId }).sort({ priorityScore: -1 }).toArray();
-    } else {
-      tasks = memAdvisorTasks.filter((t) => t.userId === userId);
-    }
-    res.json({ ok: true, total: tasks.length, tasks });
-  } catch (err) {
-    res.status(500).json({ error: "Failed to load advisor tasks." });
+    const { firmId } = enforceTenantScope(req);
+    const metrics = await readPortfolioDataQuality(dbManager.getCollection("portfolios"), firmId,
+      await clientAccess.scopeFilters(req, {}));
+    return res.json(metrics);
+  } catch {
+    return res.status(503).json({ ok: false, status: "UNAVAILABLE", error: "Portfolio data quality is unavailable." });
   }
 });
-
-app.post("/api/advisor/tasks", requireAuth, async (req, res) => {
-  try {
-    const userId = req.user.id;
-    const { title, clientId, clientName, type, priority, description, priorityScore, reason, evidence } = req.body || {};
-
-    if (!title || typeof title !== "string") {
-      res.status(400).json({ error: "title is required and must be a string." });
-      return;
-    }
-
-    const newTask = {
-      id: `task_${Date.now()}_${crypto.randomUUID().substring(0, 6)}`,
-      userId,
-      clientId: clientId || "unassigned",
-      clientName: clientName || "Private Client",
-      type: type || "PORTFOLIO_REVIEW",
-      priority: priority || "MEDIUM",
-      priorityScore: Number(priorityScore) || 50,
-      title: title.trim(),
-      description: description || "",
-      reason: reason || "Scheduled advisor action",
-      evidence: evidence || {},
-      status: "OPEN",
-      createdAt: new Date().toISOString(),
-      dueAt: req.body.dueAt || new Date().toISOString().split("T")[0],
-    };
-
-    if (advisorTasksCol) {
-      await advisorTasksCol.insertOne(newTask);
-    } else {
-      memAdvisorTasks.unshift(newTask);
-    }
-
-    await audit("advisor.task_created", { userId, taskId: newTask.id, title: newTask.title });
-    res.status(201).json({ ok: true, task: newTask });
-  } catch (err) {
-    res.status(500).json({ error: "Failed to create advisor task." });
-  }
-});
-
-app.patch("/api/advisor/tasks/:id", requireAuth, async (req, res) => {
-  try {
-    const userId = req.user.id;
-    const taskId = req.params.id;
-    const { status, notes } = req.body || {};
-
-    const validStatuses = ["OPEN", "IN_PROGRESS", "WAITING", "DONE", "CANCELLED", "SNOOZED"];
-    if (status && !validStatuses.includes(status)) {
-      res.status(400).json({ error: `Invalid status. Must be one of: ${validStatuses.join(", ")}` });
-      return;
-    }
-
-    let updated = null;
-    const updateDoc = {
-      updatedAt: new Date().toISOString(),
-    };
-    if (status) updateDoc.status = status;
-    if (notes !== undefined) updateDoc.notes = notes;
-    if (status === "DONE") updateDoc.completedAt = new Date().toISOString();
-
-    if (advisorTasksCol) {
-      const result = await advisorTasksCol.findOneAndUpdate(
-        { id: taskId, userId },
-        { $set: updateDoc },
-        { returnDocument: "after" }
-      );
-      // mongodb v6 returns { value } ; v7 may return the document directly.
-      updated = result && typeof result === "object" && "value" in result ? result.value : result;
-    } else {
-      const idx = memAdvisorTasks.findIndex((t) => t.id === taskId && t.userId === userId);
-      if (idx !== -1) {
-        memAdvisorTasks[idx] = { ...memAdvisorTasks[idx], ...updateDoc };
-        updated = memAdvisorTasks[idx];
-      }
-    }
-
-    if (!updated) {
-      res.status(404).json({ error: "Task not found or access denied." });
-      return;
-    }
-
-    await audit("advisor.task_updated", { userId, taskId, status });
-    res.json({ ok: true, task: updated });
-  } catch (err) {
-    res.status(500).json({ error: "Failed to update advisor task." });
-  }
-});
-
-// 3. Fiduciary Activity Timeline (GET / POST)
-app.get("/api/advisor/activity", requireAuth, async (req, res) => {
-  try {
-    const userId = req.user.id;
-    const limit = Math.min(Math.max(Number(req.query.limit || 50), 1), 100);
-
-    let activities = [];
-    if (advisorActivityCol) {
-      activities = await advisorActivityCol.find({ userId }).sort({ timestamp: -1 }).limit(limit).toArray();
-    } else {
-      activities = memAdvisorActivities.filter((a) => a.userId === userId).slice(0, limit);
-    }
-
-    res.json({ ok: true, total: activities.length, activities });
-  } catch (err) {
-    res.status(500).json({ error: "Failed to load activity timeline." });
-  }
-});
-
-app.post("/api/advisor/activity", requireAuth, async (req, res) => {
-  try {
-    const userId = req.user.id;
-    const { clientId, clientName, type, title, description, metadata } = req.body || {};
-
-    if (!title || !type) {
-      res.status(400).json({ error: "title and type are required." });
-      return;
-    }
-
-    const newActivity = {
-      id: `act_${Date.now()}_${crypto.randomUUID().substring(0, 6)}`,
-      userId,
-      clientId: clientId || null,
-      clientName: clientName || null,
-      type,
-      title: String(title).trim(),
-      description: String(description || "").trim(),
-      timestamp: new Date().toISOString(),
-      actor: "Advisor",
-      metadata: metadata || {},
-    };
-
-    if (advisorActivityCol) {
-      await advisorActivityCol.insertOne(newActivity);
-    } else {
-      memAdvisorActivities.unshift(newActivity);
-    }
-
-    res.status(201).json({ ok: true, activity: newActivity });
-  } catch (err) {
-    res.status(500).json({ error: "Failed to record activity." });
-  }
-});
-
-// 4. Fiduciary Decision Journal (GET / POST)
-app.get("/api/advisor/decisions", requireAuth, async (req, res) => {
-  try {
-    const userId = req.user.id;
-    let decisions = [];
-    if (advisorDecisionsCol) {
-      decisions = await advisorDecisionsCol.find({ userId }).sort({ createdAt: -1 }).toArray();
-    } else {
-      decisions = memAdvisorDecisions.filter((d) => d.userId === userId);
-    }
-    res.json({ ok: true, total: decisions.length, decisions });
-  } catch (err) {
-    res.status(500).json({ error: "Failed to load decision journal." });
-  }
-});
-
-app.post("/api/advisor/decisions", requireAuth, async (req, res) => {
-  try {
-    const userId = req.user.id;
-    const { clientId, clientName, issue, evidence, decision, rationale, advisorFollowUp } = req.body || {};
-
-    if (!clientId || !issue || !decision) {
-      res.status(400).json({ error: "clientId, issue, and decision are required fields." });
-      return;
-    }
-
-    const newDecision = {
-      id: `dec_${Date.now()}_${crypto.randomUUID().substring(0, 6)}`,
-      userId,
-      date: new Date().toISOString().split("T")[0],
-      clientId,
-      clientName: clientName || "Client Mandate",
-      issue: String(issue).trim(),
-      evidence: String(evidence || "").trim(),
-      decision: String(decision).trim(),
-      rationale: String(rationale || "").trim(),
-      advisorFollowUp: String(advisorFollowUp || "").trim(),
-      status: "RECORDED",
-      createdAt: new Date().toISOString(),
-    };
-
-    if (advisorDecisionsCol) {
-      await advisorDecisionsCol.insertOne(newDecision);
-    } else {
-      memAdvisorDecisions.unshift(newDecision);
-    }
-
-    await audit("advisor.decision_logged", { userId, clientId, decisionId: newDecision.id });
-    res.status(201).json({ ok: true, decision: newDecision });
-  } catch (err) {
-    res.status(500).json({ error: "Failed to record advisor decision." });
-  }
-});
-
-// 5. Advisor Opportunities Endpoint
-app.get("/api/advisor/opportunities", requireAuth, (req, res) => {
-  res.json({
-    ok: true,
-    methodologyVersion: "opp-engine-v3.3",
-    opportunities: [
-      {
-        id: "opp_statutory_tax_harvest",
-        type: "TAX_HARVESTING",
-        title: "Capital Loss Harvesting Window",
-        description: "Unrealized capital losses available to offset realized gains under Section 70/74.",
-        potentialBenefit: "Estimated statutory tax impact on capital gains",
-        priorityScore: 78,
-      },
-      {
-        id: "opp_target_rebalance",
-        type: "REBALANCING_DRIFT",
-        title: "Target Asset Allocation Drift",
-        description: "Equity allocation drifted from investment policy benchmark.",
-        potentialBenefit: "Re-align risk-return profile to mandate",
-        priorityScore: 72,
-      },
-    ],
-  });
-});
-
-// 6. Data Quality Endpoint
-app.get("/api/advisor/data-quality", requireAuth, (req, res) => {
-  res.json({
-    ok: true,
-    overallScore: 88,
-    portfolioDataCompletenessPct: 92,
-    taxLotAcquisitionDateCoveragePct: 78,
-    historicalNavCoveragePct: 82,
-    benchmarkCoveragePct: 96,
-    missingItemsCount: 3,
-    asOfDate: new Date().toISOString(),
-  });
-});
-
-// 7. Grounded AI Advisor Brief
-app.post("/api/advisor/brief", requireAuth, async (req, res) => {
-  try {
-    const {
-      openCriticalAlerts = 0,
-      openHighPriorityTasks = 0,
-      clientsNeedingReview = 0,
-      goalWarnings = 0,
-      taxOpportunities = 0,
-      asOfDate = new Date().toISOString(),
-    } = req.body || {};
-
-    const dateStr = asOfDate.split("T")[0];
-
-    const groundedClaims = [
-      { sourceMetric: "advisor.openCriticalAlerts", value: openCriticalAlerts, unit: "alerts", asOf: asOfDate },
-      { sourceMetric: "advisor.openHighPriorityTasks", value: openHighPriorityTasks, unit: "tasks", asOf: asOfDate },
-      { sourceMetric: "advisor.clientsNeedingReview", value: clientsNeedingReview, unit: "clients", asOf: asOfDate },
-      { sourceMetric: "advisor.goalWarnings", value: goalWarnings, unit: "goals", asOf: asOfDate },
-      { sourceMetric: "advisor.taxOpportunities", value: taxOpportunities, unit: "opportunities", asOf: asOfDate },
-    ];
-
-    let headline = "Desk Operating Within Policy Boundaries";
-    if (openCriticalAlerts > 0) {
-      headline = `${openCriticalAlerts} Critical Alert${openCriticalAlerts > 1 ? "s" : ""} Require Immediate Review Today`;
-    } else if (openHighPriorityTasks > 0) {
-      headline = `${openHighPriorityTasks} High-Priority Mandates Scheduled For Action`;
-    }
-
-    const summary = `Fiduciary operational briefing for ${dateStr}. ${openCriticalAlerts} critical alerts and ${openHighPriorityTasks} high-priority actions pending on desk. ${taxOpportunities} capital loss harvesting opportunities identified under Section 70/74.`;
-
-    res.json({
-      ok: true,
-      brief: {
-        date: dateStr,
-        headline,
-        summary,
-        openCriticalAlerts,
-        openHighPriorityTasks,
-        clientsNeedingReview,
-        goalWarnings,
-        taxOpportunities,
-        groundedClaims,
-        methodologyVersion: "daily-advisor-brief-grounding-v3.3",
-      },
-    });
-  } catch (err) {
-    res.status(500).json({ error: "Failed to generate grounded advisor brief." });
-  }
-});
+app.use("/api/advisor", requireAuth, requireDb, createAdvisorRouter({ dbManager, access: clientAccess, commit: auditedCommit }));
 
 // ==========================================
 // ASSETARRAY V4.0 — DOMAIN MODULAR MONOLITH
@@ -1868,30 +1613,59 @@ app.post("/api/advisor/brief", requireAuth, async (req, res) => {
 
 const { createIngestionRouter } = require("./v4/ingestion/ingestionRoutes");
 const { createReconciliationRouter } = require("./v4/reconciliation/reconciliationRoutes");
+const { createImportService } = require("./v4/ingestion/importService");
+const statementImports = createImportService({
+  access: clientAccess,
+  getDb: () => isDbConnected ? {
+    jobs: dbManager.getCollection("statementImports"),
+    discrepancies: dbManager.getCollection("statementDiscrepancies"),
+    portfolios: dbManager.getCollection("portfolios"),
+    clients: dbManager.getCollection("clients"),
+  } : null,
+  commit: auditedCommit,
+});
 const { createRebalancingRouter } = require("./v4/rebalancing/rebalancingRoutes");
+const { createTaskRepository } = require("./v4/tasks/taskRepository");
+const workflowTasks = createTaskRepository(
+  () => isDbConnected ? dbManager.getCollection("workflowTasks") : null,
+  auditedCommit,
+);
 const { createTaskRouter } = require("./v4/tasks/taskRoutes");
 const { createDecisionRouter } = require("./v4/decisions/decisionRoutes");
 const { createMeetingRouter } = require("./v4/meetings/meetingRoutes");
+const { createWorkflowRepository } = require("./v4/workflowRepository");
+const workflowMeetings = createWorkflowRepository(
+  () => isDbConnected ? dbManager.getCollection("workflowMeetings") : null,
+  { idField: "meetingId", sortField: "scheduledAt", versionField: "revision", initialVersion: 0, commit: auditedCommit },
+);
+const workflowDecisions = createWorkflowRepository(
+  () => isDbConnected ? dbManager.getCollection("workflowDecisions") : null,
+  { idField: "decisionId", sortField: "createdAt", versionField: "version", initialVersion: 1, commit: auditedCommit },
+);
 const { createActivityRouter } = require("./v4/activity/activityRoutes");
 const { createAiRouter } = require("./v4/ai/aiRoutes");
 const { createReportingRouter } = require("./v4/reporting/reportingRoutes");
+const workflowReports = createWorkflowRepository(
+  () => isDbConnected ? dbManager.getCollection("workflowReports") : null,
+  { idField: "reportId", sortField: "createdAt", versionField: "revision", initialVersion: 0, commit: auditedCommit },
+);
 const { createPortalRouter } = require("./v4/portal/portalRoutes");
 
-app.use("/api/v4/firms", requireAuth, resolveTenant, createFirmRouter(dbManager));
-app.use("/api/v4/users", requireAuth, resolveTenant, createUserRouter(dbManager, TOKEN_SECRET));
-app.use("/api/v4/clients", requireAuth, resolveTenant, createClientRouter(dbManager));
-app.use("/api/v4/households", requireAuth, resolveTenant, createHouseholdRouter(dbManager));
-app.use("/api/v4/portfolios", requireAuth, resolveTenant, createPortfolioRouter(dbManager));
-app.use("/api/v4/audit", requireAuth, resolveTenant, createAuditRouter());
-app.use("/api/v4/ingestion", requireAuth, resolveTenant, createIngestionRouter());
-app.use("/api/v4/reconciliation", requireAuth, resolveTenant, createReconciliationRouter());
+app.use("/api/v4/firms", requireAuth, resolveTenant, createFirmRouter(dbManager, auditedCommit));
+app.use("/api/v4/users", requireAuth, resolveTenant, createUserRouter(dbManager, TOKEN_SECRET, auditedCommit));
+app.use("/api/v4/clients", requireAuth, resolveTenant, createClientRouter(dbManager, auditedCommit, clientAccess));
+app.use("/api/v4/households", requireAuth, resolveTenant, createHouseholdRouter(dbManager, clientAccess, auditedCommit));
+app.use("/api/v4/portfolios", requireAuth, resolveTenant, createPortfolioRouter(dbManager, clientAccess, auditedCommit));
+app.use("/api/v4/audit", requireAuth, resolveTenant, createAuditRouter(dbManager));
+app.use("/api/v4/ingestion", requireAuth, resolveTenant, createIngestionRouter(statementImports));
+app.use("/api/v4/reconciliation", requireAuth, resolveTenant, createReconciliationRouter(statementImports));
 app.use("/api/v4/rebalance", requireAuth, resolveTenant, createRebalancingRouter());
-app.use("/api/v4/tasks", requireAuth, resolveTenant, createTaskRouter());
-app.use("/api/v4/decisions", requireAuth, resolveTenant, createDecisionRouter());
-app.use("/api/v4/meetings", requireAuth, resolveTenant, createMeetingRouter());
-app.use("/api/v4/activity", requireAuth, resolveTenant, createActivityRouter());
+app.use("/api/v4/tasks", requireAuth, resolveTenant, createTaskRouter(workflowTasks, clientAccess, dbManager));
+app.use("/api/v4/decisions", requireAuth, resolveTenant, createDecisionRouter(workflowDecisions, clientAccess));
+app.use("/api/v4/meetings", requireAuth, resolveTenant, createMeetingRouter(workflowTasks, workflowMeetings, clientAccess));
+app.use("/api/v4/activity", requireAuth, resolveTenant, createActivityRouter(undefined, clientAccess));
 app.use("/api/v4/ai", requireAuth, resolveTenant, createAiRouter());
-app.use("/api/v4/reports", requireAuth, resolveTenant, createReportingRouter());
+app.use("/api/v4/reports", requireAuth, resolveTenant, createReportingRouter(workflowReports, clientAccess));
 app.use("/api/v4/portal", requireAuth, resolveTenant, createPortalRouter());
 
 

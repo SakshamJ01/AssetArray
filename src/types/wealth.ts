@@ -1,4 +1,5 @@
 import { AuthUser } from "../services/secureSync";
+import type { FixedIncomeTerms } from "../../backend/portfolios/fixedIncomeTerms";
 
 export type Channel = "Phone" | "SMS" | "Email" | "WhatsApp";
 export type Category = "HNI" | "Retail" | "Family Office" | "Trader" | "Long Term";
@@ -69,7 +70,7 @@ export type VaultDocument = {
   fileName: string;
   category: VaultCategory;
   date: string;
-  status: "Stored" | "Shared";
+  status: "Reference" | "Stored" | "Shared";
 };
 
 export type VaultDocumentDraft = {
@@ -109,6 +110,7 @@ export interface PortfolioHolding {
   acquiredAt?: string;
   acquisitionDate?: string;
   taxLots?: TaxLot[];
+  fixedIncomeTerms?: FixedIncomeTerms;
 }
 
 export interface Client {
@@ -162,6 +164,7 @@ export type HoldingDraft = {
   currentValue: string;
   targetWeight: string;
   notes: string;
+  fixedIncomeTerms?: FixedIncomeTerms;
 };
 
 export type CloudSettings = {
@@ -715,13 +718,13 @@ export interface ClientMember {
   name: string;
   email?: string | null;
   phone?: string | null;
-  category: Category;
-  riskProfile: string;
-  riskProfileScore: number;
+  category: Category | null;
+  riskProfile: string | null;
+  riskProfileScore: number | null;
   pan?: string | null;
-  taxStatus: "Resident" | "NRI" | "HUF" | "Corporate";
+  taxStatus: "Resident" | "NRI" | "HUF" | "Corporate" | null;
   kycStatus: "VERIFIED" | "PENDING" | "EXPIRED";
-  relationshipRole: "PRIMARY" | "SPOUSE" | "CHILD" | "HUF_KARTA" | "MEMBER";
+  relationshipRole: "PRIMARY" | "SPOUSE" | "CHILD" | "HUF_KARTA" | "MEMBER" | null;
   status: "Active" | "Lead" | "Inactive";
   createdAt: string;
 }

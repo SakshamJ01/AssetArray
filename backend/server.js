@@ -70,6 +70,7 @@ const OLLAMA_MODEL = process.env.OLLAMA_MODEL || "llama3.2";
 const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID || "902530205082-pn6q621bbjfsdvofpp6svsuljss9ekk7.apps.googleusercontent.com";
 
 const { DatabaseManager } = require("./db/mongo");
+const { saveBackup } = require("./db/syncBackups");
 const { MigrationService, DEFAULT_FIRM_ID } = require("./db/migration");
 const { auditLogger } = require("./audit/auditLogger");
 const { ROLES, PERMISSIONS, normalizeRole, hasPermission } = require("./auth/rbac");
@@ -1290,48 +1291,31 @@ app.post("/api/ai/stream", requireAuth, async (req, res) => {
   });
 });
 
-app.post("/api/sync", requireAuth, requireDb, async (req, res) => {
-  const { ownerId, ciphertext, updatedAt } = req.body || {};
-  if (!ownerId || !ciphertext) {
-    res.status(400).json({ error: "ownerId and ciphertext are required." });
-    return;
+app.post("/api/sync", requireAuth, requirePermission(PERMISSIONS.SYNC_MANAGE), requireDb, async (req, res) => {
+  const { ownerId, ciphertext, expectedRevision } = req.body || {};
+  if (ownerId !== undefined && ownerId !== req.user.id) {
+    return res.status(403).json({ error: "Only the signed-in owner can modify this backup." });
   }
-  // Enforce server-side ownership and tenant boundary: non-admin users cannot write to other users' sync data
-  const userRole = normalizeRole(req.user.role);
-  if (userRole !== "ADMIN" && ownerId !== req.user.id && ownerId !== req.user.username) {
-    res.status(403).json({ error: "Forbidden: You cannot modify sync data for another owner." });
-    return;
+  if (typeof ciphertext !== "string" || !ciphertext.trim()) {
+    return res.status(400).json({ error: "Encrypted backup ciphertext is required." });
   }
-  const nextUpdatedAt = updatedAt || new Date().toISOString();
-  // Data provenance: record the environment that produced this backup so a
-  // development/test backup can never be restored into a production tenant.
-  const sourceEnvironment = (process.env.NODE_ENV || "development").toLowerCase();
-  await syncCol.updateOne(
-    { ownerId, firmId: req.tenant.firmId },
-    {
-      $set: {
-        ownerId,
-        firmId: req.tenant.firmId,
-        ciphertext,
-        updatedAt: nextUpdatedAt,
-        updatedBy: req.user.username,
-        updatedById: req.user.id,
-        environment: sourceEnvironment,
-        provenance: "client-encrypted-sync",
-      },
-    },
-    { upsert: true }
-  );
-  await audit("sync.saved", { ownerId, firmId: req.tenant.firmId, userId: req.user.id, by: req.user.username });
-  res.json({ ok: true, ownerId, updatedAt: nextUpdatedAt });
+  if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0 || expectedRevision >= Number.MAX_SAFE_INTEGER) {
+    return res.status(428).json({ error: "A valid expected backup revision is required." });
+  }
+  const record = await saveBackup(syncCol, {
+    user: req.user, ciphertext, expectedRevision,
+    environment: (process.env.NODE_ENV || "development").toLowerCase(),
+  });
+  if (!record) {
+    return res.status(409).json({ error: "Cloud backup changed. Review the latest revision before retrying.", code: "BACKUP_REVISION_CONFLICT" });
+  }
+  await audit("sync.saved", { ownerId: req.user.id, firmId: req.user.firmId, revision: record.revision });
+  return res.json({ ok: true, ...record });
 });
 
-app.get("/api/sync/:ownerId", requireAuth, requireDb, async (req, res) => {
-  // Enforce server-side ownership: non-admin users cannot read other users' sync data
-  const userRole = normalizeRole(req.user.role);
-  if (userRole !== "ADMIN" && req.params.ownerId !== req.user.id && req.params.ownerId !== req.user.username) {
-    res.status(403).json({ error: "Forbidden: You cannot access sync data for another owner." });
-    return;
+app.get("/api/sync/:ownerId", requireAuth, requirePermission(PERMISSIONS.SYNC_MANAGE), requireDb, async (req, res) => {
+  if (req.params.ownerId !== req.user.id) {
+    return res.status(403).json({ error: "Only the signed-in owner can read this backup." });
   }
   const record = await syncCol.findOne({ ownerId: req.params.ownerId, firmId: req.tenant.firmId });
   if (!record) {
@@ -1366,7 +1350,7 @@ app.get("/api/sync/:ownerId", requireAuth, requireDb, async (req, res) => {
   }
 
   await audit("sync.read", { ownerId: req.params.ownerId, firmId: req.tenant.firmId, userId: req.user.id, by: req.user.username });
-  res.json({ ciphertext: record.ciphertext, updatedAt: record.updatedAt });
+  res.json({ ciphertext: record.ciphertext, updatedAt: record.updatedAt, revision: record.revision || 1 });
 });
 
 app.post("/api/broadcast", requireAuth, requireDb, async (req, res) => {

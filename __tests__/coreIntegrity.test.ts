@@ -4,6 +4,15 @@
  * quote validation, navigation registry.
  */
 import { encryptPayload, decryptPayload, buildOwnerId } from "../src/services/pinCrypto";
+
+test("authenticated backup rejects modified ciphertext and unbounded KDF settings", () => {
+  const backup = encryptPayload({ app: "Asset Array", clients: [] }, "1357");
+  const envelope = JSON.parse(Buffer.from(backup.slice(4), "base64").toString("utf8"));
+  const pack = (value: unknown) => "AA2." + Buffer.from(JSON.stringify(value)).toString("base64");
+  const modified = { ...envelope, ct: (envelope.ct[0] === "A" ? "B" : "A") + envelope.ct.slice(1) };
+  expect(() => decryptPayload(pack(modified), "1357")).toThrow(/authenticate/);
+  expect(() => decryptPayload(pack({ ...envelope, iter: 1e9 }), "1357")).toThrow(/authenticate/);
+});
 import { validateQuoteSchema } from "../src/services/market/quoteValidator";
 import { TAB_REGISTRY, VISIBLE_TABS, MOBILE_TABS } from "../src/navigation/tabs";
 
@@ -12,7 +21,7 @@ describe("CORE INTEGRITY", () => {
     const pin = "1234";
     const payload = { clients: [{ id: "c1" }], n: 1 };
     const ct = encryptPayload(payload, pin);
-    expect(ct.startsWith("AA1.")).toBe(true);
+    expect(ct.startsWith("AA2.")).toBe(true);
     expect(decryptPayload(ct, pin)).toEqual(payload);
     expect(() => decryptPayload(ct, "wrong")).toThrow();
     expect(buildOwnerId(pin)).toHaveLength(24);

@@ -4,6 +4,7 @@ type PushOptions = {
   endpoint: string;
   ownerId: string;
   ciphertext: string;
+  expectedRevision: number;
   accessToken?: string | null;
   onUnauthorized?: () => Promise<string | null>;
 };
@@ -143,6 +144,7 @@ export async function pushPayload({
   endpoint,
   ownerId,
   ciphertext,
+  expectedRevision,
   accessToken,
   onUnauthorized,
 }: PushOptions) {
@@ -156,7 +158,7 @@ export async function pushPayload({
       body: JSON.stringify({
         ownerId,
         ciphertext,
-        updatedAt: new Date().toISOString(),
+        expectedRevision,
       }),
     },
     accessToken,
@@ -164,13 +166,16 @@ export async function pushPayload({
   );
 
   if (!response.ok) {
+    if (response.status === 409) {
+      throw new Error("The cloud backup changed. Review and restore the latest backup before retrying.");
+    }
     if (response.status === 401) {
       throw new Error("Session expired. Please login again.");
     }
     throw new Error("Cloud backup request was rejected by the server.");
   }
 
-  return response.json();
+  return response.json() as Promise<{ ownerId: string; revision: number; updatedAt: string }>;
 }
 
 export async function pullPayload({
@@ -180,7 +185,7 @@ export async function pullPayload({
   onUnauthorized,
 }: PullOptions) {
   const response = await authorizedFetch(
-    `${normalizeEndpoint(endpoint)}/api/sync/${ownerId}`,
+    `${normalizeEndpoint(endpoint)}/api/sync/${encodeURIComponent(ownerId)}`,
     { method: "GET" },
     accessToken,
     onUnauthorized
@@ -207,7 +212,7 @@ export async function pullPayload({
     throw new Error("Cloud restore request failed.");
   }
 
-  return response.json() as Promise<{ ciphertext: string; updatedAt: string }>;
+  return response.json() as Promise<{ ciphertext: string; updatedAt: string; revision: number }>;
 }
 
 export async function sendBroadcastCampaign({

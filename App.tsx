@@ -68,7 +68,6 @@ import { ClientOnboardingWizardModal } from "./src/components/modals/ClientOnboa
 import {
   AiResearchResult,
   AuthUser,
-  buildOwnerId,
   decryptPayload,
   encryptPayload,
   AiProviderState,
@@ -2209,7 +2208,7 @@ function AppContent() {
   }
 
   async function syncToCloud() {
-    if (!storedPin) {
+    if (!storedPin || !authSession || isSyncing) {
       return;
     }
 
@@ -2224,7 +2223,12 @@ function AppContent() {
       return;
     }
 
+    const generation = accountGeneration.current;
+    const revisionKey = scopedCacheKey("asset_array_backup_revision", cacheScope);
     try {
+      if (accountCacheScope(cloudSettings.endpoint, authSession.user) !== cacheScope) {
+        throw new Error("Sign in to this backend before saving a backup.");
+      }
       setIsSyncing(true);
       setSyncState("Pushing encrypted backup...");
       const accessToken = await refreshAccessTokenIfNeeded();
@@ -2236,6 +2240,9 @@ function AppContent() {
       const encryptedPayload = encryptPayload(
         {
           app: "Asset Array",
+          schemaVersion: 1,
+          ownerId: authSession.user.id,
+          firmId: authSession.user.firmId,
           ownerName: cloudSettings.ownerName.trim(),
           exportedAt: new Date().toISOString(),
           clients,
@@ -2244,13 +2251,18 @@ function AppContent() {
         storedPin
       );
 
-      await pushPayload({
+      const expectedRevision = parseStoredJson(await AsyncStorage.getItem(revisionKey), 0);
+      if (generation !== accountGeneration.current) return;
+      const saved = await pushPayload({
         endpoint: cloudSettings.endpoint,
-        ownerId: buildOwnerId(storedPin),
+        ownerId: authSession.user.id,
+        expectedRevision,
         ciphertext: encryptedPayload,
         accessToken,
         onUnauthorized: refreshAccessTokenIfNeeded,
       });
+      await AsyncStorage.setItem(revisionKey, JSON.stringify(saved.revision));
+      if (generation !== accountGeneration.current) return;
 
       setSyncState("Encrypted backup pushed");
       Alert.alert("Sync complete", "Encrypted client data has been pushed to cloud.");
@@ -2266,7 +2278,20 @@ function AppContent() {
   }
 
   async function restoreFromCloud() {
-    if (!storedPin) {
+    if (!storedPin || !authSession || isSyncing) return;
+    const generation = accountGeneration.current;
+    requestConfirm({
+      title: "Restore cloud backup",
+      message: "Replace this device’s client roster and market message with the cloud backup?",
+      confirmLabel: "Replace",
+      action: () => {
+        if (generation === accountGeneration.current) void restoreConfirmedBackup();
+      },
+    });
+  }
+
+  async function restoreConfirmedBackup() {
+    if (!storedPin || !authSession || isSyncing) {
       return;
     }
 
@@ -2283,6 +2308,9 @@ function AppContent() {
 
     const generation = accountGeneration.current;
     try {
+      if (accountCacheScope(cloudSettings.endpoint, authSession.user) !== cacheScope) {
+        throw new Error("Sign in to this backend before restoring a backup.");
+      }
       setIsSyncing(true);
       setSyncState("Pulling encrypted backup...");
       const accessToken = await refreshAccessTokenIfNeeded();
@@ -2293,13 +2321,17 @@ function AppContent() {
       }
       const payload = await pullPayload({
         endpoint: cloudSettings.endpoint,
-        ownerId: buildOwnerId(storedPin),
+        ownerId: authSession.user.id,
         accessToken,
         onUnauthorized: refreshAccessTokenIfNeeded,
       });
       if (generation !== accountGeneration.current) return;
 
       const decoded = decryptPayload<{
+        app?: string;
+        schemaVersion?: number;
+        ownerId?: string;
+        firmId?: string;
         clients?: Array<
           Client & {
             portfolio?: PortfolioHolding[];
@@ -2309,6 +2341,15 @@ function AppContent() {
         >;
         marketMessage?: string;
       }>(payload.ciphertext, storedPin);
+
+      if (decoded?.app !== "Asset Array" || !Array.isArray(decoded.clients) ||
+          decoded.clients.some((client) => !client || typeof client.id !== "string") ||
+          (decoded.schemaVersion !== undefined &&
+            (decoded.schemaVersion !== 1 || decoded.ownerId !== authSession.user.id ||
+              decoded.firmId !== authSession.user.firmId)) ||
+          !Number.isSafeInteger(payload.revision) || payload.revision < 0) {
+        throw new Error("This backup is invalid or belongs to another account.");
+      }
 
       const safeClients = filterSyntheticClients(
         Array.isArray(decoded?.clients)
@@ -2323,9 +2364,18 @@ function AppContent() {
           : []
       );
 
+      const revisionKey = scopedCacheKey("asset_array_backup_revision", cacheScope);
+      // Invalidate the prior write baseline until the restored roster is saved.
+      await AsyncStorage.removeItem(revisionKey);
+      if (generation !== accountGeneration.current) return;
+      await persistClients(safeClients, cacheScope);
+      const restoredMessage = typeof decoded.marketMessage === "string" ? decoded.marketMessage : defaultMessage;
+      await AsyncStorage.setItem(scopedCacheKey(MARKET_MESSAGE_KEY, cacheScope), restoredMessage);
+      await AsyncStorage.setItem(revisionKey, JSON.stringify(payload.revision));
+      if (generation !== accountGeneration.current) return;
       setClients(safeClients);
-      setMarketMessage(decoded?.marketMessage ?? defaultMessage);
-      setBroadcastMessage(decoded?.marketMessage ?? defaultMessage);
+      setMarketMessage(restoredMessage);
+      setBroadcastMessage(restoredMessage);
       setSelectedClientId(safeClients.length > 0 ? safeClients[0].id : null);
       setSyncState("Encrypted backup restored");
       Alert.alert("Restore complete", "Cloud backup has been restored to this device.");

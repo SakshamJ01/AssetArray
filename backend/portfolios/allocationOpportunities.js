@@ -33,8 +33,8 @@ function assessHoldingAllocation(portfolio) {
   });
 }
 
-async function readAllocationOpportunities(collection, firmId) {
-  const cursor = collection.find({ firmId }, {
+async function readAllocationOpportunities(collection, firmId, filters = {}) {
+  const cursor = collection.find({ ...filters, firmId }, {
     projection: { _id: 0, id: 1, "holdings.id": 1, "holdings.currentValue": 1, "holdings.targetWeight": 1 },
     maxTimeMS: 5000,
   });

@@ -11,7 +11,7 @@ const { PERMISSIONS } = require("../auth/rbac");
 const { auditLogger } = require("../audit/auditLogger");
 const { clientAccessFilter, validResourceId } = require("../auth/clientAccess");
 
-function createClientRouter(dbManager, commit) {
+function createClientRouter(dbManager, commit, access) {
   const router = express.Router();
   const mutableClientFields = new Set([
     "name", "email", "phone", "category", "riskProfile", "riskProfileScore",
@@ -83,6 +83,18 @@ function createClientRouter(dbManager, commit) {
       if (!clientData.name) {
         res.status(400).json({ error: "Client name is required." });
         return;
+      }
+      if (clientData.id !== undefined && !validResourceId(clientData.id)) {
+        return res.status(400).json({ error: "Invalid client ID." });
+      }
+      if (clientData.householdId != null && access) {
+        if (!validResourceId(clientData.householdId)) return res.status(400).json({ error: "Invalid household ID." });
+        const household = await dbManager.getCollection("households").findOne(
+          enforceTenantScope(req, { id: clientData.householdId }),
+        );
+        if (!household || !(await access.filterHouseholds(req, [household])).length) {
+          return res.status(404).json({ error: "Household not found." });
+        }
       }
 
       const newClient = ClientModel.sanitize(

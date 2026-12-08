@@ -12,6 +12,13 @@ function missingClient() {
   return Object.assign(new Error("Client not found."), { status: 404 });
 }
 
+function householdMemberIds(household) {
+  return [...new Set([
+    ...(household.memberClientIds ?? []),
+    ...(household.primaryClientId == null ? [] : [household.primaryClientId]),
+  ])];
+}
+
 function createClientAccess(dbManager) {
   function collection(name) {
     const result = dbManager.getCollection(name);
@@ -19,12 +26,12 @@ function createClientAccess(dbManager) {
     return result;
   }
 
-  async function check(req, clientId, links = {}) {
+  async function check(req, clientId, links = {}, session) {
     if (!validResourceId(clientId)) throw missingClient();
     const firmId = req.tenant.firmId;
     const client = await collection("clients").findOne(
       { firmId, id: clientId, ...clientAccessFilter(req) },
-      { projection: { id: 1, householdId: 1, assignedUserIds: 1, _id: 0 } },
+      { session, projection: { id: 1, householdId: 1, assignedUserIds: 1, _id: 0 } },
     );
     if (!client) throw missingClient();
     if (links.householdId != null && (!validResourceId(links.householdId) ||
@@ -62,17 +69,59 @@ function createClientAccess(dbManager) {
     if (!eligible) throw Object.assign(new Error("Assignee must be an active task writer with client access."), { status: 400 });
   }
 
-  async function checkExisting(req, record) {
+  async function checkExisting(req, record, session, message = "Record not found.") {
     if (normalizeRole(req.user.role) === ROLES.ADMIN) return;
     try {
-      await check(req, record.clientId);
+      await check(req, record.clientId, {}, session);
     } catch (error) {
       if (error.status !== 404) throw error;
-      throw Object.assign(new Error("Record not found."), { status: 404 });
+      throw Object.assign(new Error(message), { status: 404 });
     }
   }
 
-  return { check, checkExisting, scopeFilters, checkTaskAssignee };
+  async function filterHouseholds(req, households, session) {
+    if (normalizeRole(req.user.role) === ROLES.ADMIN || !households.length) return households;
+    const candidates = households.filter(household => validResourceId(household.id) &&
+      (household.memberClientIds == null || Array.isArray(household.memberClientIds)));
+    const explicitByHousehold = new Map(candidates.map(household => [household.id, householdMemberIds(household)]));
+    const clients = await collection("clients").find({
+      firmId: req.tenant.firmId,
+      $or: [
+        { householdId: { $in: candidates.map(household => household.id) } },
+        { id: { $in: [...new Set([...explicitByHousehold.values()].flat().filter(validResourceId))] } },
+      ],
+    }, { session, projection: { _id: 0, id: 1, householdId: 1, assignedUserIds: 1 } }).toArray();
+    const allowed = new Set();
+    const linked = new Map();
+    for (const client of clients) {
+      if (Array.isArray(client.assignedUserIds) && client.assignedUserIds.includes(req.user.id)) allowed.add(client.id);
+      if (!explicitByHousehold.has(client.householdId)) continue;
+      const members = linked.get(client.householdId) || [];
+      members.push(client.id);
+      linked.set(client.householdId, members);
+    }
+    return candidates.filter(household => {
+      const members = [...explicitByHousehold.get(household.id), ...(linked.get(household.id) || [])];
+      return members.length > 0 && members.every(id => allowed.has(id));
+    });
+  }
+
+  async function validateHouseholdMembers(req, household, session) {
+    const members = householdMemberIds(household);
+    if (!members.length) {
+      if (normalizeRole(req.user.role) !== ROLES.ADMIN) {
+        throw Object.assign(new Error("A household needs a client member."), { status: 400 });
+      }
+      return;
+    }
+    const matched = await collection("clients").countDocuments({
+      firmId: req.tenant.firmId, id: { $in: members }, ...clientAccessFilter(req),
+      $or: [{ householdId: null }, { householdId: household.id }],
+    }, { session });
+    if (matched !== members.length) throw Object.assign(new Error("Invalid household members."), { status: 400 });
+  }
+
+  return { check, checkExisting, scopeFilters, checkTaskAssignee, filterHouseholds, validateHouseholdMembers };
 }
 
 module.exports = { createClientAccess, clientAccessFilter, validResourceId };

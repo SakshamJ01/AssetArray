@@ -11,9 +11,9 @@ function createIngestionRouter(imports) {
       return res.status(400).json({ error: "Invalid client filter." });
     }
     try {
-      return res.json({ portfolios: await imports.listTargets(req.tenant.firmId, clientId) });
-    } catch {
-      return res.status(503).json({ error: "Import targets are unavailable." });
+      return res.json({ portfolios: await imports.listTargets(req.user, clientId) });
+    } catch (error) {
+      return res.status(error.status || 503).json({ error: error.status ? error.message : "Import targets are unavailable." });
     }
   });
 
@@ -23,9 +23,9 @@ function createIngestionRouter(imports) {
       return res.status(400).json({ error: "Select a server portfolio." });
     }
     try {
-      return res.json({ jobs: await imports.listJobs(req.tenant.firmId, portfolioId) });
-    } catch {
-      return res.status(503).json({ error: "Import history is unavailable." });
+      return res.json({ jobs: await imports.listJobs(req.user, portfolioId) });
+    } catch (error) {
+      return res.status(error.status || 503).json({ error: error.status ? error.message : "Import history is unavailable." });
     }
   });
 
@@ -40,10 +40,10 @@ function createIngestionRouter(imports) {
 
   router.get("/:id", requirePermission(PERMISSIONS.PORTFOLIO_READ), async (req, res) => {
     try {
-      const job = await imports.getJob(req.tenant.firmId, req.params.id);
+      const job = await imports.getJob(req.user, req.params.id);
       return job ? res.json(job) : res.status(404).json({ error: "Ingestion job not found." });
-    } catch {
-      return res.status(503).json({ error: "Ingestion storage is unavailable." });
+    } catch (error) {
+      return res.status(error.status || 503).json({ error: error.status ? error.message : "Ingestion storage is unavailable." });
     }
   });
 

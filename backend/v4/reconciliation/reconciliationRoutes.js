@@ -13,10 +13,10 @@ function createReconciliationRouter(imports) {
     }
     try {
       const filter = { ...(jobId ? { jobId } : {}), ...(status ? { status } : {}) };
-      const discrepancies = await imports.listDiscrepancies(req.tenant.firmId, filter);
+      const discrepancies = await imports.listDiscrepancies(req.user, filter);
       return res.json({ discrepancies, count: discrepancies.length });
-    } catch {
-      return res.status(503).json({ error: "Reconciliation storage is unavailable." });
+    } catch (error) {
+      return res.status(error.status || 503).json({ error: error.status ? error.message : "Reconciliation storage is unavailable." });
     }
   });
 

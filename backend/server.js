@@ -93,6 +93,8 @@ if (!Number.isSafeInteger(RATE_LIMIT_WINDOW_MS) || RATE_LIMIT_WINDOW_MS <= 0 ||
   throw new Error("Rate limit configuration must use positive integers.");
 }
 const dbManager = new DatabaseManager(MONGO_URI, MONGO_DB_NAME);
+const { createClientAccess } = require("./auth/clientAccess");
+const clientAccess = createClientAccess(dbManager);
 const gemini = GEMINI_API_KEY ? new GoogleGenAI({ apiKey: GEMINI_API_KEY }) : null;
 
 let isDbConnected = false;
@@ -1691,7 +1693,8 @@ app.post("/api/advisor/decisions", requireAuth, requirePermission(PERMISSIONS.DE
 app.get("/api/advisor/opportunities", requireAuth, requirePermission(PERMISSIONS.PORTFOLIO_READ), requireDb, async (req, res) => {
   try {
     const { firmId } = enforceTenantScope(req);
-    return res.json(await readAllocationOpportunities(dbManager.getCollection("portfolios"), firmId));
+    return res.json(await readAllocationOpportunities(dbManager.getCollection("portfolios"), firmId,
+      await clientAccess.scopeFilters(req, {})));
   } catch {
     return res.status(503).json({ ok: false, status: "UNAVAILABLE", error: "Allocation opportunities are unavailable." });
   }
@@ -1700,7 +1703,8 @@ app.get("/api/advisor/opportunities", requireAuth, requirePermission(PERMISSIONS
 app.get("/api/advisor/data-quality", requireAuth, requirePermission(PERMISSIONS.PORTFOLIO_READ), requireDb, async (req, res) => {
   try {
     const { firmId } = enforceTenantScope(req);
-    const metrics = await readPortfolioDataQuality(dbManager.getCollection("portfolios"), firmId);
+    const metrics = await readPortfolioDataQuality(dbManager.getCollection("portfolios"), firmId,
+      await clientAccess.scopeFilters(req, {}));
     return res.json(metrics);
   } catch {
     return res.status(503).json({ ok: false, status: "UNAVAILABLE", error: "Portfolio data quality is unavailable." });
@@ -1764,6 +1768,7 @@ const { createIngestionRouter } = require("./v4/ingestion/ingestionRoutes");
 const { createReconciliationRouter } = require("./v4/reconciliation/reconciliationRoutes");
 const { createImportService } = require("./v4/ingestion/importService");
 const statementImports = createImportService({
+  access: clientAccess,
   getDb: () => isDbConnected ? {
     jobs: dbManager.getCollection("statementImports"),
     discrepancies: dbManager.getCollection("statementDiscrepancies"),
@@ -1798,13 +1803,11 @@ const workflowReports = createWorkflowRepository(
   { idField: "reportId", sortField: "createdAt", versionField: "revision", initialVersion: 0, commit: auditedCommit },
 );
 const { createPortalRouter } = require("./v4/portal/portalRoutes");
-const { createClientAccess } = require("./auth/clientAccess");
-const clientAccess = createClientAccess(dbManager);
 
 app.use("/api/v4/firms", requireAuth, resolveTenant, createFirmRouter(dbManager));
 app.use("/api/v4/users", requireAuth, resolveTenant, createUserRouter(dbManager, TOKEN_SECRET));
-app.use("/api/v4/clients", requireAuth, resolveTenant, createClientRouter(dbManager, auditedCommit));
-app.use("/api/v4/households", requireAuth, resolveTenant, createHouseholdRouter(dbManager));
+app.use("/api/v4/clients", requireAuth, resolveTenant, createClientRouter(dbManager, auditedCommit, clientAccess));
+app.use("/api/v4/households", requireAuth, resolveTenant, createHouseholdRouter(dbManager, clientAccess, auditedCommit));
 app.use("/api/v4/portfolios", requireAuth, resolveTenant, createPortfolioRouter(dbManager, clientAccess));
 app.use("/api/v4/audit", requireAuth, resolveTenant, createAuditRouter());
 app.use("/api/v4/ingestion", requireAuth, resolveTenant, createIngestionRouter(statementImports));

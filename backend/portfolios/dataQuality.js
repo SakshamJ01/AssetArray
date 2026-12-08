@@ -6,8 +6,8 @@ function validAcquisitionDate(value) {
     new Date(calendarDate).toISOString().slice(0, 10) === value.slice(0, 10);
 }
 
-async function readPortfolioDataQuality(collection, firmId) {
-  const cursor = collection.find({ firmId }, {
+async function readPortfolioDataQuality(collection, firmId, filters = {}) {
+  const cursor = collection.find({ ...filters, firmId }, {
     projection: { _id: 0, "holdings.currentValue": 1, "holdings.acquisitionDate": 1, "holdings.acquiredAt": 1 },
     maxTimeMS: 5000,
   });

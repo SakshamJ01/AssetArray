@@ -5,7 +5,7 @@ function fail(status, message) {
   throw Object.assign(new Error(message), { status });
 }
 
-function createImportService({ getDb, commit }) {
+function createImportService({ getDb, commit, access }) {
   function stores() {
     const db = getDb();
     if (!db) fail(503, "Statement import storage is unavailable.");
@@ -17,6 +17,20 @@ function createImportService({ getDb, commit }) {
   });
   const portfolioVersion = row => Number.isSafeInteger(row.version) ? row.version : 0;
   const versionFilter = row => row.version === undefined ? { $exists: false } : row.version;
+  const context = user => ({ user, tenant: { firmId: user.firmId } });
+
+  async function getPortfolio(user, id, session) {
+    const portfolio = await stores().portfolios.findOne({ id, firmId: user.firmId }, { session });
+    if (!portfolio) fail(404, "Portfolio not found.");
+    await access?.checkExisting(context(user), portfolio, session, "Portfolio not found.");
+    return portfolio;
+  }
+
+  async function getJob(user, jobId, session) {
+    const job = await stores().jobs.findOne({ tenantId: user.firmId, jobId }, { session, projection: { _id: 0 } });
+    if (job) await access?.checkExisting(context(user), job, session, "Ingestion job not found.");
+    return job;
+  }
 
   async function stage(user, jobId, input) {
     const { rawInput, portfolioId, expectedVersion, sourceType, sourceName = sourceType } = input;
@@ -28,11 +42,11 @@ function createImportService({ getDb, commit }) {
         !Array.isArray(rawInput) || rawInput.length < 1 || rawInput.length > 500) {
       fail(400, "Supply a unique Idempotency-Key, a portfolio revision, and 1 to 500 mapped statement rows.");
     }
-    const { jobs, discrepancies, portfolios } = stores();
+    const { jobs, discrepancies } = stores();
     const scope = { tenantId: user.firmId, jobId };
     const fingerprint = statementFingerprint(input);
     const readExisting = async () => {
-      const existing = await jobs.findOne(scope, { projection: { _id: 0 } });
+      const existing = await getJob(user, jobId);
       if (existing && existing.provenance.fingerprint !== fingerprint) fail(409, "Import key already belongs to another request.");
       return existing;
     };
@@ -40,8 +54,7 @@ function createImportService({ getDb, commit }) {
     if (prior) return { job: prior, replayed: true };
     try {
       const job = await commit(async session => {
-        const portfolio = await portfolios.findOne({ id: portfolioId, firmId: user.firmId }, { session });
-        if (!portfolio) fail(404, "Portfolio not found.");
+        const portfolio = await getPortfolio(user, portfolioId, session);
         if (portfolioVersion(portfolio) !== expectedVersion) fail(409, "Portfolio changed. Review the latest revision.");
         if (!/^[A-Z]{3}$/.test(portfolio.currency ?? "") || !Array.isArray(portfolio.holdings) ||
             portfolio.holdings.some(holding => holding?.currency !== portfolio.currency)) {
@@ -88,7 +101,7 @@ function createImportService({ getDb, commit }) {
     const { jobs, discrepancies, portfolios } = stores();
     const scope = { tenantId: user.firmId, jobId };
     const result = await commit(async session => {
-      const job = await jobs.findOne(scope, { session, projection: { _id: 0 } });
+      const job = await getJob(user, jobId, session);
       if (!job) fail(404, "Ingestion job not found.");
       if (job.status === "COMPLETED") return false;
       if (job.status !== "PENDING_REVIEW") fail(409, "Only validated statement previews can be committed.");
@@ -99,7 +112,7 @@ function createImportService({ getDb, commit }) {
       const skipped = new Set(review.map(item => item.entity.symbol));
       const portfolioScope = { firmId: user.firmId, id: job.portfolioId };
       const portfolio = await portfolios.findOne(portfolioScope, { session });
-      if (!portfolio || portfolioVersion(portfolio) !== job.expectedVersion) {
+      if (!portfolio || portfolio.clientId !== job.clientId || portfolioVersion(portfolio) !== job.expectedVersion) {
         fail(409, "Portfolio changed after preview. Create a new preview before committing.");
       }
       const added = job.records.filter(holding => !skipped.has(holding.ticker)).map(holding => ({
@@ -127,16 +140,21 @@ function createImportService({ getDb, commit }) {
       clientId: job.clientId, portfolioId: job.portfolioId, committedVersion: job.committedVersion,
       addedCount: job.addedCount, skippedCount: job.skippedCount,
     }));
-    return result || jobs.findOne(scope, { projection: { _id: 0 } });
+    return result || getJob(user, jobId);
   }
 
   async function resolve(user, discrepancyId, note) {
     if (typeof note !== "string" || !note.trim() || note.length > 2000) fail(400, "A resolution note is required.");
     const { discrepancies } = stores();
     const scope = { tenantId: user.firmId, discrepancyId };
-    const updated = await commit(async session => {
+    const read = async session => {
       const existing = await discrepancies.findOne(scope, { session, projection: { _id: 0 } });
       if (!existing) fail(404, "Discrepancy not found.");
+      await access?.checkExisting(context(user), existing.entity || {}, session, "Discrepancy not found.");
+      return existing;
+    };
+    const updated = await commit(async session => {
+      const existing = await read(session);
       if (existing.status === "RESOLVED") return false;
       const changes = {
         status: "RESOLVED", resolution: "KEEP_EXISTING", resolutionNote: note.trim(),
@@ -148,14 +166,17 @@ function createImportService({ getDb, commit }) {
     }, row => event(user, "RECONCILIATION_RESOLVED", "DISCREPANCY", discrepancyId, {
       clientId: row.entity.clientId, jobId: row.jobId, portfolioId: row.entity.portfolioId, resolution: row.resolution,
     }));
-    return updated || discrepancies.findOne(scope, { projection: { _id: 0 } });
+    return updated || read();
   }
 
   return {
-    stage, apply, resolve,
-    async listTargets(firmId, clientId) {
+    stage, apply, resolve, getJob,
+    async listTargets(user, clientId) {
+      const { firmId } = user;
       const { portfolios, clients } = stores();
-      const candidates = await portfolios.find({ firmId, ...(clientId ? { clientId } : {}) }, {
+      const filters = clientId === undefined ? {} : { clientId };
+      const scoped = access ? await access.scopeFilters(context(user), filters) : filters;
+      const candidates = await portfolios.find({ ...scoped, firmId }, {
         projection: { _id: 0, id: 1, clientId: 1, currency: 1, version: 1 },
       }).sort({ clientId: 1, id: 1 }).limit(200).toArray();
       const clientIds = [...new Set(candidates.map(row => row.clientId).filter(id => typeof id === "string"))];
@@ -168,13 +189,22 @@ function createImportService({ getDb, commit }) {
         ...row, clientName: byId.get(row.clientId), version: portfolioVersion(row),
       }));
     },
-    listJobs: (tenantId, portfolioId) => stores().jobs.find({ tenantId, portfolioId }, {
-      projection: { _id: 0, jobId: 1, status: 1, startedAt: 1, recordCounts: 1 },
-    }).sort({ startedAt: -1, jobId: -1 }).limit(20).toArray(),
-    getJob: (tenantId, jobId) => stores().jobs.findOne({ tenantId, jobId }, { projection: { _id: 0 } }),
-    listDiscrepancies: (tenantId, filter) => stores().discrepancies
-      .find({ ...filter, tenantId }, { projection: { _id: 0 } })
-      .sort({ detectedAt: -1, discrepancyId: 1 }).limit(filter.jobId ? 500 : 100).toArray(),
+    async listJobs(user, portfolioId) {
+      const portfolio = await getPortfolio(user, portfolioId);
+      return stores().jobs.find({ tenantId: user.firmId, portfolioId, clientId: portfolio.clientId }, {
+        projection: { _id: 0, jobId: 1, status: 1, startedAt: 1, recordCounts: 1 },
+      }).sort({ startedAt: -1, jobId: -1 }).limit(20).toArray();
+    },
+    async listDiscrepancies(user, filter) {
+      const job = filter.jobId ? await getJob(user, filter.jobId) : null;
+      if (filter.jobId && !job) fail(404, "Ingestion job not found.");
+      const { clientId } = !job && access ? await access.scopeFilters(context(user), {}) : {};
+      return stores().discrepancies.find({
+        ...filter, tenantId: user.firmId,
+        ...(job ? { "entity.portfolioId": job.portfolioId, "entity.clientId": job.clientId }
+          : clientId !== undefined ? { "entity.clientId": clientId } : {}),
+      }, { projection: { _id: 0 } }).sort({ detectedAt: -1, discrepancyId: 1 }).limit(filter.jobId ? 500 : 100).toArray();
+    },
   };
 }
 

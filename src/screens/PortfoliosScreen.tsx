@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import { Pressable, ScrollView, Text, useWindowDimensions, View } from "react-native";
 import { AppTheme } from "../theme";
-import { PerformanceChart, Sparkline, HoldingsTreemap, NO_TRAJECTORY } from "../components/charts";
+import { PerformanceChart, HoldingsTreemap, NO_TRAJECTORY } from "../components/charts";
 import { RebalanceModal } from "../components/modals/RebalanceModal";
 import { StressTestModal } from "../components/modals/StressTestModal";
 import { StatementImportModal } from "../components/modals/StatementImportModal";
@@ -733,12 +733,6 @@ export const PortfoliosScreen: React.FC<PortfoliosScreenProps> = React.memo(({
                       {item.returnPct.toFixed(1)}% | {currencyDisplay(`${item.gainLoss}`)}
                     </Text>
                   </View>
-                  <Sparkline
-                    data={[95, 96, 95.8, 98.2, 97.5, 100 + Math.max(1, item.returnPct)]}
-                    color="#10B981"
-                    width={56}
-                    height={22}
-                  />
                 </View>
               ))
             )}
@@ -776,12 +770,6 @@ export const PortfoliosScreen: React.FC<PortfoliosScreenProps> = React.memo(({
                       {item.returnPct.toFixed(1)}% | {currencyDisplay(`${item.gainLoss}`)}
                     </Text>
                   </View>
-                  <Sparkline
-                    data={[105, 103, 104, 101.5, 100.8, 100 + item.returnPct]}
-                    color="#EF4444"
-                    width={56}
-                    height={22}
-                  />
                 </View>
               ))
             )}

@@ -48,6 +48,9 @@ jobs:
           EXPO_PUBLIC_OPENROUTER_API_KEY: synthetic-openrouter-provider-canary
           EXPO_PUBLIC_GEMINI_API_KEY: synthetic-gemini-provider-canary
 
+      - name: Build Android JavaScript Bundle
+        run: npx expo export --platform android --output-dir "$RUNNER_TEMP/assetarray-android"
+
       - name: Run Unit Tests
         run: npm test
 

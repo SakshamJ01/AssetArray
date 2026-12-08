@@ -32,15 +32,18 @@ jobs:
         run: npm ci
 
       - name: TypeScript Typecheck
+        id: typecheck
         run: npm run typecheck
 
       - name: Build Isolated Staging Web Bundle
+        id: staging_build
         run: npm run build:web
         env:
           EXPO_PUBLIC_ASSETARRAY_STAGING_WEB: https://assetarray-ci-web.example.invalid
           EXPO_PUBLIC_ASSETARRAY_STAGING_API: https://assetarray-ci-api.example.invalid
 
       - name: Build Web Production Bundle
+        id: web_build
         run: |
           npm run build:web
           node -e "const fs = require('node:fs'); const { web } = require('./dist/release.json'); if (web.stagingGateway || web.entryScripts.some(entry => fs.readFileSync('dist' + entry.url).includes('assetarray-ci-api.example.invalid'))) throw new Error('Production web assets contain staging configuration.');"
@@ -50,6 +53,7 @@ jobs:
           EXPO_PUBLIC_GEMINI_API_KEY: synthetic-gemini-provider-canary
 
       - name: Scan Bundle for Private Credentials
+        id: secret_scan
         run: node scripts/check-web-secrets.js
         env:
           EXPO_PUBLIC_FINNHUB_API_KEY: synthetic-financial-provider-canary
@@ -57,12 +61,15 @@ jobs:
           EXPO_PUBLIC_GEMINI_API_KEY: synthetic-gemini-provider-canary
 
       - name: Build Android JavaScript Bundle
+        id: android_bundle
         run: npx expo export --platform android --output-dir "$RUNNER_TEMP/assetarray-android"
 
       - name: Run Unit Tests
-        run: npm test
+        id: unit_tests
+        run: npm test -- --json --outputFile "$RUNNER_TEMP/assetarray-jest.json"
 
       - name: Backend Syntax Check
+        id: backend_syntax
         working-directory: ./backend
         run: npm run check
 
@@ -70,15 +77,30 @@ jobs:
         run: docker run --detach --name assetarray-ci-mongo --publish 127.0.0.1:27017:27017 mongo:8.0 --replSet assetarray-ci
 
       - name: Verify Release Revision, Durable Writes, and Database Recovery
+        id: release_smoke
         run: node scripts/smoke-release.js "$GITHUB_SHA"
         env:
           ASSETARRAY_VERIFY_NEGATIVES: '1'
           ASSETARRAY_VERIFY_RECOVERY: '1'
           ASSETARRAY_MONGO_TOOLS_CONTAINER: assetarray-ci-mongo
 
+      - name: Record Isolated CI Evidence
+        run: |
+          printf '%s\n' "$ASSETARRAY_STEP_OUTCOMES" > "$RUNNER_TEMP/assetarray-step-outcomes.json"
+          node scripts/write-ci-evidence.js dist/release.json "$RUNNER_TEMP/assetarray-jest.json" "$RUNNER_TEMP/assetarray-step-outcomes.json" "$RUNNER_TEMP/verification-evidence.json"
+        env:
+          ASSETARRAY_STEP_OUTCOMES: ${{ toJSON(steps) }}
+
       - name: Upload Verified Release Manifest
         uses: actions/upload-artifact@v4
         with:
           name: assetarray-release-manifest
           path: dist/release.json
+          if-no-files-found: error
+
+      - name: Upload Isolated CI Evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: assetarray-verification-evidence
+          path: ${{ runner.temp }}/verification-evidence.json
           if-no-files-found: error

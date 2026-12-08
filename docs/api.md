@@ -1,5 +1,7 @@
 # AssetArray v3.1 REST API Specification
 
+> Historical v3.1 API reference. For the repair's current readiness, authentication, and workflow checks, see the [staging runbook](assetarray-staging-verification.md).
+
 ## Base URL
 - Production: `https://assetarray.onrender.com`
 - Local Development: `http://localhost:5000`

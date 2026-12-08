@@ -1,4 +1,7 @@
 # ASSETARRAY — TRUE BROWSER E2E EVIDENCE & FINAL AUDIT REPORT
+
+> Historical September 2026 browser audit. See the [release verification record](release-verification.md) for current test coverage and device limitations.
+
 **Document Version:** 3.3.1 (Post-E2E Browser Verification Gate)  
 **Date of Audit:** September 06, 2026  
 **Evaluation Level:** **LEVEL 1 (Direct Native Browser Execution & Screenshots)**  

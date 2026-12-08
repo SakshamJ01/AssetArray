@@ -1,5 +1,7 @@
 # AI Live Production Verification — Asset Array
 
+> Historical provider and environment check for the date and commit recorded below. See the [release verification record](../../release-verification.md) for current provider verification status.
+
 **Status: `AI LIVE VERIFIED`**
 
 - **Date:** 2026-09-19 (UTC 17:48) · committed 2026-09-20

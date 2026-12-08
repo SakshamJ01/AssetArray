@@ -1,5 +1,7 @@
 # AssetArray V4.0 — Public Launch Candidate Verification Report
 
+> Historical September 2026 candidate gate. See the [release verification record](../../release-verification.md) for the gate that applies to the current repair.
+
 ## 1. Executive Summary & Final Verdict
 - **Date**: 17 September 2026
 - **Release Target**: AssetArray V4.0 Public Launch Candidate

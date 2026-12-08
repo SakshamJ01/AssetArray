@@ -1,5 +1,7 @@
 # AssetArray Final Verification & Quality Assurance Report
 
+> Historical audit of the September 2026 release family. For current test and deployment evidence, see the [release verification record](../release-verification.md).
+
 **Release Family:** 3.3.x (Version 3.3.1)  
 **Branch:** `main`  
 **Live Production Web App:** [https://asset-array.web.app](https://asset-array.web.app/)  

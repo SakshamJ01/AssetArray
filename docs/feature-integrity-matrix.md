@@ -1,5 +1,7 @@
 # AssetArray — Feature Integrity Matrix
 
+> Historical feature inventory with later annotations. For the currently tested revision, supported workflows, and release limitations, use the [release verification record](release-verification.md).
+
 | Feature | UI Entry | Handler | Service | API Endpoint | Persistence | Data Source | Runtime Test | Current Status | Remaining Issue |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Advisor Command Center** | `DashboardScreen.tsx` | `loadSummaryMetrics()` | `services/advisor/prioritization.ts` | `GET /api/advisor/summary`, `GET /api/advisor/tasks` | MongoDB + local fallback | Real client holdings + tasks | `advisorCommandCenter.test.ts` | **REAL** | Summary endpoint previously returned hardcoded `goalWarnings: 2` & `taxOpportunities: 3` |

@@ -5,6 +5,8 @@
 **Starting revision:** `86f3d2a`
 **Status:** The repair branch is on GitHub. Local verification includes a live MongoDB restart and session revocation check. Hosted staging and release gates remain open.
 
+Use the [release verification record](release-verification.md) for tested revisions, evidence sources, and the limits of each environment. Historical reports retain the findings from their original release windows.
+
 ## R0 — Baseline
 
 - Starting checkout was clean at `86f3d2a` on `main`.
@@ -63,7 +65,7 @@ The statuses below describe the code and evidence in this branch. Hosted verific
 | AA-36–39 | Mock-backed portal and unsafe report sharing are quarantined. Direct portal URLs on the web now display the unavailable state without mounting the investor workspace or selecting cached clients. Internal reports persist with versioned approval and identify their inputs as advisor-supplied. The activity timeline reads authorized workflow events. Tax opportunities, verified report calculations, client projections, durable sharing, and investor actions remain open. |
 | AA-40–44 | OpenRouter and Finnhub credentials stay server-side. Finnhub uses the authenticated backend with validated USD listings, provider timestamps, deduplicated cached reads, and a shared upstream quota. Browser bundle scans and live local HTTP tests against a synthetic upstream passed; provider entitlement and staging credentials remain unverified. AI free text, other AI routes, availability, and Ollama local mode remain open. |
 | AA-45–51 | The quote viewer is read-only and synthetic market fallback requires explicit demo mode. The desktop CSV and TSV importer explicitly selects a server portfolio, resumes saved previews, and presents conflicts before committing. V4 rejects stale revisions and appends new holdings in the same transaction as the audit event. Account Aggregator and custodian feeds are unavailable in the live desk. Broker order simulations run locally and label their fills. Connecting local portfolio totals to canonical holdings and the other market, finance, integration, and delivery checks remain open. |
-| AA-52–56 | Build and readiness endpoints carry the release revision and schema/feature contract. The deployed-release verifier checks the actual web entry assets and database readiness. CI scans for browser bundle secrets and verifies audited task persistence after restart. The local recovery rehearsal restores a MongoDB archive to a separate database, verifies audit continuity, and can boot an earlier verified release against the restored copy. App decomposition, broad device QA, the hosted recovery and rollback rehearsal, and historical verification claims remain open. |
+| AA-52–56 | Build and readiness endpoints carry the release revision and schema/feature contract. The deployed-release verifier checks web entry assets and database readiness. CI records scoped build and test evidence for its checkout. The local recovery rehearsal restored an archive to a separate database, verified audit continuity, and booted an earlier verified release. The README links current evidence and dated verification reports are labelled historical. App decomposition, physical-device QA, and hosted recovery and rollback remain open. |
 
 **Deployment decision:** do not deploy this branch. The blueprint requires all applicable P0s closed and recovery, staging, and release evidence accepted first.
 

@@ -1,5 +1,7 @@
 # AssetArray V4.0 — Post-Remediation Final Beta Gate
 
+> Historical gate for the beta revision recorded below. See the [release verification record](../../release-verification.md) for current evidence.
+
 **Gate Date:** September 19, 2026
 **Deployed Commit:** `5439e4b85c11f432ddd6631d2d738d2ff471e37a`
 **Prior Phase:** `TEST_DATA_REMEDIATION.md`

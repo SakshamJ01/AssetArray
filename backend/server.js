@@ -8,13 +8,17 @@ require("dotenv").config({ quiet: true });
 const app = express();
 const port = process.env.PORT || 4000;
 
-const MONGO_URI = process.env.MONGO_URI || "mongodb://127.0.0.1:27017";
+const MONGO_URI = process.env.MONGO_URI || process.env.MONGODB_URI || "mongodb://127.0.0.1:27017";
 const MONGO_DB_NAME = process.env.MONGO_DB_NAME || "asset_array";
 const AUTH_REQUIRED = process.env.AUTH_REQUIRED !== "false";
 const IS_PRODUCTION = process.env.NODE_ENV === "production";
 
-const DEFAULT_DEV_TOKEN_SECRET = "asset-array-dev-secret-change-in-production";
-const DEFAULT_DEV_REFRESH_SECRET = "asset-array-dev-refresh-secret-change-in-production";
+const { validateEnv, DEFAULT_DEV_TOKEN_SECRET, DEFAULT_DEV_REFRESH_SECRET } = require("./config/env");
+const { createExpiringBuckets, createRateLimiter } = require("./auth/expiringBuckets");
+const securityConfig = validateEnv({ strict: IS_PRODUCTION });
+if (!securityConfig.isValid) {
+  throw new Error(`Production config invalid: ${securityConfig.errors.join(" ")}`);
+}
 const DEFAULT_PROD_CORS = "https://asset-array.web.app,https://asset-array.firebaseapp.com,https://assetarray.onrender.com";
 const DEFAULT_DEV_CORS = "https://asset-array.web.app,https://asset-array.firebaseapp.com,https://assetarray.onrender.com,http://localhost:8081,http://localhost:3000,http://localhost:4000";
 
@@ -28,15 +32,8 @@ if (!CORS_ORIGIN || (IS_PRODUCTION && CORS_ORIGIN === "*")) {
   }
 }
 
-let TOKEN_SECRET = process.env.TOKEN_SECRET;
-if (!TOKEN_SECRET || (IS_PRODUCTION && TOKEN_SECRET === DEFAULT_DEV_TOKEN_SECRET)) {
-  TOKEN_SECRET = IS_PRODUCTION ? crypto.randomBytes(32).toString("hex") : DEFAULT_DEV_TOKEN_SECRET;
-}
-
-let REFRESH_SECRET = process.env.REFRESH_SECRET;
-if (!REFRESH_SECRET || (IS_PRODUCTION && REFRESH_SECRET === DEFAULT_DEV_REFRESH_SECRET)) {
-  REFRESH_SECRET = IS_PRODUCTION ? crypto.randomBytes(32).toString("hex") : DEFAULT_DEV_REFRESH_SECRET;
-}
+const TOKEN_SECRET = process.env.TOKEN_SECRET || DEFAULT_DEV_TOKEN_SECRET;
+const REFRESH_SECRET = process.env.REFRESH_SECRET || DEFAULT_DEV_REFRESH_SECRET;
 
 const ACCESS_TOKEN_TTL_SECONDS = Number(process.env.ACCESS_TOKEN_TTL_SECONDS || 15 * 60);
 const REFRESH_TOKEN_TTL_SECONDS = Number(process.env.REFRESH_TOKEN_TTL_SECONDS || 30 * 24 * 60 * 60);
@@ -44,6 +41,10 @@ const RATE_LIMIT_WINDOW_MS = Number(process.env.RATE_LIMIT_WINDOW_MS || 60_000);
 const RATE_LIMIT_MAX = Number(process.env.RATE_LIMIT_MAX || 120);
 const AUTH_MAX_FAILURES = Number(process.env.AUTH_MAX_FAILURES || 5);
 const AUTH_LOCK_WINDOW_MS = Number(process.env.AUTH_LOCK_WINDOW_MS || 15 * 60_000);
+if (!Number.isSafeInteger(AUTH_MAX_FAILURES) || AUTH_MAX_FAILURES <= 0 ||
+    !Number.isSafeInteger(AUTH_LOCK_WINDOW_MS) || AUTH_LOCK_WINDOW_MS <= 0) {
+  throw new Error("Auth lock configuration must use positive integers.");
+}
 const GEMINI_API_KEY = process.env.GEMINI_API_KEY || "";
 const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-2.5-flash";
 const OPENAI_API_KEY = process.env.OPENAI_API_KEY || "";
@@ -77,8 +78,8 @@ const { createPortfolioRouter } = require("./portfolios/portfolioRoutes");
 const { createPortfolioAnalyticsRouter } = require("./portfolios/portfolioAnalyticsRoutes");
 const { createAuditRouter } = require("./audit/auditRoutes");
 
-const rateLimitMap = new Map();
-const authAttemptMap = new Map();
+const checkRequestRate = createRateLimiter({ windowMs: RATE_LIMIT_WINDOW_MS, limit: RATE_LIMIT_MAX });
+const authAttemptMap = createExpiringBuckets({ capacity: 10000, sweepIntervalMs: 1000 });
 const dbManager = new DatabaseManager(MONGO_URI, MONGO_DB_NAME);
 const gemini = GEMINI_API_KEY ? new GoogleGenAI({ apiKey: GEMINI_API_KEY }) : null;
 
@@ -382,10 +383,6 @@ function getAuthAttemptState(req, username) {
     return { key, count: 0, lockedUntil: 0 };
   }
 
-  if (current.lockedUntil && current.lockedUntil < Date.now()) {
-    authAttemptMap.delete(key);
-    return { key, count: 0, lockedUntil: 0 };
-  }
 
   return { key, ...current };
 }
@@ -400,6 +397,7 @@ function recordAuthFailure(req, username) {
   authAttemptMap.set(key, {
     count: nextCount,
     lockedUntil,
+    expiresAt: lockedUntil || Date.now() + AUTH_LOCK_WINDOW_MS,
   });
 
   return { count: nextCount, lockedUntil };
@@ -407,37 +405,6 @@ function recordAuthFailure(req, username) {
 
 function clearAuthFailures(req, username) {
   authAttemptMap.delete(getAuthAttemptKey(req, username));
-}
-
-function validateStartupSecurity() {
-  // Centralized env validation (backend/config/env.js is authoritative).
-  try {
-    const { validateEnv } = require("./config/env");
-    const result = validateEnv({ strict: true });
-    if (IS_PRODUCTION && AUTH_REQUIRED && result.errors.length > 0) {
-      throw new Error(`Production config invalid: ${result.errors.join(" ")}`);
-    }
-    return;
-  } catch (e) {
-    if (e && e.message && e.message.startsWith("Production config invalid")) throw e;
-    // Fallback to inline checks if config module unavailable.
-  }
-  const usingDefaultTokenSecret =
-    TOKEN_SECRET === "asset-array-dev-secret-change-in-production";
-  const usingDefaultRefreshSecret =
-    REFRESH_SECRET === "asset-array-dev-refresh-secret-change-in-production";
-  const usingDefaultAdminPassword =
-    (process.env.ADMIN_PASSWORD || "ChangeMeNow123!") === "ChangeMeNow123!";
-
-  if (IS_PRODUCTION && AUTH_REQUIRED) {
-    if (usingDefaultTokenSecret || usingDefaultRefreshSecret) {
-      throw new Error("Production auth cannot start with default token secrets.");
-    }
-
-    if (usingDefaultAdminPassword) {
-      throw new Error("Production auth cannot start with the default admin password.");
-    }
-  }
 }
 
 async function buildTokens(user) {
@@ -471,13 +438,10 @@ async function buildTokens(user) {
 }
 
 function rateLimiter(req, res, next) {
-  const ip = req.ip || req.socket.remoteAddress || "unknown";
-  const bucketKey = `${ip}:${Math.floor(Date.now() / RATE_LIMIT_WINDOW_MS)}`;
-  const count = rateLimitMap.get(bucketKey) || 0;
-  rateLimitMap.set(bucketKey, count + 1);
-  if (count + 1 > RATE_LIMIT_MAX) {
-    res.status(429).json({ error: "Too many requests. Try again shortly." });
-    return;
+  const result = checkRequestRate(getClientIp(req));
+  if (!result.allowed) {
+    res.setHeader("Retry-After", String(result.retryAfter));
+    return res.status(429).json({ error: "Too many requests. Try again shortly." });
   }
   next();
 }
@@ -540,7 +504,6 @@ function requireDb(_req, res, next) {
 }
 
 async function initMongo() {
-  validateStartupSecurity();
   if (isDbConnected || isConnecting) return;
   isConnecting = true;
 
@@ -664,12 +627,20 @@ app.get("/api/health", (_req, res) => {
 app.post("/api/auth/login", requireDb, async (req, res) => {
   try {
     const { username, password } = req.body || {};
-    if (!username || !password) {
+    if (typeof username !== "string" || !username.trim() || username.length > 254 ||
+        typeof password !== "string" || !password || password.length > 1024) {
       res.status(400).json({ error: "username and password are required." });
       return;
     }
     const attemptState = getAuthAttemptState(req, username);
+    if (!attemptState.expiresAt && !authAttemptMap.set(attemptState.key, {
+      count: 0, lockedUntil: 0, expiresAt: Date.now() + AUTH_LOCK_WINDOW_MS,
+    })) {
+      res.setHeader("Retry-After", String(Math.ceil(AUTH_LOCK_WINDOW_MS / 1000)));
+      return res.status(429).json({ error: "Too many login attempts. Try again later." });
+    }
     if (attemptState.lockedUntil && attemptState.lockedUntil > Date.now()) {
+      res.setHeader("Retry-After", String(Math.max(1, Math.ceil((attemptState.lockedUntil - Date.now()) / 1000))));
       await audit("auth.login_locked", {
         username,
         ip: getClientIp(req),
@@ -1748,43 +1719,12 @@ app.post("/api/advisor/decisions", requireAuth, async (req, res) => {
   }
 });
 
-// 5. Advisor Opportunities Endpoint
-app.get("/api/advisor/opportunities", requireAuth, (req, res) => {
-  res.json({
-    ok: true,
-    methodologyVersion: "opp-engine-v3.3",
-    opportunities: [
-      {
-        id: "opp_statutory_tax_harvest",
-        type: "TAX_HARVESTING",
-        title: "Capital Loss Harvesting Window",
-        description: "Unrealized capital losses available to offset realized gains under Section 70/74.",
-        potentialBenefit: "Estimated statutory tax impact on capital gains",
-        priorityScore: 78,
-      },
-      {
-        id: "opp_target_rebalance",
-        type: "REBALANCING_DRIFT",
-        title: "Target Asset Allocation Drift",
-        description: "Equity allocation drifted from investment policy benchmark.",
-        potentialBenefit: "Re-align risk-return profile to mandate",
-        priorityScore: 72,
-      },
-    ],
-  });
-});
-
-// 6. Data Quality Endpoint
-app.get("/api/advisor/data-quality", requireAuth, (req, res) => {
-  res.json({
-    ok: true,
-    overallScore: 88,
-    portfolioDataCompletenessPct: 92,
-    taxLotAcquisitionDateCoveragePct: 78,
-    historicalNavCoveragePct: 82,
-    benchmarkCoveragePct: 96,
-    missingItemsCount: 3,
-    asOfDate: new Date().toISOString(),
+// Legacy metrics have no verified source in these endpoints.
+app.get(["/api/advisor/opportunities", "/api/advisor/data-quality"], requireAuth, (_req, res) => {
+  res.status(503).json({
+    ok: false,
+    status: "UNAVAILABLE",
+    error: "Verified advisor metrics are unavailable.",
   });
 });
 

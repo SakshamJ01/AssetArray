@@ -29,12 +29,16 @@ function validateEnv({ strict = process.env.NODE_ENV === "production" } = {}) {
   const ADMIN_PASSWORD = get("ADMIN_PASSWORD", DEFAULT_ADMIN_PASSWORD);
   const ADMIN_USERNAME = (get("ADMIN_USERNAME", "admin").trim() || "admin");
 
-  if (IS_PRODUCTION && AUTH_REQUIRED) {
-    if (!TOKEN_SECRET || TOKEN_SECRET === DEFAULT_DEV_TOKEN_SECRET || TOKEN_SECRET.length < 32) {
+  if (IS_PRODUCTION) {
+    if (!AUTH_REQUIRED) errors.push("AUTH_REQUIRED cannot be disabled in production.");
+    if (TOKEN_SECRET === DEFAULT_DEV_TOKEN_SECRET || TOKEN_SECRET.trim().length < 32) {
       errors.push("TOKEN_SECRET must be set to a strong random value in production.");
     }
-    if (!REFRESH_SECRET || REFRESH_SECRET === DEFAULT_DEV_REFRESH_SECRET || REFRESH_SECRET.length < 32) {
+    if (REFRESH_SECRET === DEFAULT_DEV_REFRESH_SECRET || REFRESH_SECRET.trim().length < 32) {
       errors.push("REFRESH_SECRET must be set to a strong random value in production.");
+    }
+    if (TOKEN_SECRET && TOKEN_SECRET === REFRESH_SECRET) {
+      errors.push("TOKEN_SECRET and REFRESH_SECRET must be distinct in production.");
     }
     if (!MONGO_URI) {
       errors.push("MONGO_URI (or MONGODB_URI) is required in production.");

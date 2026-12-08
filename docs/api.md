@@ -222,3 +222,9 @@ Acquisition date is optional in `YYYY-MM-DD` form. Rows with unmapped fields, du
 After the application requests that a messaging app open a draft, it records the request with `POST /api/broadcast/:campaignId/recipients/:deliveryId/handoff`. Only the campaign creator in the authenticated firm can record the request. A retry returns the same state. Preparation and handoff records commit with audit events and require a transaction-capable database.
 
 `GET /api/broadcast/history` requires `broadcast:read` and returns recent campaigns from the authenticated firm, with a default limit of 10 and a maximum of 25. The response counts recipients prepared and recipients with a handoff request. Administrators, advisors, and operations staff have broadcast permissions. Older records without a verified firm assignment stay out of history. Legacy `queued` records map to prepared counts. The `sentCount` and `deliveredCount` fields are `null` because the app has no provider confirmation.
+
+## Bond terms
+
+`POST /api/v4/portfolios` and `PUT /api/v4/portfolios/:id/holdings` accept a `fixedIncomeTerms` object on holdings with `assetClass: "Bonds"`. A version-checked holdings update that omits the object preserves the stored terms for the same holding ID. Explicit `null` clears them. A legacy bond without terms returns `status: "UNKNOWN"`, null maturity and coupon rate, and an empty schedule.
+
+Recorded terms require a source reference. An advisor can mark the source `VERIFIED` by recording the verification date. Instrument dates and explicit payment or record dates use calendar `YYYY-MM-DD` in the specified time zone. The coupon rate uses an exact percentage string such as `"7.125"`. A coupon entry keeps its ID across edits and has an `EXPECTED`, `CONFIRMED`, or `CANCELLED` schedule state. Confirmation requires verified terms and describes the scheduled date. The schedule and maturity remain independent of actual payment or redemption.

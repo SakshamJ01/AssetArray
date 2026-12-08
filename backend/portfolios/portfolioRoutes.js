@@ -6,9 +6,29 @@
 const express = require("express");
 const crypto = require("crypto");
 const { PortfolioModel } = require("./portfolioModel");
+const { normalizeFixedIncomeTerms } = require("./fixedIncomeTerms");
 const { requirePermission, enforceTenantScope } = require("../auth/middleware");
 const { PERMISSIONS } = require("../auth/rbac");
 const { auditLogger } = require("../audit/auditLogger");
+
+function holdingsForWrite(holdings, previous = []) {
+  const byId = new Map(previous.filter(Boolean).map(holding => [holding.id, holding]));
+  return holdings.map(holding => {
+    if (!holding || typeof holding !== "object" || Array.isArray(holding)) {
+      throw Object.assign(new Error("Each holding must be an object."), { code: "INVALID_FIXED_INCOME_TERMS" });
+    }
+    if (holding.assetClass !== "Bonds") {
+      if (holding.fixedIncomeTerms != null) {
+        throw Object.assign(new Error("Fixed-income terms can only be supplied for Bonds."), { code: "INVALID_FIXED_INCOME_TERMS" });
+      }
+      return holding;
+    }
+    if (Object.hasOwn(holding, "fixedIncomeTerms")) {
+      return { ...holding, fixedIncomeTerms: normalizeFixedIncomeTerms(holding.fixedIncomeTerms) };
+    }
+    return { ...holding, fixedIncomeTerms: byId.get(holding.id)?.fixedIncomeTerms };
+  });
+}
 
 function createPortfolioRouter(dbManager) {
   const router = express.Router();
@@ -69,6 +89,7 @@ function createPortfolioRouter(dbManager) {
         {
           ...data,
           id: data.id || `port_${Date.now()}_${crypto.randomUUID().substring(0, 6)}`,
+          holdings: Array.isArray(data.holdings) ? holdingsForWrite(data.holdings) : [],
         },
         req.tenant.firmId
       );
@@ -89,6 +110,7 @@ function createPortfolioRouter(dbManager) {
 
       res.status(201).json({ ok: true, portfolio: PortfolioModel.toPublic(newPortfolio) });
     } catch (err) {
+      if (err.code === "INVALID_FIXED_INCOME_TERMS") return res.status(400).json({ error: err.message });
       res.status(500).json({ error: "Failed to create portfolio." });
     }
   });
@@ -120,11 +142,7 @@ function createPortfolioRouter(dbManager) {
         res.status(409).json({ error: "Portfolio changed. Reload and retry with the current version." });
         return;
       }
-      const { holdings } = body;
-      if (holdings.some((holding) => !holding || typeof holding !== "object" || Array.isArray(holding))) {
-        res.status(400).json({ error: "Each holding must be an object." });
-        return;
-      }
+      const holdings = holdingsForWrite(body.holdings, Array.isArray(current.holdings) ? current.holdings : []);
       const updated = PortfolioModel.sanitize(
         {
           ...current,
@@ -161,6 +179,7 @@ function createPortfolioRouter(dbManager) {
 
       res.json({ ok: true, portfolio: PortfolioModel.toPublic(updated) });
     } catch (err) {
+      if (err.code === "INVALID_FIXED_INCOME_TERMS") return res.status(400).json({ error: err.message });
       res.status(500).json({ error: "Failed to update portfolio holdings." });
     }
   });

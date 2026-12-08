@@ -2383,14 +2383,18 @@ function AppContent() {
     }
 
     if (!holdingDraft.assetName.trim()) {
-      Alert.alert("Missing asset name", "Give this portfolio item a name first.");
-      return;
+      return "Give this portfolio item a name first.";
     }
 
     const existingHolding = selectedClient.portfolio.find(
       (holding) => holding.id === editingHoldingId
     );
-    const nextHolding = buildHoldingFromDraft(holdingDraft, existingHolding);
+    let nextHolding: PortfolioHolding;
+    try {
+      nextHolding = buildHoldingFromDraft(holdingDraft, existingHolding);
+    } catch (error) {
+      return error instanceof Error ? error.message : "Could not save the instrument terms.";
+    }
 
     setClients((current) =>
       current.map((client) => {

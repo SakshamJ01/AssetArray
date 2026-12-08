@@ -4,6 +4,8 @@
  * Reuses and is 100% backward-compatible with existing 3.3.x holdings structures.
  */
 
+const { readFixedIncomeTerms } = require("./fixedIncomeTerms");
+
 class PortfolioModel {
   /**
    * Sanitizes and bounds a Portfolio entity within a Firm tenant.
@@ -82,6 +84,7 @@ class PortfolioModel {
       acquisitionDate: normalizedAcquisitionDate,
       acquiredAt: normalizedAcquisitionDate,
       taxLots: Array.isArray(h.taxLots) ? h.taxLots : [],
+      ...(h.assetClass === "Bonds" ? { fixedIncomeTerms: readFixedIncomeTerms(h.fixedIncomeTerms) } : {}),
     };
   }
 

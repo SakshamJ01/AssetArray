@@ -1,4 +1,5 @@
 import { AuthUser } from "../services/secureSync";
+import type { FixedIncomeTerms } from "../../backend/portfolios/fixedIncomeTerms";
 
 export type Channel = "Phone" | "SMS" | "Email" | "WhatsApp";
 export type Category = "HNI" | "Retail" | "Family Office" | "Trader" | "Long Term";
@@ -109,6 +110,7 @@ export interface PortfolioHolding {
   acquiredAt?: string;
   acquisitionDate?: string;
   taxLots?: TaxLot[];
+  fixedIncomeTerms?: FixedIncomeTerms;
 }
 
 export interface Client {
@@ -162,6 +164,7 @@ export type HoldingDraft = {
   currentValue: string;
   targetWeight: string;
   notes: string;
+  fixedIncomeTerms?: FixedIncomeTerms;
 };
 
 export type CloudSettings = {

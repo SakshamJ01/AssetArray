@@ -49,7 +49,7 @@ export interface AppModalsHostProps {
   holdingDraft: HoldingDraft;
   updateHoldingDraft: (field: keyof HoldingDraft, value: any) => void;
   closeHoldingModal: () => void;
-  saveHolding: () => void;
+  saveHolding: () => string | void;
 
   // Confirm Modal
   pendingConfirm: PendingConfirmState | null;

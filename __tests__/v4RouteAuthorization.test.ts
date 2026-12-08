@@ -43,9 +43,14 @@ describe("V4 route-level authorization and unsafe surface quarantine", () => {
     const complete = () => invoke(meetings, "post", "/:id/complete",
       request("ADVISOR", { followUpTasks: [{ title: "Send notes" }] }, { id: meetingId }));
     expect((await complete()).status).toBe(503);
-    expect((await complete()).status).toBe(200);
+    const pending = await invoke(meetings, "get", "/:id", request("ADVISOR", {}, { id: meetingId }));
+    expect(pending.body.completionPending).toBe(true);
+    expect(pending.body.completionPlan).toBeUndefined();
+    const resumed = await invoke(meetings, "post", "/:id/complete",
+      request("ADVISOR", { followUpTasks: [{ title: "Changed retry" }] }, { id: meetingId }));
+    expect(resumed.status).toBe(200);
     expect(repository.create).toHaveBeenLastCalledWith(expect.objectContaining({
-      tenantId: "firm_test", taskId: "task_fu_meeting_task_retry_1", sourceEntityId: meetingId,
+      tenantId: "firm_test", taskId: "task_fu_meeting_task_retry_1", sourceEntityId: meetingId, title: "Send notes",
     }));
   });
 
@@ -59,6 +64,22 @@ describe("V4 route-level authorization and unsafe surface quarantine", () => {
 
     expect(decision.status).toBe(403);
     expect(meeting.status).toBe(403);
+  });
+
+  test("decision finalization is versioned and a finalized decision cannot be reversed", async () => {
+    const router = createDecisionRouter();
+    const decisionId = "test_finalized_decision";
+    const input = { decisionId, clientId: "client_test", subject: "Review", decisionType: "TEST" };
+    const invalid = await invoke(router, "post", "/", request("ADVISOR", { ...input, decisionStatus: "APPROVED" }));
+    expect(invalid.status).toBe(400);
+    expect((await invoke(router, "post", "/", request("ADVISOR", input))).status).toBe(201);
+    const [approve, reject] = await Promise.all([
+      invoke(router, "post", "/:id/approve", request("ADVISOR", {}, { id: decisionId })),
+      invoke(router, "post", "/:id/reject", request("ADVISOR", { reason: "Test" }, { id: decisionId })),
+    ]);
+    expect([approve.status, reject.status].sort()).toEqual([200, 409]);
+    const result = await invoke(router, "get", "/:id", request("ADVISOR", {}, { id: decisionId }));
+    expect(result.body.version).toBe(2);
   });
 
   test("analysts cannot generate reports or create share links", async () => {

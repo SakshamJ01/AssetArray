@@ -1704,6 +1704,15 @@ const workflowTasks = createTaskRepository(() => isDbConnected ? dbManager.getCo
 const { createTaskRouter } = require("./v4/tasks/taskRoutes");
 const { createDecisionRouter } = require("./v4/decisions/decisionRoutes");
 const { createMeetingRouter } = require("./v4/meetings/meetingRoutes");
+const { createWorkflowRepository } = require("./v4/workflowRepository");
+const workflowMeetings = createWorkflowRepository(
+  () => isDbConnected ? dbManager.getCollection("workflowMeetings") : null,
+  { idField: "meetingId", sortField: "scheduledAt", versionField: "revision", initialVersion: 0 },
+);
+const workflowDecisions = createWorkflowRepository(
+  () => isDbConnected ? dbManager.getCollection("workflowDecisions") : null,
+  { idField: "decisionId", sortField: "createdAt", versionField: "version", initialVersion: 1 },
+);
 const { createActivityRouter } = require("./v4/activity/activityRoutes");
 const { createAiRouter } = require("./v4/ai/aiRoutes");
 const { createReportingRouter } = require("./v4/reporting/reportingRoutes");
@@ -1719,8 +1728,8 @@ app.use("/api/v4/ingestion", requireAuth, resolveTenant, createIngestionRouter()
 app.use("/api/v4/reconciliation", requireAuth, resolveTenant, createReconciliationRouter());
 app.use("/api/v4/rebalance", requireAuth, resolveTenant, createRebalancingRouter());
 app.use("/api/v4/tasks", requireAuth, resolveTenant, createTaskRouter(workflowTasks));
-app.use("/api/v4/decisions", requireAuth, resolveTenant, createDecisionRouter());
-app.use("/api/v4/meetings", requireAuth, resolveTenant, createMeetingRouter(workflowTasks));
+app.use("/api/v4/decisions", requireAuth, resolveTenant, createDecisionRouter(workflowDecisions));
+app.use("/api/v4/meetings", requireAuth, resolveTenant, createMeetingRouter(workflowTasks, workflowMeetings));
 app.use("/api/v4/activity", requireAuth, resolveTenant, createActivityRouter());
 app.use("/api/v4/ai", requireAuth, resolveTenant, createAiRouter());
 app.use("/api/v4/reports", requireAuth, resolveTenant, createReportingRouter());

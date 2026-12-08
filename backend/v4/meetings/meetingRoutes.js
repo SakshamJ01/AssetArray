@@ -10,6 +10,7 @@
  */
 
 const express = require("express");
+const { randomUUID } = require("node:crypto");
 const { enforceTenantScope, requirePermission } = require("../../auth/middleware");
 const { PERMISSIONS } = require("../../auth/rbac");
 const { auditLogger } = require("../../audit/auditLogger");
@@ -26,7 +27,34 @@ function resetStore() {
   meetingsStore.clear();
 }
 
-function createMeetingRouter(taskRepository = memoryTaskRepository) {
+const memoryMeetingRepository = {
+  async list(tenantId, filters) {
+    return [...meetingsStore.values()]
+      .filter(meeting => meeting.tenantId === tenantId && Object.entries(filters).every(([key, value]) => meeting[key] === value))
+      .sort((a, b) => b.scheduledAt.localeCompare(a.scheduledAt));
+  },
+  async get(tenantId, meetingId) {
+    return structuredClone(meetingsStore.get(meetingKey(tenantId, meetingId)));
+  },
+  async create(meeting) {
+    const key = meetingKey(meeting.tenantId, meeting.meetingId);
+    if (meetingsStore.has(key)) return false;
+    meetingsStore.set(key, structuredClone({ ...meeting, revision: 0 }));
+    return true;
+  },
+  async replace(meeting, revision) {
+    const key = meetingKey(meeting.tenantId, meeting.meetingId);
+    if (meetingsStore.get(key)?.revision !== revision) return false;
+    meetingsStore.set(key, structuredClone({ ...meeting, revision: revision + 1 }));
+    return true;
+  },
+};
+
+function publicMeeting({ revision, completionPlan, ...meeting }) {
+  return { ...meeting, ...(completionPlan ? { completionPending: true } : {}) };
+}
+
+function createMeetingRouter(taskRepository = memoryTaskRepository, meetings = memoryMeetingRepository) {
   const router = express.Router();
 
   // GET /api/v4/meetings
@@ -34,18 +62,16 @@ function createMeetingRouter(taskRepository = memoryTaskRepository) {
     try {
       const scope = enforceTenantScope(req, {});
       const firmId = scope.firmId;
-      const { clientId, status } = req.query;
-
-      const results = [];
-      for (const m of meetingsStore.values()) {
-        if (m.tenantId !== firmId) continue;
-        if (clientId && m.clientId !== clientId) continue;
-        if (status && m.status !== status) continue;
-        results.push(m);
+      const filters = {};
+      for (const field of ["clientId", "status"]) {
+        const value = req.query[field];
+        if (value !== undefined && typeof value !== "string") {
+          return res.status(400).json({ error: "Invalid meeting filter" });
+        }
+        if (value) filters[field] = value;
       }
-
-      results.sort((a, b) => new Date(b.scheduledAt) - new Date(a.scheduledAt));
-      return res.status(200).json(results);
+      const results = await meetings.list(firmId, filters);
+      return res.status(200).json(results.map(publicMeeting));
     } catch (err) {
       return res.status(err.status || 500).json({ error: err.message });
     }
@@ -60,13 +86,22 @@ function createMeetingRouter(taskRepository = memoryTaskRepository) {
 
       const { clientId, householdId, title, scheduledAt, participants = [], agenda = [], preMeetingSnapshot } = req.body;
 
-      if (!clientId) return res.status(400).json({ error: "clientId is required" });
-      if (!title || title.trim().length === 0) return res.status(400).json({ error: "title is required" });
-      if (!scheduledAt) return res.status(400).json({ error: "scheduledAt timestamp is required" });
+      if (typeof clientId !== "string" || !clientId.trim()) return res.status(400).json({ error: "clientId is required" });
+      if (typeof title !== "string" || !title.trim() || title.length > 250) return res.status(400).json({ error: "Invalid meeting title" });
+      if (typeof scheduledAt !== "string" || !Number.isFinite(Date.parse(scheduledAt))) {
+        return res.status(400).json({ error: "Valid scheduledAt timestamp is required" });
+      }
+      if (!Array.isArray(participants) || participants.length > 100 ||
+          participants.some((participant) => typeof participant !== "string" || !participant.trim()) ||
+          !Array.isArray(agenda) || agenda.length > 100 ||
+          agenda.some((item) => typeof (item?.title ?? item) !== "string" || !(item?.title ?? item).trim())) {
+        return res.status(400).json({ error: "Invalid participants or agenda" });
+      }
 
-      const meetingId = req.body.meetingId || `mtg_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`;
-      if (typeof meetingId !== "string" || !meetingId.trim()) return res.status(400).json({ error: "Invalid meeting ID" });
-      if (meetingsStore.has(meetingKey(firmId, meetingId))) return res.status(409).json({ error: "Meeting already exists" });
+      const meetingId = req.body.meetingId ?? `mtg_${randomUUID()}`;
+      if (typeof meetingId !== "string" || !meetingId.trim() || meetingId.length > 200) {
+        return res.status(400).json({ error: "Invalid meeting ID" });
+      }
       const now = new Date().toISOString();
 
       const meeting = {
@@ -77,8 +112,8 @@ function createMeetingRouter(taskRepository = memoryTaskRepository) {
         title: title.trim(),
         status: "SCHEDULED",
         participants: participants.length > 0 ? participants : [actorId],
-        scheduledAt,
-        agenda: agenda.map((a, i) => ({ id: `ag_${i + 1}`, title: a.title || a, completed: false })),
+        scheduledAt: new Date(scheduledAt).toISOString(),
+        agenda: agenda.map((a, i) => ({ id: `ag_${i + 1}`, title: (a?.title ?? a).trim(), completed: false })),
         preMeetingSnapshot: preMeetingSnapshot || null,
         notes: [],
         decisions: [],
@@ -87,7 +122,7 @@ function createMeetingRouter(taskRepository = memoryTaskRepository) {
         updatedAt: now
       };
 
-      meetingsStore.set(meetingKey(firmId, meetingId), meeting);
+      if (!await meetings.create(meeting)) return res.status(409).json({ error: "Meeting already exists" });
 
       await auditLogger.log({
         firmId,
@@ -111,12 +146,12 @@ function createMeetingRouter(taskRepository = memoryTaskRepository) {
       const firmId = scope.firmId;
       const meetingId = req.params.id;
 
-      const meeting = meetingsStore.get(meetingKey(firmId, meetingId));
+      const meeting = await meetings.get(firmId, meetingId);
       if (!meeting || meeting.tenantId !== firmId) {
         return res.status(404).json({ error: `Meeting ${meetingId} not found` });
       }
 
-      return res.status(200).json(meeting);
+      return res.status(200).json(publicMeeting(meeting));
     } catch (err) {
       return res.status(err.status || 500).json({ error: err.message });
     }
@@ -130,21 +165,31 @@ function createMeetingRouter(taskRepository = memoryTaskRepository) {
       const meetingId = req.params.id;
       const actorId = req.user?.id || "system";
 
-      const meeting = meetingsStore.get(meetingKey(firmId, meetingId));
+      const meeting = await meetings.get(firmId, meetingId);
       if (!meeting || meeting.tenantId !== firmId) {
         return res.status(404).json({ error: `Meeting ${meetingId} not found` });
       }
 
+      if (meeting.completionPlan) return res.status(409).json({ error: "Meeting completion is pending." });
       if (meeting.status === "COMPLETED" || meeting.status === "CANCELLED") {
         return res.status(400).json({ error: `Cannot modify a ${meeting.status} meeting record` });
       }
 
       const { note, agenda, title, participants } = req.body;
+      if ((note !== undefined && (typeof note !== "string" || note.length > 10000)) ||
+          (title !== undefined && (typeof title !== "string" || !title.trim() || title.length > 250)) ||
+          (participants !== undefined && (!Array.isArray(participants) || participants.length > 100 ||
+            participants.some((participant) => typeof participant !== "string" || !participant.trim()))) ||
+          (agenda !== undefined && (!Array.isArray(agenda) || agenda.length > 100 ||
+            agenda.some((item) => !item || typeof item.id !== "string" ||
+              typeof item.title !== "string" || !item.title.trim() || typeof item.completed !== "boolean")))) {
+        return res.status(400).json({ error: "Invalid meeting update" });
+      }
       const now = new Date().toISOString();
 
       if (note && note.trim().length > 0) {
         meeting.notes.push({
-          id: `note_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`,
+          id: `note_${randomUUID()}`,
           authorId: actorId,
           content: note.trim(),
           createdAt: now
@@ -159,9 +204,11 @@ function createMeetingRouter(taskRepository = memoryTaskRepository) {
       if (participants && Array.isArray(participants)) meeting.participants = participants;
 
       meeting.updatedAt = now;
-      meetingsStore.set(meetingKey(firmId, meetingId), meeting);
+      if (!await meetings.replace(meeting, meeting.revision)) {
+        return res.status(409).json({ error: "Meeting changed. Reload and retry." });
+      }
 
-      return res.status(200).json(meeting);
+      return res.status(200).json(publicMeeting(meeting));
     } catch (err) {
       return res.status(err.status || 500).json({ error: err.message });
     }
@@ -175,13 +222,14 @@ function createMeetingRouter(taskRepository = memoryTaskRepository) {
       const actorId = req.user?.id || "system";
       const meetingId = req.params.id;
 
-      const meeting = meetingsStore.get(meetingKey(firmId, meetingId));
+      const meeting = await meetings.get(firmId, meetingId);
       if (!meeting || meeting.tenantId !== firmId) {
         return res.status(404).json({ error: `Meeting ${meetingId} not found` });
       }
 
-      if (meeting.status === "COMPLETED") {
-        return res.status(400).json({ error: "Cannot start an already completed meeting" });
+      if (meeting.completionPlan) return res.status(409).json({ error: "Meeting completion is pending." });
+      if (meeting.status === "COMPLETED" || meeting.status === "CANCELLED") {
+        return res.status(400).json({ error: "Cannot start a closed meeting" });
       }
 
       const now = new Date().toISOString();
@@ -189,7 +237,9 @@ function createMeetingRouter(taskRepository = memoryTaskRepository) {
       meeting.startedAt = meeting.startedAt || now;
       meeting.updatedAt = now;
 
-      meetingsStore.set(meetingKey(firmId, meetingId), meeting);
+      if (!await meetings.replace(meeting, meeting.revision)) {
+        return res.status(409).json({ error: "Meeting changed. Reload and retry." });
+      }
 
       await auditLogger.log({
         firmId,
@@ -200,14 +250,14 @@ function createMeetingRouter(taskRepository = memoryTaskRepository) {
         details: { clientId: meeting.clientId, title: meeting.title }
       });
 
-      return res.status(200).json(meeting);
+      return res.status(200).json(publicMeeting(meeting));
     } catch (err) {
       return res.status(err.status || 500).json({ error: err.message });
     }
   });
 
   // POST /api/v4/meetings/:id/complete
-  router.post("/:id/complete", requirePermission(PERMISSIONS.TASKS_WRITE), async (req, res) => {
+  router.post("/:id/complete", requirePermission(PERMISSIONS.CLIENT_WRITE), requirePermission(PERMISSIONS.TASKS_WRITE), async (req, res) => {
     try {
       const scope = enforceTenantScope(req, {});
       const firmId = scope.firmId;
@@ -215,7 +265,7 @@ function createMeetingRouter(taskRepository = memoryTaskRepository) {
       const meetingId = req.params.id;
       const { followUpTasks = [] } = req.body;
 
-      const meeting = meetingsStore.get(meetingKey(firmId, meetingId));
+      const meeting = await meetings.get(firmId, meetingId);
       if (!meeting || meeting.tenantId !== firmId) {
         return res.status(404).json({ error: `Meeting ${meetingId} not found` });
       }
@@ -224,45 +274,56 @@ function createMeetingRouter(taskRepository = memoryTaskRepository) {
         return res.status(409).json({ error: "Meeting is already completed (duplicate completion prevented)" });
       }
 
-      const now = new Date().toISOString();
-      if (!Array.isArray(followUpTasks) || followUpTasks.some(item =>
-        !item || typeof item.title !== "string" || !item.title.trim() ||
-        (item.dueDays !== undefined && (!Number.isInteger(item.dueDays) || item.dueDays < 0 || item.dueDays > 3650))
-      )) {
-        return res.status(400).json({ error: "Invalid meeting follow-up tasks" });
+      if (meeting.status === "CANCELLED") return res.status(400).json({ error: "Cannot complete a cancelled meeting" });
+
+      if (!meeting.completionPlan) {
+        if (!Array.isArray(followUpTasks) || followUpTasks.length > 50 || followUpTasks.some(item =>
+          !item || typeof item.title !== "string" || !item.title.trim() || item.title.length > 250 ||
+          (item.description !== undefined && (typeof item.description !== "string" || item.description.length > 5000)) ||
+          (item.priority !== undefined && !["LOW", "MEDIUM", "HIGH", "URGENT"].includes(item.priority)) ||
+          (item.dueDays !== undefined && (!Number.isInteger(item.dueDays) || item.dueDays < 0 || item.dueDays > 3650))
+        )) {
+          return res.status(400).json({ error: "Invalid meeting follow-up tasks" });
+        }
+        const plannedAt = new Date().toISOString();
+        const tasks = followUpTasks.map((item, index) => {
+          const dueDate = new Date(plannedAt);
+          dueDate.setUTCDate(dueDate.getUTCDate() + (item.dueDays ?? 3));
+          return {
+            taskId: `task_fu_${meetingId}_${index + 1}`,
+            tenantId: firmId,
+            clientId: meeting.clientId,
+            householdId: meeting.householdId,
+            title: item.title.trim(),
+            description: item.description || `Follow-up from meeting: ${meeting.title}`,
+            type: "MEETING_FOLLOW_UP",
+            priority: item.priority || "MEDIUM",
+            status: "OPEN",
+            ownerUserId: actorId,
+            createdBy: actorId,
+            dueAt: dueDate.toISOString(),
+            source: "MEETING_FOLLOW_UP",
+            sourceEntityId: meetingId,
+            evidence: {
+              sourceType: "MEETING_FOLLOW_UP",
+              sourceId: meetingId,
+              details: { meetingTitle: meeting.title },
+            },
+            createdAt: plannedAt,
+            updatedAt: plannedAt,
+          };
+        });
+        meeting.completionPlan = { tasks };
+        meeting.updatedAt = plannedAt;
+        if (!await meetings.replace(meeting, meeting.revision)) {
+          return res.status(409).json({ error: "Meeting changed. Retry completion." });
+        }
+        meeting.revision++;
       }
+
       const createdTaskIds = [];
-
-      for (let i = 0; i < followUpTasks.length; i++) {
-        const item = followUpTasks[i];
-        const taskId = `task_fu_${meetingId}_${i + 1}`;
-        const dueDate = new Date();
-        dueDate.setDate(dueDate.getDate() + (item.dueDays ?? 3));
-
-        const task = {
-          taskId,
-          tenantId: firmId,
-          clientId: meeting.clientId,
-          householdId: meeting.householdId,
-          title: item.title,
-          description: item.description || `Follow-up from meeting: ${meeting.title}`,
-          type: "MEETING_FOLLOW_UP",
-          priority: item.priority || "MEDIUM",
-          status: "OPEN",
-          ownerUserId: actorId,
-          createdBy: actorId,
-          dueAt: dueDate.toISOString(),
-          source: "MEETING_FOLLOW_UP",
-          sourceEntityId: meetingId,
-          evidence: {
-            sourceType: "MEETING_FOLLOW_UP",
-            sourceId: meetingId,
-            details: { meetingTitle: meeting.title }
-          },
-          createdAt: now,
-          updatedAt: now
-        };
-
+      for (const task of meeting.completionPlan.tasks) {
+        const { taskId } = task;
         const inserted = await taskRepository.create(task);
         if (!inserted) {
           const existing = await taskRepository.get(firmId, taskId);
@@ -283,11 +344,15 @@ function createMeetingRouter(taskRepository = memoryTaskRepository) {
         });
       }
 
+      const now = new Date().toISOString();
+      delete meeting.completionPlan;
       meeting.status = "COMPLETED";
       meeting.endedAt = now;
       meeting.updatedAt = now;
       meeting.tasks = [...(meeting.tasks || []), ...createdTaskIds];
-      meetingsStore.set(meetingKey(firmId, meetingId), meeting);
+      if (!await meetings.replace(meeting, meeting.revision)) {
+        return res.status(409).json({ error: "Meeting changed. Reload and retry." });
+      }
 
       await auditLogger.log({
         firmId,
@@ -298,7 +363,7 @@ function createMeetingRouter(taskRepository = memoryTaskRepository) {
         details: { clientId: meeting.clientId, followUpTasksCount: createdTaskIds.length }
       });
 
-      return res.status(200).json({ meeting, followUpTasksCreated: createdTaskIds });
+      return res.status(200).json({ meeting: publicMeeting(meeting), followUpTasksCreated: createdTaskIds });
     } catch (err) {
       return res.status(err.status || 500).json({ error: err.message });
     }

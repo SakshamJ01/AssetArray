@@ -9,6 +9,7 @@
  */
 
 const express = require("express");
+const { randomUUID } = require("node:crypto");
 const { enforceTenantScope, requirePermission } = require("../../auth/middleware");
 const { PERMISSIONS } = require("../../auth/rbac");
 const { auditLogger } = require("../../audit/auditLogger");
@@ -23,7 +24,31 @@ function resetStore() {
   decisionsStore.clear();
 }
 
-function createDecisionRouter() {
+const decisionKey = (tenantId, decisionId) => JSON.stringify([tenantId, decisionId]);
+const memoryDecisions = {
+  async list(tenantId, filters) {
+    return [...decisionsStore.values()]
+      .filter(record => record.tenantId === tenantId && Object.entries(filters).every(([key, value]) => record[key] === value))
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  },
+  async get(tenantId, id) {
+    return structuredClone(decisionsStore.get(decisionKey(tenantId, id)));
+  },
+  async create(record) {
+    const key = decisionKey(record.tenantId, record.decisionId);
+    if (decisionsStore.has(key)) return false;
+    decisionsStore.set(key, structuredClone(record));
+    return true;
+  },
+  async replace(record, version) {
+    const key = decisionKey(record.tenantId, record.decisionId);
+    if (decisionsStore.get(key)?.version !== version) return false;
+    decisionsStore.set(key, structuredClone({ ...record, version: version + 1 }));
+    return true;
+  },
+};
+
+function createDecisionRouter(decisions = memoryDecisions) {
   const router = express.Router();
 
   // GET /api/v4/decisions
@@ -31,21 +56,15 @@ function createDecisionRouter() {
     try {
       const scope = enforceTenantScope(req, {});
       const firmId = scope.firmId;
-      const { clientId, householdId, portfolioId, decisionStatus, decisionType } = req.query;
-
-      const results = [];
-      for (const dec of decisionsStore.values()) {
-        if (dec.tenantId !== firmId) continue;
-        if (clientId && dec.clientId !== clientId) continue;
-        if (householdId && dec.householdId !== householdId) continue;
-        if (portfolioId && dec.portfolioId !== portfolioId) continue;
-        if (decisionStatus && dec.decisionStatus !== decisionStatus) continue;
-        if (decisionType && dec.decisionType !== decisionType) continue;
-        results.push(dec);
+      const filters = {};
+      for (const field of ["clientId", "householdId", "portfolioId", "decisionStatus", "decisionType"]) {
+        const value = req.query[field];
+        if (value !== undefined && typeof value !== "string") {
+          return res.status(400).json({ error: "Invalid decision filter" });
+        }
+        if (value) filters[field] = value;
       }
-
-      results.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
-      return res.status(200).json(results);
+      return res.status(200).json(await decisions.list(firmId, filters));
     } catch (err) {
       return res.status(err.status || 500).json({ error: err.message });
     }
@@ -72,11 +91,16 @@ function createDecisionRouter() {
         notes
       } = req.body;
 
-      if (!clientId) return res.status(400).json({ error: "clientId is required" });
-      if (!subject || subject.trim().length === 0) return res.status(400).json({ error: "subject is required" });
-      if (!decisionType) return res.status(400).json({ error: "decisionType is required" });
-
-      const decisionId = req.body.decisionId || `dec_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`;
+      if (typeof clientId !== "string" || !clientId.trim()) return res.status(400).json({ error: "clientId is required" });
+      if (typeof subject !== "string" || !subject.trim() || subject.length > 250) return res.status(400).json({ error: "Invalid decision subject" });
+      if (typeof decisionType !== "string" || !decisionType.trim() || decisionType.length > 100) return res.status(400).json({ error: "Invalid decision type" });
+      if (decisionStatus !== "PENDING_APPROVAL" && decisionStatus !== "DRAFT") {
+        return res.status(400).json({ error: "A new decision must be draft or pending approval." });
+      }
+      const decisionId = req.body.decisionId ?? `dec_${randomUUID()}`;
+      if (typeof decisionId !== "string" || !decisionId.trim() || decisionId.length > 200) {
+        return res.status(400).json({ error: "Invalid decision ID" });
+      }
       const now = new Date().toISOString();
 
       const decisionRecord = {
@@ -99,7 +123,7 @@ function createDecisionRouter() {
         version: 1
       };
 
-      decisionsStore.set(decisionId, decisionRecord);
+      if (!await decisions.create(decisionRecord)) return res.status(409).json({ error: "Decision already exists." });
 
       await auditLogger.log({
         firmId,
@@ -123,7 +147,7 @@ function createDecisionRouter() {
       const firmId = scope.firmId;
       const decisionId = req.params.id;
 
-      const dec = decisionsStore.get(decisionId);
+      const dec = await decisions.get(firmId, decisionId);
       if (!dec || dec.tenantId !== firmId) {
         return res.status(404).json({ error: `Decision ${decisionId} not found` });
       }
@@ -143,13 +167,13 @@ function createDecisionRouter() {
       const actorRole = req.user?.role || req.body.actorRole || "ADVISOR";
       const decisionId = req.params.id;
 
-      const dec = decisionsStore.get(decisionId);
+      const dec = await decisions.get(firmId, decisionId);
       if (!dec || dec.tenantId !== firmId) {
         return res.status(404).json({ error: `Decision ${decisionId} not found` });
       }
 
-      if (dec.decisionStatus === "APPROVED") {
-        return res.status(409).json({ error: "Decision is already approved (double approval prevented)" });
+      if (!["PENDING_APPROVAL", "DRAFT"].includes(dec.decisionStatus)) {
+        return res.status(409).json({ error: "Decision is already finalized." });
       }
 
       if (!["ADVISOR", "ADMIN", "COMPLIANCE"].includes(actorRole)) {
@@ -161,10 +185,18 @@ function createDecisionRouter() {
       dec.decisionStatus = "APPROVED";
       dec.decidedBy = actorId;
       dec.decidedAt = now;
-      if (req.body.notes) dec.notes = req.body.notes;
+      if (req.body.notes !== undefined) {
+        if (typeof req.body.notes !== "string" || req.body.notes.length > 5000) {
+          return res.status(400).json({ error: "Invalid approval notes." });
+        }
+        dec.notes = req.body.notes;
+      }
       dec.updatedAt = now;
 
-      decisionsStore.set(decisionId, dec);
+      if (!await decisions.replace(dec, dec.version)) {
+        return res.status(409).json({ error: "Decision changed. Reload and review it." });
+      }
+      dec.version++;
 
       await auditLogger.log({
         firmId,
@@ -191,16 +223,16 @@ function createDecisionRouter() {
       const decisionId = req.params.id;
       const { reason } = req.body;
 
-      const dec = decisionsStore.get(decisionId);
+      const dec = await decisions.get(firmId, decisionId);
       if (!dec || dec.tenantId !== firmId) {
         return res.status(404).json({ error: `Decision ${decisionId} not found` });
       }
 
-      if (dec.decisionStatus === "REJECTED") {
-        return res.status(409).json({ error: "Decision is already rejected" });
+      if (!["PENDING_APPROVAL", "DRAFT"].includes(dec.decisionStatus)) {
+        return res.status(409).json({ error: "Decision is already finalized." });
       }
 
-      if (!reason || reason.trim().length === 0) {
+      if (typeof reason !== "string" || !reason.trim() || reason.length > 5000) {
         return res.status(400).json({ error: "Rejection reason is required" });
       }
 
@@ -216,7 +248,10 @@ function createDecisionRouter() {
       dec.reason = reason.trim();
       dec.updatedAt = now;
 
-      decisionsStore.set(decisionId, dec);
+      if (!await decisions.replace(dec, dec.version)) {
+        return res.status(409).json({ error: "Decision changed. Reload and review it." });
+      }
+      dec.version++;
 
       await auditLogger.log({
         firmId,

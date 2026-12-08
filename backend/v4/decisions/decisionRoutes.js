@@ -34,16 +34,18 @@ const memoryDecisions = {
   async get(tenantId, id) {
     return structuredClone(decisionsStore.get(decisionKey(tenantId, id)));
   },
-  async create(record) {
+  async create(record, event) {
     const key = decisionKey(record.tenantId, record.decisionId);
     if (decisionsStore.has(key)) return false;
     decisionsStore.set(key, structuredClone(record));
+    await auditLogger.log(event);
     return true;
   },
-  async replace(record, version) {
+  async replace(record, version, event) {
     const key = decisionKey(record.tenantId, record.decisionId);
     if (decisionsStore.get(key)?.version !== version) return false;
     decisionsStore.set(key, structuredClone({ ...record, version: version + 1 }));
+    await auditLogger.log(event);
     return true;
   },
 };
@@ -123,16 +125,14 @@ function createDecisionRouter(decisions = memoryDecisions) {
         version: 1
       };
 
-      if (!await decisions.create(decisionRecord)) return res.status(409).json({ error: "Decision already exists." });
-
-      await auditLogger.log({
+      if (!await decisions.create(decisionRecord, {
         firmId,
         actorId,
         action: "DECISION_CREATED",
         entityType: "DECISION",
         entityId: decisionId,
         details: { clientId, subject: decisionRecord.subject, decisionType }
-      });
+      })) return res.status(409).json({ error: "Decision already exists." });
 
       return res.status(201).json(decisionRecord);
     } catch (err) {
@@ -193,19 +193,17 @@ function createDecisionRouter(decisions = memoryDecisions) {
       }
       dec.updatedAt = now;
 
-      if (!await decisions.replace(dec, dec.version)) {
-        return res.status(409).json({ error: "Decision changed. Reload and review it." });
-      }
-      dec.version++;
-
-      await auditLogger.log({
+      if (!await decisions.replace(dec, dec.version, {
         firmId,
         actorId,
         action: "DECISION_APPROVED",
         entityType: "DECISION",
         entityId: decisionId,
         details: { clientId: dec.clientId, subject: dec.subject, decidedBy: actorId }
-      });
+      })) {
+        return res.status(409).json({ error: "Decision changed. Reload and review it." });
+      }
+      dec.version++;
 
       return res.status(200).json(dec);
     } catch (err) {
@@ -248,19 +246,17 @@ function createDecisionRouter(decisions = memoryDecisions) {
       dec.reason = reason.trim();
       dec.updatedAt = now;
 
-      if (!await decisions.replace(dec, dec.version)) {
-        return res.status(409).json({ error: "Decision changed. Reload and review it." });
-      }
-      dec.version++;
-
-      await auditLogger.log({
+      if (!await decisions.replace(dec, dec.version, {
         firmId,
         actorId,
         action: "DECISION_REJECTED",
         entityType: "DECISION",
         entityId: decisionId,
         details: { clientId: dec.clientId, subject: dec.subject, reason: dec.reason }
-      });
+      })) {
+        return res.status(409).json({ error: "Decision changed. Reload and review it." });
+      }
+      dec.version++;
 
       return res.status(200).json(dec);
     } catch (err) {

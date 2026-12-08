@@ -71,6 +71,7 @@ const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID || "902530205082-pn6q621bb
 
 const { DatabaseManager } = require("./db/mongo");
 const { saveBackup } = require("./db/syncBackups");
+const { createAuditedTransaction } = require("./db/auditedTransaction");
 const { MigrationService, DEFAULT_FIRM_ID } = require("./db/migration");
 const { auditLogger } = require("./audit/auditLogger");
 const { ROLES, PERMISSIONS, normalizeRole, hasPermission } = require("./auth/rbac");
@@ -91,6 +92,10 @@ const dbManager = new DatabaseManager(MONGO_URI, MONGO_DB_NAME);
 const gemini = GEMINI_API_KEY ? new GoogleGenAI({ apiKey: GEMINI_API_KEY }) : null;
 
 let isDbConnected = false;
+const auditedCommit = createAuditedTransaction({
+  getClient: () => isDbConnected && dbManager.supportsTransactions ? dbManager.client : null,
+  audit: auditLogger,
+});
 const consumeSharedRate = createSharedRateLimiter({
   getCollection: () => isDbConnected ? dbManager.getCollection("rateLimits") : null,
   secret: TOKEN_SECRET,
@@ -579,6 +584,7 @@ app.get("/api/health", (_req, res) => {
     version: "3.3.1",
     authRequired: AUTH_REQUIRED,
     db: isDbConnected ? "connected" : "connecting",
+    transactionalWrites: isDbConnected && dbManager.supportsTransactions,
     date: new Date().toISOString(),
   });
 });
@@ -1285,14 +1291,23 @@ app.post("/api/sync", requireAuth, requirePermission(PERMISSIONS.SYNC_MANAGE), r
   if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0 || expectedRevision >= Number.MAX_SAFE_INTEGER) {
     return res.status(428).json({ error: "A valid expected backup revision is required." });
   }
-  const record = await saveBackup(syncCol, {
-    user: req.user, ciphertext, expectedRevision,
-    environment: (process.env.NODE_ENV || "development").toLowerCase(),
-  });
+  let record;
+  try {
+    record = await auditedCommit(session => saveBackup(syncCol, {
+      user: req.user, ciphertext, expectedRevision,
+      environment: (process.env.NODE_ENV || "development").toLowerCase(),
+    }, session), saved => ({
+      firmId: req.user.firmId, actorId: req.user.id, action: "BACKUP_SAVED",
+      entityType: "BACKUP", entityId: saved.ownerId, metadata: { revision: saved.revision },
+    }));
+  } catch (error) {
+    if (error.code !== 11000 || !error.keyPattern?.ownerId) {
+      return res.status(error.status || 503).json({ error: "Backup and audit storage could not commit the write." });
+    }
+  }
   if (!record) {
     return res.status(409).json({ error: "Cloud backup changed. Review the latest revision before retrying.", code: "BACKUP_REVISION_CONFLICT" });
   }
-  await audit("sync.saved", { ownerId: req.user.id, firmId: req.user.firmId, revision: record.revision });
   return res.json({ ok: true, ...record });
 });
 
@@ -1711,14 +1726,14 @@ const workflowMeetings = createWorkflowRepository(
 );
 const workflowDecisions = createWorkflowRepository(
   () => isDbConnected ? dbManager.getCollection("workflowDecisions") : null,
-  { idField: "decisionId", sortField: "createdAt", versionField: "version", initialVersion: 1 },
+  { idField: "decisionId", sortField: "createdAt", versionField: "version", initialVersion: 1, commit: auditedCommit },
 );
 const { createActivityRouter } = require("./v4/activity/activityRoutes");
 const { createAiRouter } = require("./v4/ai/aiRoutes");
 const { createReportingRouter } = require("./v4/reporting/reportingRoutes");
 const workflowReports = createWorkflowRepository(
   () => isDbConnected ? dbManager.getCollection("workflowReports") : null,
-  { idField: "reportId", sortField: "createdAt", versionField: "revision", initialVersion: 0 },
+  { idField: "reportId", sortField: "createdAt", versionField: "revision", initialVersion: 0, commit: auditedCommit },
 );
 const { createPortalRouter } = require("./v4/portal/portalRoutes");
 

@@ -1,4 +1,4 @@
-function createWorkflowRepository(getCollection, { idField, sortField, versionField, initialVersion }) {
+function createWorkflowRepository(getCollection, { idField, sortField, versionField, initialVersion, commit }) {
   function collection() {
     const records = getCollection();
     if (!records) throw Object.assign(new Error("Workflow storage is unavailable."), { status: 503 });
@@ -13,22 +13,28 @@ function createWorkflowRepository(getCollection, { idField, sortField, versionFi
     get(tenantId, id) {
       return collection().findOne({ tenantId, [idField]: id }, { projection: { _id: 0 } });
     },
-    async create(record) {
+    async create(record, event) {
       try {
-        await collection().insertOne({ ...record, [versionField]: initialVersion }, { ignoreUndefined: true });
-        return true;
+        const insert = async (session) => {
+          await collection().insertOne({ ...record, [versionField]: initialVersion }, { ignoreUndefined: true, session });
+          return true;
+        };
+        return await (commit ? commit(insert, () => event) : insert());
       } catch (error) {
-        if (error.code === 11000) return false;
+        if (error.code === 11000 && error.keyPattern?.[idField]) return false;
         throw error;
       }
     },
-    async replace(record, version) {
-      const result = await collection().replaceOne(
-        { tenantId: record.tenantId, [idField]: record[idField], [versionField]: version },
-        { ...record, [versionField]: version + 1 },
-        { ignoreUndefined: true },
-      );
-      return result.matchedCount === 1;
+    async replace(record, version, event) {
+      const replace = async (session) => {
+        const result = await collection().replaceOne(
+          { tenantId: record.tenantId, [idField]: record[idField], [versionField]: version },
+          { ...record, [versionField]: version + 1 },
+          { ignoreUndefined: true, session },
+        );
+        return result.matchedCount === 1;
+      };
+      return commit ? commit(replace, () => event) : replace();
     },
   };
 }

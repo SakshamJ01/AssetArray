@@ -1,4 +1,4 @@
-async function saveBackup(collection, { user, ciphertext, expectedRevision, environment }) {
+async function saveBackup(collection, { user, ciphertext, expectedRevision, environment }, session) {
   const scope = { firmId: user.firmId, ownerId: user.id };
   const revision = expectedRevision + 1;
   const updatedAt = new Date().toISOString();
@@ -30,12 +30,12 @@ async function saveBackup(collection, { user, ciphertext, expectedRevision, envi
         updatedById: { $literal: user.id },
         provenance: "client-encrypted-sync",
       },
-    }], { upsert: expectedRevision === 0 });
+    }], { upsert: expectedRevision === 0, session });
     if (!result.matchedCount && !result.upsertedCount) return null;
     return { ownerId: user.id, revision, updatedAt };
   } catch (error) {
     // A competing initial write can win the unique firm/owner insert.
-    if (error.code === 11000) return null;
+    if (!session && error.code === 11000) return null;
     throw error;
   }
 }

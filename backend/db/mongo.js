@@ -12,6 +12,7 @@ class DatabaseManager {
     this.client = null;
     this.db = null;
     this.isConnected = false;
+    this.supportsTransactions = false;
     this.collections = {};
   }
 
@@ -27,6 +28,9 @@ class DatabaseManager {
     try {
       await this.client.connect();
       this.db = this.client.db(this.dbName);
+      const topology = await this.db.command({ hello: 1 });
+      this.supportsTransactions = topology.logicalSessionTimeoutMinutes != null &&
+        (Boolean(topology.setName) || topology.msg === "isdbgrid");
 
       // Register all canonical collections
       this.collections = {
@@ -56,6 +60,7 @@ class DatabaseManager {
       return this.db;
     } catch (err) {
       this.isConnected = false;
+      this.supportsTransactions = false;
       this.db = null;
       this.collections = {};
       const failedClient = this.client;

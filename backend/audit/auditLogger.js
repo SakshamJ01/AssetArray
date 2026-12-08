@@ -10,11 +10,11 @@ const memAuditLogs = [];
 const firmLastHash = new Map();
 const CHAIN_VERSION = 2;
 
-async function appendSequencedEvent(collection, record) {
+async function appendSequencedEvent(collection, record, session) {
   for (let attempt = 0; attempt < 12; attempt++) {
     const previous = await collection.findOne(
       { firmId: record.firmId, chainVersion: CHAIN_VERSION },
-      { sort: { sequence: -1 }, projection: { sequence: 1, sha256Hash: 1 } },
+      { sort: { sequence: -1 }, projection: { sequence: 1, sha256Hash: 1 }, session },
     );
     const event = {
       ...record,
@@ -24,11 +24,11 @@ async function appendSequencedEvent(collection, record) {
     };
     event.sha256Hash = AuditModel.computeSequencedHash(event);
     try {
-      await collection.insertOne(event);
+      await collection.insertOne(event, { session });
       return event;
     } catch (error) {
       // A concurrent writer won this position. Read the new head and retry.
-      if (error.code !== 11000 || !error.keyPattern?.sequence) throw error;
+      if (session || error.code !== 11000 || !error.keyPattern?.sequence) throw error;
     }
   }
   throw new Error("Audit chain is busy; event could not be committed.");
@@ -41,6 +41,18 @@ class AuditLogger {
 
   setCollection(col) {
     this.auditCollection = col;
+  }
+
+  async logRequired(eventParams, session) {
+    if (!session || !this.auditCollection || !eventParams.firmId) {
+      throw Object.assign(new Error("Transactional audit storage is unavailable."), { status: 503 });
+    }
+    const event = AuditModel.createEvent({
+      ...eventParams,
+      metadata: { ...eventParams.details, ...eventParams.metadata },
+      prevHash: null,
+    });
+    return appendSequencedEvent(this.auditCollection, JSON.parse(JSON.stringify(event)), session);
   }
 
   /**

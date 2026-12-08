@@ -37,16 +37,18 @@ const memoryReports = {
   async get(tenantId, id) {
     return structuredClone(reportsStore.get(reportKey(tenantId, id)));
   },
-  async create(record) {
+  async create(record, event) {
     const key = reportKey(record.tenantId, record.reportId);
     if (reportsStore.has(key)) return false;
     reportsStore.set(key, structuredClone({ ...record, revision: 0 }));
+    await auditLogger.log(event);
     return true;
   },
-  async replace(record, revision) {
+  async replace(record, revision, event) {
     const key = reportKey(record.tenantId, record.reportId);
     if (reportsStore.get(key)?.revision !== revision) return false;
     reportsStore.set(key, structuredClone({ ...record, revision: revision + 1 }));
+    await auditLogger.log(event);
     return true;
   },
 };
@@ -136,16 +138,14 @@ function createReportingRouter(reports = memoryReports) {
         isImmutable: false
       };
 
-      if (!await reports.create(report)) return res.status(409).json({ error: "Report already exists." });
-
-      await auditLogger.log({
+      if (!await reports.create(report, {
         firmId,
         actorId,
         action: "REPORT_CREATED",
         entityType: "REPORT",
         entityId: reportId,
         details: { clientId, reportType: report.reportType, title: report.title }
-      });
+      })) return res.status(409).json({ error: "Report already exists." });
 
       return res.status(201).json(report);
     } catch (err) {
@@ -199,18 +199,16 @@ function createReportingRouter(reports = memoryReports) {
       report.updatedAt = now;
       report.isImmutable = true;
 
-      if (!await reports.replace(report, report.revision)) {
-        return res.status(409).json({ error: "Report changed. Reload and review it." });
-      }
-
-      await auditLogger.log({
+      if (!await reports.replace(report, report.revision, {
         firmId,
         actorId,
         action: "REPORT_APPROVED",
         entityType: "REPORT",
         entityId: reportId,
         details: { clientId: report.clientId, approvedBy: actorId }
-      });
+      })) {
+        return res.status(409).json({ error: "Report changed. Reload and review it." });
+      }
 
       return res.status(200).json(publicReport(report));
     } catch (err) {
@@ -240,18 +238,16 @@ function createReportingRouter(reports = memoryReports) {
       report.publishedAt = now;
       report.updatedAt = now;
 
-      if (!await reports.replace(report, report.revision)) {
-        return res.status(409).json({ error: "Report changed. Reload and review it." });
-      }
-
-      await auditLogger.log({
+      if (!await reports.replace(report, report.revision, {
         firmId,
         actorId,
         action: "REPORT_PUBLISHED",
         entityType: "REPORT",
         entityId: reportId,
         details: { clientId: report.clientId, publishedAt: now }
-      });
+      })) {
+        return res.status(409).json({ error: "Report changed. Reload and review it." });
+      }
 
       return res.status(200).json(publicReport(report));
     } catch (err) {

@@ -153,6 +153,29 @@ async function main() {
       firmId: user.firmId, entityId: { $in: [migrated.id, migrated.clientId] },
     }).toArray();
     assert.deepEqual(migratedAuditEvents.map(event => event.action).sort(), ["CLIENT_CREATED", "CLIENT_IDENTITY_LINK_RECORDED"]);
+    const datesPath = linksPath + "/" + migrated.id + "/events";
+    const event = {
+      status: "CONFIRMED", sharingConfirmed: true, expectedRevision: 0,
+      sourceEventId: "e".repeat(64), instrumentRef: "a".repeat(64),
+      kind: "MATURITY", dateTimezone: "Asia/Kolkata", eventDate: "2028-02-29", sourceVerifiedOn: "2026-01-20",
+    };
+    assert.equal((await request(datesPath, "POST", { ...event, balance: 1200 }, accessToken)).status, 400);
+    assert.equal((await request(datesPath, "POST", { ...event, eventDate: "2027-02-29" }, accessToken)).status, 400);
+    const published = await request(datesPath, "POST", event, accessToken);
+    assert.equal(published.status, 201);
+    const firstRevision = (await published.json()).event;
+    assert.equal(firstRevision.sourceRevision, 1);
+    assert.equal(firstRevision.wealthClientId, migrated.clientId);
+    assert.equal(firstRevision.linkId, undefined);
+    const replay = await request(datesPath, "POST", event, accessToken);
+    assert.equal(replay.status, 200);
+    assert.deepEqual((await replay.json()).event, firstRevision);
+    assert.equal((await request(datesPath, "POST", { ...event, eventDate: "2028-03-01" }, accessToken)).status, 409);
+    const update = await request(datesPath, "POST", { ...event, eventDate: "2028-03-01", expectedRevision: 1 }, accessToken);
+    assert.equal(update.status, 200);
+    const secondRevision = (await update.json()).event;
+    assert.equal(secondRevision.sourceRevision, 2);
+    assert.equal(secondRevision.eventId, firstRevision.eventId);
     const taskResponse = await request("/api/v4/tasks", "POST", { title: "Synthetic release smoke task", clientId }, accessToken);
     assert.equal(taskResponse.status, 201);
     const { taskId } = await taskResponse.json();
@@ -177,13 +200,20 @@ async function main() {
     assert.equal(publicIdentity.kycStatus, "PENDING");
     assert.equal(publicIdentity.category, null);
     assert.equal(publicIdentity.riskProfileScore, null);
+    const afterRestart = await request(datesPath, "GET", undefined, accessToken);
+    assert.equal(afterRestart.status, 200);
+    assert.deepEqual((await afterRestart.json()).events, [secondRevision]);
     assert.equal((await request(linksPath + "/" + migrated.id, "DELETE", undefined, accessToken)).status, 204);
+    assert.equal((await request(datesPath, "GET", undefined, accessToken)).status, 404);
+    const withdrawn = await testDb.collection("portfolio_event_projections").findOne({ eventId: firstRevision.eventId, firmId: user.firmId });
+    assert.equal(withdrawn.status, "CANCELLED");
+    assert.equal(withdrawn.sourceRevision, 3);
     assert.equal((await request(backfillPath, "POST", identity, accessToken)).status, 409);
     const auditVerification = await request("/api/v4/audit/verify", "GET", undefined, accessToken);
     assert.equal(auditVerification.status, 200);
     assert.equal((await auditVerification.json()).status, "VERIFIED");
     await verifyDeployedRelease(frontend, api, expected);
-    console.log("Release smoke passed: web hashes, matching revision, readiness, authentication, audited task, identity migration, checkpoint, and restart persistence.");
+    console.log("Release smoke passed: web hashes, matching revision, readiness, authentication, audited task, identity migration, portfolio dates, checkpoint, and restart persistence.");
   } finally {
     await stop(backend);
     await closeServer(web);

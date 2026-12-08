@@ -4,6 +4,7 @@ import { newPinSalt } from "./pinCrypto";
 import type { HistoricalPricePoint } from "./market/types";
 import type { ImportDiscrepancy, ImportHistory, ImportPreview, ImportTarget, StatementRow } from "./statementImport";
 import type { ClientIdentityChange, ClientIdentitySnapshot } from "./clientIdentityReview";
+import type { EventSharingChange, EventSharingSnapshot } from "./portfolioEventProjection";
 
 export type FinnhubQuote = {
   symbol: string;
@@ -190,6 +191,24 @@ export async function changeClientIdentityLink({ endpoint, accessToken, signal, 
     signal, redirect: "error",
   }, accessToken);
   if (!response.ok) throw new Error(await readErrorMessage(response, "The identity link could not be updated."));
+}
+
+export async function requestPortfolioEventSharing({ endpoint, accessToken, signal, linkId, change }: TokenOptions & {
+  signal: AbortSignal;
+  linkId: string;
+  change?: EventSharingChange;
+}): Promise<EventSharingSnapshot | void> {
+  const path = "/api/v4/clients/review/links/" + encodeURIComponent(linkId) + "/events";
+  const response = await authorizedFetch(normalizeEndpoint(endpoint) + path, {
+    method: change ? "POST" : "GET", signal, redirect: "error",
+    headers: change ? { "Content-Type": "application/json" } : undefined,
+    body: change ? JSON.stringify(change) : undefined,
+  }, accessToken);
+  if (!response.ok) throw new Error(await readErrorMessage(response, "Shared portfolio dates are unavailable."));
+  if (change) return;
+  const { events, canPublish } = await response.json();
+  if (!Array.isArray(events) || typeof canPublish !== "boolean") throw new Error("The server returned an invalid shared date list.");
+  return { events, canPublish };
 }
 
 export function createStatementImportClient({ endpoint, accessToken, onUnauthorized }: TokenOptions & {

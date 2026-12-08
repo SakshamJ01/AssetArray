@@ -83,6 +83,7 @@ import {
   createStatementImportClient,
   loadServerClientIdentities,
   changeClientIdentityLink,
+  requestPortfolioEventSharing,
   createLegacyBackupClient,
   getAiProviderStatus,
   loginAdvisor,
@@ -3474,6 +3475,8 @@ function AppContent() {
               clients,
               load: async signal => loadServerClientIdentities(await identityReviewSession(signal)),
               changeLink: async (signal, change) => changeClientIdentityLink({ ...await identityReviewSession(signal), change }),
+              requestPortfolioDates: async (signal, linkId, change) =>
+                requestPortfolioEventSharing({ ...await identityReviewSession(signal), linkId, change }),
             } : undefined}
             selectedClientId={selectedClientId}
             setSelectedClientId={setSelectedClientId}

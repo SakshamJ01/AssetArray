@@ -102,6 +102,7 @@ describe("Backend domain route validation and optimistic concurrency", () => {
     const clients = mockCollection([{ id: "canonical", firmId: "firm_test", assignedUserIds: ["advisor_test"], version: 2 }]);
     const stored = new Map<string, any>();
     const links = {
+      updateMany: jest.fn(async () => ({ modifiedCount: 0 })),
       findOne: jest.fn(async (query) => Array.from(stored.values()).find(link => matches(link, query))),
       insertOne: jest.fn(async link => { stored.set(link.id, link); }),
       deleteOne: jest.fn(async query => {
@@ -111,9 +112,9 @@ describe("Backend domain route validation and optimistic concurrency", () => {
       }),
     };
     const events: any[] = [];
-    const audited = async (mutate: () => Promise<boolean>, describe: () => unknown) => {
+    const audited = async (mutate: () => Promise<unknown>, describe: (written: unknown) => unknown) => {
       const written = await mutate();
-      if (written) events.push(describe());
+      if (written) events.push(describe(written));
       return written;
     };
     const router = createClientRouter({ getCollection: (name: string) => name === "clients" ? clients : links }, audited);

@@ -4,13 +4,16 @@ import type { AppTheme } from "../theme";
 import type { Client } from "../types/wealth";
 import { compareIdentityFields, reviewableClients, reviewClientIdentities } from "../services/clientIdentityReview";
 import type { ClientIdentitySnapshot, ClientIdentityChange } from "../services/clientIdentityReview";
+import { PortfolioDateSharing } from "./PortfolioDateSharing";
+import type { PortfolioDateRequest } from "./PortfolioDateSharing";
 
 const pageSize = 25;
 
-export function ClientIdentityReview({ clients, load, changeLink, theme, styles }: {
+export function ClientIdentityReview({ clients, load, changeLink, requestPortfolioDates, theme, styles }: {
   clients: Client[];
   load: (signal: AbortSignal) => Promise<ClientIdentitySnapshot>;
   changeLink: (signal: AbortSignal, change: ClientIdentityChange) => Promise<void>;
+  requestPortfolioDates: PortfolioDateRequest;
   theme: AppTheme;
   styles: any;
 }) {
@@ -163,9 +166,11 @@ export function ClientIdentityReview({ clients, load, changeLink, theme, styles 
                 {snapshot.canManageLinks ? (
                   <Pressable accessibilityRole="button" disabled={pending} style={styles.linkButton}
                     onPress={() => removeLinkId === link.id ? void review({ removeLinkId: link.id }) : setRemoveLinkId(link.id)}>
-                    <Text style={styles.linkButtonText}>{removeLinkId === link.id ? "Confirm remove link" : "Remove link"}</Text>
+                    <Text style={styles.linkButtonText}>{removeLinkId === link.id ? "Confirm remove link and stop sharing dates" : "Remove link"}</Text>
                   </Pressable>
                 ) : null}
+                {target ? <PortfolioDateSharing linkId={link.id} holdings={source?.portfolio ?? []}
+                  request={requestPortfolioDates} theme={theme} styles={styles} /> : null}
               </View>
             );
           })}

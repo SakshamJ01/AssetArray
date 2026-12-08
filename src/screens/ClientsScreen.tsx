@@ -26,6 +26,7 @@ import { Client360Workspace, MobileExecutiveBriefCard } from "../components/clie
 import { ClientIdentityReview } from "../components/ClientIdentityReview";
 import type { loadServerClientIdentities } from "../services/secureSync";
 import type { ClientIdentityChange } from "../services/clientIdentityReview";
+import type { PortfolioDateRequest } from "../components/PortfolioDateSharing";
 
 export interface ClientsScreenProps {
   theme: AppTheme;
@@ -46,6 +47,7 @@ export interface ClientsScreenProps {
     clients: Client[];
     load: (signal: AbortSignal) => ReturnType<typeof loadServerClientIdentities>;
     changeLink: (signal: AbortSignal, change: ClientIdentityChange) => Promise<void>;
+    requestPortfolioDates: PortfolioDateRequest;
   };
   selectedClientId: string | null;
   setSelectedClientId: (id: string | null) => void;
@@ -538,7 +540,8 @@ export const ClientsScreen: React.FC<ClientsScreenProps> = React.memo(({
 
       {identityReview ? (
         <ClientIdentityReview key={identityReview.scope} clients={identityReview.clients}
-          load={identityReview.load} changeLink={identityReview.changeLink} theme={theme} styles={styles} />
+          load={identityReview.load} changeLink={identityReview.changeLink}
+          requestPortfolioDates={identityReview.requestPortfolioDates} theme={theme} styles={styles} />
       ) : null}
 
       {/* Main Dual Column: Roster & Details */}

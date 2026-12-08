@@ -9,9 +9,11 @@ const { ClientModel } = require("./clientModel");
 const { requirePermission, enforceTenantScope } = require("../auth/middleware");
 const { hasPermission, PERMISSIONS } = require("../auth/rbac");
 const { clientAccessFilter, validResourceId } = require("../auth/clientAccess");
+const { createEventProjectionRouter } = require("../portfolios/eventProjectionRoutes");
 
 function createClientRouter(dbManager, commit, access) {
   const router = express.Router();
+  router.use("/review/links/:linkId/events", createEventProjectionRouter(dbManager, commit, access));
   const fail = (status, message) => { throw Object.assign(new Error(message), { status }); };
   const mutableClientFields = new Set([
     "name", "email", "phone", "category", "riskProfile", "riskProfileScore",
@@ -189,10 +191,16 @@ function createClientRouter(dbManager, commit, access) {
     try {
       await commit(async session => {
         const result = await dbManager.getCollection("clientIdentityLinks").deleteOne(query, { session });
-        return result.deletedCount === 1;
-      }, () => ({
+        if (result.deletedCount !== 1) return false;
+        const cancelled = await dbManager.getCollection("portfolioEventProjections").updateMany(
+          { firmId: query.firmId, userId: query.userId, linkId: id, status: "CONFIRMED" },
+          { $set: { status: "CANCELLED", occurredAt: new Date().toISOString() }, $inc: { sourceRevision: 1 } },
+          { session },
+        );
+        return { cancelled: cancelled.modifiedCount };
+      }, ({ cancelled }) => ({
         firmId: query.firmId, actorId: query.userId, action: "CLIENT_IDENTITY_LINK_REMOVED",
-        entityType: "CLIENT_IDENTITY_LINK", entityId: id,
+        entityType: "CLIENT_IDENTITY_LINK", entityId: id, metadata: { cancelledPortfolioEvents: cancelled },
       }));
       return res.status(204).end();
     } catch {

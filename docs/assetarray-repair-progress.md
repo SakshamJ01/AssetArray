@@ -121,4 +121,10 @@ A device-only client can be previewed and imported individually as a server lead
 
 The browser test covered cancel, confirmation, the minimized request, and access from another advisor. The release smoke exercises concurrent requests, retry conflicts, audit history, and restart persistence. Real-data approvals, bulk reconciliation, authority for holdings, and application cutover are open.
 
+### Portfolio date projection
+
+After a reviewed client link, the desk can preview and explicitly share a verified bond maturity or an individually confirmed coupon date. Each event stores only the kind, calendar date, time zone, date of source verification, and opaque references. The linked device roster contributes one opaque portfolio reference per link. Holdings, instrument labels, balances, and supporting documents stay on the device. The server scopes every read and mutation to the linking account and rechecks access to the server client.
+
+Revising a previously shared date preserves its event ID and requires the current revision. Replaying an identical request produces no new revision. Withdrawing a date marks it cancelled; removing the client link cancels its shared dates in the same transaction. The projection is a source for future reminders. The CRM consumer, scheduled follow-up generation, additional event types, and hosted verification remain open.
+
 The Android JavaScript bundle now exports successfully after replacing a Node-only ingestion hash import with the app's portable SHA-256 implementation. The compatibility test checks historical UTF-8 fingerprints. CI also runs the Android bundle export. SecureStore and phone interactions still need device testing.

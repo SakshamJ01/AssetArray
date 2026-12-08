@@ -3,7 +3,7 @@ import { normalizeBackendEndpoint } from "./backendEndpoint";
 import { newPinSalt } from "./pinCrypto";
 import type { HistoricalPricePoint } from "./market/types";
 import type { ImportDiscrepancy, ImportHistory, ImportPreview, ImportTarget, StatementRow } from "./statementImport";
-import type { ClientIdentity } from "./clientIdentityReview";
+import type { ClientIdentityLinkInput, ClientIdentitySnapshot } from "./clientIdentityReview";
 
 export type FinnhubQuote = {
   symbol: string;
@@ -154,20 +154,40 @@ export function createBackendMarketClient({ endpoint, accessToken, onUnauthorize
 
 export async function loadServerClientIdentities({ endpoint, accessToken, signal }: TokenOptions & {
   signal: AbortSignal;
-}): Promise<ClientIdentity[]> {
+}): Promise<ClientIdentitySnapshot> {
   const response = await authorizedFetch(
     normalizeEndpoint(endpoint) + "/api/v4/clients/review/identities",
     { method: "GET", redirect: "error", signal },
     accessToken,
   );
   if (!response.ok) throw new Error("Server client identities are unavailable.");
-  const { clients } = await response.json();
+  const { clients, links, canManageLinks } = await response.json();
   if (!Array.isArray(clients) || !clients.every(client => client &&
       typeof client.id === "string" && typeof client.name === "string" &&
-      [client.email, client.phone].every(field => field == null || typeof field === "string"))) {
+      Number.isSafeInteger(client.version) && client.version >= 0 &&
+      [client.email, client.phone].every(field => field == null || typeof field === "string")) ||
+      !Array.isArray(links) || !links.every(link => link &&
+        typeof link.id === "string" && typeof link.deviceClientId === "string" &&
+        (link.clientId === null || typeof link.clientId === "string")) ||
+      typeof canManageLinks !== "boolean") {
     throw new Error("The server returned an invalid client identity list.");
   }
-  return clients;
+  return { clients, links, canManageLinks };
+}
+
+export async function changeClientIdentityLink({ endpoint, accessToken, signal, change }: TokenOptions & {
+  signal: AbortSignal;
+  change: ClientIdentityLinkInput | { removeLinkId: string };
+}): Promise<void> {
+  const removing = "removeLinkId" in change;
+  const path = "/api/v4/clients/review/links" + (removing ? "/" + encodeURIComponent(change.removeLinkId) : "");
+  const response = await authorizedFetch(normalizeEndpoint(endpoint) + path, {
+    method: removing ? "DELETE" : "POST",
+    headers: removing ? undefined : { "Content-Type": "application/json" },
+    body: removing ? undefined : JSON.stringify(change),
+    signal, redirect: "error",
+  }, accessToken);
+  if (!response.ok) throw new Error(await readErrorMessage(response, "The identity link could not be updated."));
 }
 
 export function createStatementImportClient({ endpoint, accessToken, onUnauthorized }: TokenOptions & {

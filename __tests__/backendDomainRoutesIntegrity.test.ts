@@ -40,6 +40,7 @@ async function invoke(router: any, method: string, routePath: string, req: any) 
     set(name: string, value: string) { (result.headers ??= {})[name] = value; return this; },
     status(code: number) { result.status = code; return this; },
     json(body: any) { result.body = body; return this; },
+    end() { return this; },
   };
   const handlers = layer.route.stack.map((entry: any) => entry.handle);
   const run = async (index: number): Promise<void> => {
@@ -65,23 +66,73 @@ const request = (body: any = {}, params: any = {}) => ({
 
 describe("Backend domain route validation and optimistic concurrency", () => {
   test("identity review projects only identity fields from the advisor's assigned clients in the current firm", async () => {
-    const projection = { _id: 0, id: 1, name: 1, email: 1, phone: 1 };
+    const projection = { _id: 0, id: 1, name: 1, email: 1, phone: 1, version: 1 };
     const find = jest.fn((query, options) => {
       expect(query).toEqual({ firmId: "firm_test", assignedUserIds: "advisor_test" });
       expect(options).toEqual({ projection });
       return { toArray: async () => [{ id: "client_test", name: "Client" }] };
     });
-    const router = createClientRouter({ getCollection: () => ({ find }) }, commit);
+    const findLinks = jest.fn((query) => {
+      expect(query).toEqual({ firmId: "firm_test", userId: "advisor_test" });
+      return { toArray: async () => [
+        { id: "link_visible", deviceClientId: "a", clientId: "client_test" },
+        { id: "link_hidden", deviceClientId: "b", clientId: "hidden" },
+      ] };
+    });
+    const router = createClientRouter({ getCollection: (name: string) => ({ find: name === "clients" ? find : findLinks }) }, commit);
     const result = await invoke(router, "get", "/review/identities", request());
     expect(result).toEqual({
       status: 200, headers: { "Cache-Control": "no-store" },
-      body: { clients: [{ id: "client_test", name: "Client" }] },
+      body: {
+        clients: [{ id: "client_test", name: "Client", version: 0 }],
+        links: [{ id: "link_visible", deviceClientId: "a", clientId: "client_test" },
+          { id: "link_hidden", deviceClientId: "b", clientId: null }],
+        canManageLinks: true,
+      },
     });
     const denied = await invoke(router, "get", "/review/identities", {
       ...request(), user: { ...request().user, role: "INVESTOR" },
     });
     expect(denied.status).toBe(403);
     expect(find).toHaveBeenCalledTimes(1);
+    expect(findLinks).toHaveBeenCalledTimes(1);
+  });
+
+  test("identity link needs a reviewed, assigned, current client and retries do not write a duplicate", async () => {
+    const clients = mockCollection([{ id: "canonical", firmId: "firm_test", assignedUserIds: ["advisor_test"], version: 2 }]);
+    const stored = new Map<string, any>();
+    const links = {
+      findOne: jest.fn(async (query) => Array.from(stored.values()).find(link => matches(link, query))),
+      insertOne: jest.fn(async link => { stored.set(link.id, link); }),
+      deleteOne: jest.fn(async query => {
+        if (!matches(stored.get(query.id), query)) return { deletedCount: 0 };
+        stored.delete(query.id);
+        return { deletedCount: 1 };
+      }),
+    };
+    const events: any[] = [];
+    const audited = async (mutate: () => Promise<boolean>, describe: () => unknown) => {
+      const written = await mutate();
+      if (written) events.push(describe());
+      return written;
+    };
+    const router = createClientRouter({ getCollection: (name: string) => name === "clients" ? clients : links }, audited);
+    const route = "/review/links";
+    const draft = { deviceClientId: "legacy", clientId: "canonical", expectedVersion: 2, reviewConfirmed: true };
+    expect((await invoke(router, "post", route, request({ ...draft, reviewConfirmed: false }))).status).toBe(400);
+    expect((await invoke(router, "post", route, request({ ...draft, clientId: "unassigned" }))).status).toBe(404);
+    expect((await invoke(router, "post", route, request({ ...draft, expectedVersion: 1 }))).status).toBe(409);
+    const created = await invoke(router, "post", route, request(draft));
+    expect(created.status).toBe(201);
+    expect((await invoke(router, "post", route, request(draft))).body).toEqual(created.body);
+    expect(links.insertOne).toHaveBeenCalledTimes(1);
+    const id = created.body.link.id;
+    const user = { ...request().user, id: "another_advisor" };
+    expect((await invoke(router, "delete", route + "/:id", { ...request({}, { id }), user })).status).toBe(204);
+    expect(stored.has(id)).toBe(true);
+    expect((await invoke(router, "delete", route + "/:id", request({}, { id }))).status).toBe(204);
+    expect(stored.has(id)).toBe(false);
+    expect(events.map(event => event.action)).toEqual(["CLIENT_IDENTITY_LINK_RECORDED", "CLIENT_IDENTITY_LINK_REMOVED"]);
   });
 
   test("client updates reject unknown fields and stale versions", async () => {

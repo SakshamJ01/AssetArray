@@ -3,6 +3,13 @@ import { isLegacyTestClient, isSyntheticClient } from "./syntheticClients";
 
 type IdentityField = "name" | "email" | "phone";
 export type ClientIdentity = { id: string; name: string; email?: string | null; phone?: string | null };
+export type ClientIdentityLink = { id: string; deviceClientId: string; clientId: string | null };
+export type ClientIdentitySnapshot = {
+  clients: (ClientIdentity & { version: number })[];
+  links: ClientIdentityLink[];
+  canManageLinks: boolean;
+};
+export type ClientIdentityLinkInput = { deviceClientId: string; clientId: string; expectedVersion: number; reviewConfirmed: true };
 
 type ReviewStatus = "Match" | "Different identity fields" | "Device only" | "Server only" | "Duplicate ID" | "Invalid ID";
 
@@ -25,8 +32,12 @@ function byExactId(identities: readonly ClientIdentity[]) {
   return byId;
 }
 
+export function reviewableClients(localClients: readonly Client[]) {
+  return localClients.filter(client => !isSyntheticClient(client) && !isLegacyTestClient(client));
+}
+
 export function reviewClientIdentities(localClients: readonly Client[], serverClients: readonly ClientIdentity[]) {
-  const device = byExactId(localClients.filter(client => !isSyntheticClient(client) && !isLegacyTestClient(client)));
+  const device = byExactId(reviewableClients(localClients));
   const server = byExactId(serverClients);
   const rows: IdentityReviewRow[] = [];
   for (const id of new Set([...device.keys(), ...server.keys()])) {

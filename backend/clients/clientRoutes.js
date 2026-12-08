@@ -7,7 +7,7 @@ const express = require("express");
 const crypto = require("crypto");
 const { ClientModel } = require("./clientModel");
 const { requirePermission, enforceTenantScope } = require("../auth/middleware");
-const { PERMISSIONS } = require("../auth/rbac");
+const { hasPermission, PERMISSIONS } = require("../auth/rbac");
 const { clientAccessFilter, validResourceId } = require("../auth/clientAccess");
 
 function createClientRouter(dbManager, commit, access) {
@@ -46,13 +46,83 @@ function createClientRouter(dbManager, commit, access) {
   router.get("/review/identities", requirePermission(PERMISSIONS.CLIENT_READ), async (req, res) => {
     res.set("Cache-Control", "no-store");
     try {
-      const clients = await dbManager.getCollection("clients").find(
-        enforceTenantScope(req, clientAccessFilter(req)),
-        { projection: { _id: 0, id: 1, name: 1, email: 1, phone: 1 } },
-      ).toArray();
-      res.json({ clients });
+      const [clients, links] = await Promise.all([
+        dbManager.getCollection("clients").find(
+          enforceTenantScope(req, clientAccessFilter(req)),
+          { projection: { _id: 0, id: 1, name: 1, email: 1, phone: 1, version: 1 } },
+        ).toArray(),
+        dbManager.getCollection("clientIdentityLinks").find(
+          enforceTenantScope(req, { userId: req.user.id }),
+          { projection: { _id: 0, id: 1, deviceClientId: 1, clientId: 1 } },
+        ).toArray(),
+      ]);
+      const accessibleIds = new Set(clients.map(client => client.id));
+      res.json({
+        clients: clients.map(client => ({ ...client, version: identityVersion(client) })),
+        links: links.map(link => ({ ...link, clientId: accessibleIds.has(link.clientId) ? link.clientId : null })),
+        canManageLinks: hasPermission(req.user.role, PERMISSIONS.CLIENT_WRITE),
+      });
     } catch {
       res.status(503).json({ error: "Server client identities are unavailable." });
+    }
+  });
+
+  function identityVersion(client) {
+    return Number.isSafeInteger(client.version) && client.version >= 0 ? client.version : 0;
+  }
+
+  router.post("/review/links", requirePermission(PERMISSIONS.CLIENT_WRITE), async (req, res) => {
+    const { deviceClientId, clientId, expectedVersion, reviewConfirmed } = req.body || {};
+    if (!validResourceId(deviceClientId) || !validResourceId(clientId) || !Number.isSafeInteger(expectedVersion) ||
+        expectedVersion < 0 || reviewConfirmed !== true) {
+      return res.status(400).json({ error: "Confirm a reviewed device ID, server ID, and current server version." });
+    }
+    const owner = enforceTenantScope(req, { userId: req.user.id });
+    const id = crypto.randomUUID();
+    const links = dbManager.getCollection("clientIdentityLinks");
+    let replay;
+    try {
+      const created = await commit(async session => {
+        const client = await dbManager.getCollection("clients").findOne(
+          enforceTenantScope(req, { id: clientId, ...clientAccessFilter(req) }), { session, projection: { version: 1 } },
+        );
+        if (!client) fail(404, "Server client is unavailable.");
+        replay = await links.findOne({ ...owner, deviceClientId, clientId }, { session });
+        if (replay) return false;
+        if (identityVersion(client) !== expectedVersion) fail(409, "Server identity changed. Compare client identities again.");
+        await links.insertOne({
+          ...owner, id, deviceClientId, clientId, reviewedClientVersion: expectedVersion,
+          schemaVersion: 1, createdAt: new Date().toISOString(),
+        }, { session });
+        return true;
+      }, () => ({
+        firmId: owner.firmId, actorId: owner.userId, action: "CLIENT_IDENTITY_LINK_RECORDED",
+        entityType: "CLIENT_IDENTITY_LINK", entityId: id, metadata: { clientId },
+      }));
+      return res.status(created ? 201 : 200).json({ link: { id: created ? id : replay.id, deviceClientId, clientId } });
+    } catch (error) {
+      if (error.code === 11000) return res.status(409).json({ error: "One of these IDs is already linked. Compare client identities again." });
+      return res.status(error.status || 503).json({
+        error: error.status && error.status < 500 ? error.message : "Client identity link storage is unavailable.",
+      });
+    }
+  });
+
+  router.delete("/review/links/:id", requirePermission(PERMISSIONS.CLIENT_WRITE), async (req, res) => {
+    const { id } = req.params;
+    if (!validResourceId(id)) return res.status(400).json({ error: "Invalid identity link ID." });
+    const query = enforceTenantScope(req, { userId: req.user.id, id });
+    try {
+      await commit(async session => {
+        const result = await dbManager.getCollection("clientIdentityLinks").deleteOne(query, { session });
+        return result.deletedCount === 1;
+      }, () => ({
+        firmId: query.firmId, actorId: query.userId, action: "CLIENT_IDENTITY_LINK_REMOVED",
+        entityType: "CLIENT_IDENTITY_LINK", entityId: id,
+      }));
+      return res.status(204).end();
+    } catch {
+      return res.status(503).json({ error: "Client identity link storage is unavailable." });
     }
   });
 

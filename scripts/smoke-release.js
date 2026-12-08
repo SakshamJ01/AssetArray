@@ -111,7 +111,25 @@ async function main() {
     const { accessToken, user } = await loginResponse.json();
     const client = await request("/api/v4/clients", "POST", { name: "Synthetic release smoke client" }, accessToken);
     assert.equal(client.status, 201);
-    const { client: { id: clientId } } = await client.json();
+    const { client: { id: clientId, version: clientVersion } } = await client.json();
+    const linksPath = "/api/v4/clients/review/links";
+    const identityDraft = {
+      deviceClientId: "synthetic-release-device-client",
+      clientId, expectedVersion: clientVersion, reviewConfirmed: true,
+    };
+    const linkResponse = await request(linksPath, "POST", identityDraft, accessToken);
+    assert.equal(linkResponse.status, 201);
+    const { link } = await linkResponse.json();
+    const repeated = await request(linksPath, "POST", identityDraft, accessToken);
+    assert.equal(repeated.status, 200);
+    assert.deepEqual((await repeated.json()).link, link);
+    const collision = await request(linksPath, "POST", {
+      ...identityDraft, deviceClientId: "other-device-client",
+    }, accessToken);
+    assert.equal(collision.status, 409);
+    assert.equal(await testDb.collection("audit_events").countDocuments({
+      firmId: user.firmId, action: "CLIENT_IDENTITY_LINK_RECORDED", entityId: link.id,
+    }), 1);
     const taskResponse = await request("/api/v4/tasks", "POST", { title: "Synthetic release smoke task", clientId }, accessToken);
     assert.equal(taskResponse.status, 201);
     const { taskId } = await taskResponse.json();
@@ -121,11 +139,14 @@ async function main() {
     const after = await request(`/api/v4/tasks/${taskId}`, "GET", undefined, accessToken);
     assert.equal(after.status, 200);
     assert.equal((await after.json()).clientId, clientId);
+    const reviewAfterRestart = await request("/api/v4/clients/review/identities", "GET", undefined, accessToken);
+    assert.equal(reviewAfterRestart.status, 200);
+    assert.deepEqual((await reviewAfterRestart.json()).links, [link]);
     const auditVerification = await request("/api/v4/audit/verify", "GET", undefined, accessToken);
     assert.equal(auditVerification.status, 200);
     assert.equal((await auditVerification.json()).status, "VERIFIED");
     await verifyDeployedRelease(frontend, api, expected);
-    console.log("Release smoke passed: web hashes, matching revision, readiness, authentication, audited task, checkpoint, and restart persistence.");
+    console.log("Release smoke passed: web hashes, matching revision, readiness, authentication, audited task and identity link, checkpoint, and restart persistence.");
   } finally {
     await stop(backend);
     await closeServer(web);

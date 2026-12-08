@@ -39,6 +39,7 @@ class DatabaseManager {
         sessions: this.db.collection("refresh_sessions"),
         rateLimits: this.db.collection("rate_limit_buckets"),
         clients: this.db.collection("clients"),
+        clientIdentityLinks: this.db.collection("client_identity_links"),
         households: this.db.collection("households"),
         portfolios: this.db.collection("portfolios"),
         sync: this.db.collection("encrypted_sync_blobs"),
@@ -101,6 +102,8 @@ class DatabaseManager {
         this.collections.clients.createIndex({ firmId: 1, assignedUserIds: 1 }),
         this.collections.clients.createIndex({ firmId: 1, householdId: 1 }),
         this.collections.clients.createIndex({ firmId: 1, pan: 1 }, { sparse: true }),
+        this.collections.clientIdentityLinks.createIndex({ firmId: 1, userId: 1, deviceClientId: 1 }, { unique: true }),
+        this.collections.clientIdentityLinks.createIndex({ firmId: 1, userId: 1, clientId: 1 }, { unique: true }),
 
         // Households: Partitioned by firmId
         this.collections.households.createIndex({ firmId: 1, id: 1 }, { unique: true }),

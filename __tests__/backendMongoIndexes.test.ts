@@ -4,7 +4,7 @@ describe("Database readiness and required indexes", () => {
   function managerWithCollections(createIndex: jest.Mock) {
     const manager = new DatabaseManager("mongodb://synthetic.invalid", "assetarray_test");
     const names = [
-      "firms", "users", "sessions", "clients", "households", "portfolios", "sync",
+      "firms", "users", "sessions", "clients", "clientIdentityLinks", "households", "portfolios", "sync",
       "broadcasts", "auditEvents", "legacyAudit", "aiResearch", "advisorTasks",
       "advisorActivity", "advisorDecisions", "workflowTasks", "workflowMeetings", "workflowDecisions", "workflowReports",
       "statementImports", "statementDiscrepancies", "rateLimits",
@@ -33,5 +33,7 @@ describe("Database readiness and required indexes", () => {
     expect(createIndex).toHaveBeenCalledWith({ firmId: 1, ownerId: 1 }, { unique: true });
     expect(createIndex).toHaveBeenCalledWith({ tenantId: 1, taskId: 1 }, { unique: true });
     expect(createIndex).toHaveBeenCalledWith({ firmId: 1, createdAt: -1 });
+    expect(createIndex).toHaveBeenCalledWith({ firmId: 1, userId: 1, deviceClientId: 1 }, { unique: true });
+    expect(createIndex).toHaveBeenCalledWith({ firmId: 1, userId: 1, clientId: 1 }, { unique: true });
   });
 });

@@ -82,6 +82,7 @@ import {
   createBackendMarketClient,
   createStatementImportClient,
   loadServerClientIdentities,
+  changeClientIdentityLink,
   createLegacyBackupClient,
   getAiProviderStatus,
   loginAdvisor,
@@ -1439,6 +1440,13 @@ function AppContent() {
   const statementImportGateway = useMemo(() => authSession?.accessToken
     ? createStatementImportClient({ endpoint: cloudSettings.endpoint, accessToken: authSession.accessToken })
     : null, [authSession?.accessToken, cloudSettings.endpoint]);
+
+  async function identityReviewSession(signal: AbortSignal) {
+    const generation = accountGeneration.current;
+    const token = await refreshAccessTokenIfNeeded();
+    if (!token || signal.aborted || generation !== accountGeneration.current) throw new Error("Session unavailable.");
+    return { endpoint: cloudSettings.endpoint, accessToken: token, signal };
+  }
 
   async function openUnlockedWorkspace(generation: number) {
     if (cacheScope === OFFLINE_CACHE_SCOPE || generation !== accountGeneration.current) return;
@@ -3464,12 +3472,8 @@ function AppContent() {
             identityReview={authSession && !rosterIssue ? {
               scope: cacheScope,
               clients,
-              load: async (signal) => {
-                const generation = accountGeneration.current;
-                const token = await refreshAccessTokenIfNeeded();
-                if (!token || signal.aborted || generation !== accountGeneration.current) throw new Error("Session unavailable.");
-                return loadServerClientIdentities({ endpoint: cloudSettings.endpoint, accessToken: token, signal });
-              },
+              load: async signal => loadServerClientIdentities(await identityReviewSession(signal)),
+              changeLink: async (signal, change) => changeClientIdentityLink({ ...await identityReviewSession(signal), change }),
             } : undefined}
             selectedClientId={selectedClientId}
             setSelectedClientId={setSelectedClientId}

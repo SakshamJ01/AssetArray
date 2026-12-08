@@ -25,6 +25,7 @@ import type { createStatementImportClient } from "../services/secureSync";
 import { Client360Workspace, MobileExecutiveBriefCard } from "../components/client360";
 import { ClientIdentityReview } from "../components/ClientIdentityReview";
 import type { loadServerClientIdentities } from "../services/secureSync";
+import type { ClientIdentityLinkInput } from "../services/clientIdentityReview";
 
 export interface ClientsScreenProps {
   theme: AppTheme;
@@ -44,6 +45,7 @@ export interface ClientsScreenProps {
     scope: string;
     clients: Client[];
     load: (signal: AbortSignal) => ReturnType<typeof loadServerClientIdentities>;
+    changeLink: (signal: AbortSignal, change: ClientIdentityLinkInput | { removeLinkId: string }) => Promise<void>;
   };
   selectedClientId: string | null;
   setSelectedClientId: (id: string | null) => void;
@@ -536,7 +538,7 @@ export const ClientsScreen: React.FC<ClientsScreenProps> = React.memo(({
 
       {identityReview ? (
         <ClientIdentityReview key={identityReview.scope} clients={identityReview.clients}
-          load={identityReview.load} theme={theme} styles={styles} />
+          load={identityReview.load} changeLink={identityReview.changeLink} theme={theme} styles={styles} />
       ) : null}
 
       {/* Main Dual Column: Roster & Details */}

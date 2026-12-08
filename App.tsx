@@ -2122,24 +2122,6 @@ function AppContent() {
     setGoalDraft(emptyGoalDraft);
   }
 
-  function addSelectedClientReportToVault() {
-    if (!selectedClient) {
-      Alert.alert("Select a client", "Open a client first before saving a report.");
-      return;
-    }
-
-    const doc: VaultDocument = {
-      id: `${Date.now()}`,
-      clientName: selectedClient.name,
-      fileName: `${selectedClient.name.replace(/\s+/g, "_")}_review_report.txt`,
-      category: "Report",
-      date: formatDate(),
-      status: "Stored",
-    };
-    setVaultDocuments((current) => [doc, ...current]);
-    Alert.alert("Saved to vault", "Client report draft has been stored in the document vault.");
-  }
-
   function updateAdvisorMessageDraft<K extends keyof AdvisorMessageDraft>(
     key: K,
     value: AdvisorMessageDraft[K]
@@ -2177,7 +2159,7 @@ function AppContent() {
       fileName: vaultDocumentDraft.fileName.trim(),
       category: vaultDocumentDraft.category,
       date: formatDate(),
-      status: "Stored",
+      status: "Reference",
     };
     setVaultDocuments((current) => [next, ...current]);
     setVaultDocumentDraft(emptyVaultDocumentDraft);
@@ -3423,6 +3405,7 @@ function AppContent() {
             vaultDocumentDraft={vaultDocumentDraft}
             setVaultDocumentDraft={setVaultDocumentDraft}
             saveVaultDocumentDraftAction={saveVaultDocumentDraftAction}
+            onOpenDocumentVault={() => setIsDocumentVaultOpen(true)}
             vaultDocuments={vaultDocuments}
             currencyDisplay={currencyDisplay}
             styles={styles}
@@ -3615,11 +3598,9 @@ function AppContent() {
         isDocumentVaultOpen={isDocumentVaultOpen}
         setIsDocumentVaultOpen={setIsDocumentVaultOpen}
         selectedClient={selectedClient}
-        onUpdateClientHoldings={(cId, updated) => {
-          setClients((current) =>
-            current.map((c) => (c.id === cId ? { ...c, portfolio: updated } : c))
-          );
-        }}
+        vaultScope={cacheScope}
+        onSelectVaultClient={setSelectedClientId}
+        statementImportGateway={statementImportGateway}
       />
 
       <ClientOnboardingWizardModal

@@ -70,7 +70,7 @@ export type VaultDocument = {
   fileName: string;
   category: VaultCategory;
   date: string;
-  status: "Stored" | "Shared";
+  status: "Reference" | "Stored" | "Shared";
 };
 
 export type VaultDocumentDraft = {

@@ -1,71 +1,66 @@
+import AsyncStorage from "@react-native-async-storage/async-storage";
 import { getInitialSampleDocuments } from "../src/hooks/useDocumentVault";
-import { storageService } from "../src/platform/storage";
+import { documentVaultKey, listVaultDocuments, removeVaultPdf, saveVaultPdf, vaultPdfBytes } from "../src/services/documentVault";
+
 jest.mock("@react-native-async-storage/async-storage", () =>
   require("@react-native-async-storage/async-storage/jest/async-storage-mock")
 );
-import { FiduciaryDocument } from "../src/types/wealth";
+jest.mock("../src/platform/storage/quarantineCipher", () => {
+  const { createCipheriv, createDecipheriv, randomBytes } = require("node:crypto");
+  const key = randomBytes(32);
+  return {
+    sealQuarantine: async (scope: string, value: string) => {
+      const iv = randomBytes(12);
+      const cipher = createCipheriv("aes-256-gcm", key, iv).setAAD(Buffer.from(scope));
+      return Buffer.concat([iv, cipher.update(value, "utf8"), cipher.final(), cipher.getAuthTag()]).toString("base64");
+    },
+    openQuarantine: async (scope: string, value: string) => {
+      const raw = Buffer.from(value, "base64");
+      const cipher = createDecipheriv("aes-256-gcm", key, raw.subarray(0, 12))
+        .setAAD(Buffer.from(scope)).setAuthTag(raw.subarray(-16));
+      return Buffer.concat([cipher.update(raw.subarray(12, -16)), cipher.final()]).toString("utf8");
+    },
+  };
+});
 
-describe("Document Vault Core Logic & Storage Persistence", () => {
-  const testClientId = "client-family-office-99";
-  const storageKey = `ASSETARRAY_DOCS_${testClientId}`;
+const pdf = Buffer.from("%PDF-1.7\n% Synthetic content\n%%EOF\n");
+const account = "firm-1-account-a";
+const sharedLocalId = "same-client-id";
+const record = { scope: account, clientId: sharedLocalId, bytes: pdf, name: "Private title", notes: "Private note", category: "legal" as const };
 
-  beforeEach(async () => {
-    await storageService.removeItem(storageKey);
-  });
+beforeEach(async () => { await AsyncStorage.clear(); });
 
-  test("generates standard initial sample fiduciary documents with DPDP zero-PII masking", () => {
-    const docs = getInitialSampleDocuments(testClientId);
-    expect(docs.length).toBeGreaterThanOrEqual(2);
+test("sample references carry no bytes or verification", () => {
+  const documents = getInitialSampleDocuments(sharedLocalId);
+  expect(documents).toHaveLength(2);
+  expect(documents.every(row => row.status === "pending_review" && !row.contentBase64)).toBe(true);
+});
 
-    const kycDoc = docs.find((d) => d.category === "kyc");
-    expect(kycDoc).toBeDefined();
-    expect(kycDoc?.name).toContain("CKYC");
-    expect(kycDoc?.status).toBe("verified");
+test("vault stores encrypted PDF bytes by account and client, with no legacy borrowing", async () => {
+  await AsyncStorage.setItem("ASSETARRAY_DOCS_" + sharedLocalId, JSON.stringify(getInitialSampleDocuments(sharedLocalId)));
+  await expect(listVaultDocuments(account, sharedLocalId)).resolves.toEqual([]);
+  const [saved] = await saveVaultPdf(record);
+  const key = documentVaultKey(account, sharedLocalId);
+  const encrypted = (await AsyncStorage.getItem(key))!;
+  expect(encrypted).toMatch(/^AV1\./);
+  expect(encrypted).not.toContain(record.name);
+  expect(encrypted).not.toContain(pdf.toString("base64"));
+  expect(await listVaultDocuments(account, sharedLocalId)).toEqual([saved]);
+  expect(Buffer.from(vaultPdfBytes(saved))).toEqual(pdf);
+  const otherAccount = "firm-1-account-b";
+  expect(await listVaultDocuments(otherAccount, sharedLocalId)).toEqual([]);
+  expect(await listVaultDocuments(account, "other-client")).toEqual([]);
+  await AsyncStorage.setItem(documentVaultKey(otherAccount, sharedLocalId), encrypted);
+  await expect(listVaultDocuments(otherAccount, sharedLocalId)).rejects.toThrow();
+  expect(await removeVaultPdf(account, sharedLocalId, saved.id)).toEqual([]);
+});
 
-    const ipsDoc = docs.find((d) => d.category === "ips");
-    expect(ipsDoc).toBeDefined();
-    expect(ipsDoc?.name).toContain("Investment Policy Statement");
-  });
-
-  test("persists, updates, and deletes fiduciary documents in storage correctly", async () => {
-    const initialDocs = getInitialSampleDocuments(testClientId);
-    await storageService.setItem(storageKey, JSON.stringify(initialDocs));
-
-    // Verify stored
-    const raw = await storageService.getItem(storageKey);
-    expect(raw).not.toBeNull();
-    const parsed: FiduciaryDocument[] = JSON.parse(raw!);
-    expect(parsed.length).toBe(initialDocs.length);
-
-    // Add a new document
-    const newDoc: FiduciaryDocument = {
-      id: `doc-${Date.now()}-test`,
-      clientId: testClientId,
-      name: "Family Trust Deed 2026",
-      category: "legal",
-      fileSizeFormatted: "2.4 MB",
-      uploadedAt: new Date().toISOString(),
-      mimeType: "application/pdf",
-      status: "verified",
-      notes: "Executed in Mumbai",
-    };
-
-    const updated = [newDoc, ...parsed];
-    await storageService.setItem(storageKey, JSON.stringify(updated));
-
-    // Read back and verify added
-    const readAfterAdd = await storageService.getItem(storageKey);
-    const parsedAfterAdd: FiduciaryDocument[] = JSON.parse(readAfterAdd!);
-    expect(parsedAfterAdd.length).toBe(initialDocs.length + 1);
-    expect(parsedAfterAdd[0].name).toBe("Family Trust Deed 2026");
-
-    // Remove the document
-    const filtered = parsedAfterAdd.filter((d) => d.id !== newDoc.id);
-    await storageService.setItem(storageKey, JSON.stringify(filtered));
-
-    const readAfterDelete = await storageService.getItem(storageKey);
-    const parsedAfterDelete: FiduciaryDocument[] = JSON.parse(readAfterDelete!);
-    expect(parsedAfterDelete.length).toBe(initialDocs.length);
-    expect(parsedAfterDelete.some((d) => d.id === newDoc.id)).toBe(false);
-  });
+test("invalid, unsupported, and failed uploads do not produce stored records", async () => {
+  await expect(saveVaultPdf({ ...record, bytes: Buffer.from("<html>not a PDF</html>") })).rejects.toThrow("valid PDF");
+  await expect(saveVaultPdf({ ...record, category: "kyc" })).rejects.toThrow("available document category");
+  jest.mocked(AsyncStorage.setItem).mockRejectedValueOnce(new Error("Quota exceeded"));
+  await expect(saveVaultPdf(record)).rejects.toThrow("Quota exceeded");
+  expect(await listVaultDocuments(account, sharedLocalId)).toEqual([]);
+  await Promise.all([saveVaultPdf(record), saveVaultPdf({ ...record, name: "Another PDF" })]);
+  expect(await listVaultDocuments(account, sharedLocalId)).toHaveLength(2);
 });

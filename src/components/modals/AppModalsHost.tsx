@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useState } from "react";
 import { Alert, Modal } from "react-native";
 import { AppTheme } from "../../theme";
 import {
@@ -9,7 +9,6 @@ import {
   ClientDraft,
   CloudSettings,
   HoldingDraft,
-  PortfolioHolding,
 } from "../../types/wealth";
 import { BillingPackage } from "../../platform/billing";
 import { purchasePackage, restorePurchases } from "../../services/revenueCat";
@@ -21,6 +20,8 @@ import { SyncConfigModal } from "./SyncConfigModal";
 import { BroadcastModal } from "./BroadcastModal";
 import { AboutLegalModal } from "./AboutLegalModal";
 import { DocumentVaultModal } from "./DocumentVaultModal";
+import { StatementImportModal } from "./StatementImportModal";
+import type { createStatementImportClient } from "../../services/secureSync";
 import { PaywallScreen } from "../../screens/PaywallScreen";
 
 export interface PendingConfirmState {
@@ -94,7 +95,9 @@ export interface AppModalsHostProps {
   isDocumentVaultOpen?: boolean;
   setIsDocumentVaultOpen?: (open: boolean) => void;
   selectedClient?: Client | null;
-  onUpdateClientHoldings?: (clientId: string, updatedHoldings: PortfolioHolding[]) => void;
+  vaultScope: string;
+  onSelectVaultClient: (clientId: string) => void;
+  statementImportGateway: ReturnType<typeof createStatementImportClient> | null;
 }
 
 export const AppModalsHost: React.FC<AppModalsHostProps> = ({
@@ -145,8 +148,11 @@ export const AppModalsHost: React.FC<AppModalsHostProps> = ({
   isDocumentVaultOpen = false,
   setIsDocumentVaultOpen,
   selectedClient = null,
-  onUpdateClientHoldings,
+  vaultScope,
+  onSelectVaultClient,
+  statementImportGateway,
 }) => {
+  const [vaultImportOpen, setVaultImportOpen] = useState(false);
   return (
     <>
       <DocumentVaultModal
@@ -155,9 +161,17 @@ export const AppModalsHost: React.FC<AppModalsHostProps> = ({
         theme={theme}
         client={selectedClient}
         clients={clients}
-        onUpdateClientHoldings={onUpdateClientHoldings}
+        scope={vaultScope}
+        canWrite={["ADMIN", "ADVISOR", "OPERATIONS"].includes(authSession?.user.role ?? "")}
+        onSelectClient={onSelectVaultClient}
+        onOpenStatementImport={() => {
+          setIsDocumentVaultOpen?.(false);
+          setVaultImportOpen(true);
+        }}
         isDesktop={isDesktop}
       />
+      <StatementImportModal visible={vaultImportOpen} onClose={() => setVaultImportOpen(false)}
+        theme={theme} gateway={statementImportGateway} />
 
       <ClientEditorModal
         visible={isEditorOpen}

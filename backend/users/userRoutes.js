@@ -39,6 +39,11 @@ function createUserRouter(dbManager, tokenSecret) {
         res.status(400).json({ error: "username and password are required." });
         return;
       }
+      const normalizedRole = normalizeRole(role || "ADVISOR");
+      if (!normalizedRole) {
+        res.status(400).json({ error: "A valid user role is required." });
+        return;
+      }
 
       const cleanUsername = String(username).trim().toLowerCase();
       const existing = await usersCol.findOne({ username: cleanUsername });
@@ -57,7 +62,7 @@ function createUserRouter(dbManager, tokenSecret) {
           username: cleanUsername,
           fullName: fullName || cleanUsername,
           email: email || null,
-          role: normalizeRole(role),
+          role: normalizedRole,
           passwordSalt: salt,
           passwordHash: pwdHash,
           active: true,

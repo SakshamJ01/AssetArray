@@ -85,7 +85,9 @@ describe("V4 RBAC & CAPABILITY PERMISSIONS MATRIX", () => {
     expect(normalizeRole("principal")).toBe(ROLES.ADMIN);
     expect(normalizeRole("rm")).toBe(ROLES.ADVISOR);
     expect(normalizeRole("ops")).toBe(ROLES.OPERATIONS);
-    expect(normalizeRole("unknown_role")).toBe(ROLES.ADVISOR);
+    expect(normalizeRole("unknown_role")).toBeNull();
+    expect(normalizeRole(undefined)).toBeNull();
+    expect(hasPermission("unknown_role", PERMISSIONS.TASKS_WRITE)).toBe(false);
   });
 
   test("requirePermission middleware blocks unauthorized roles with HTTP 403", () => {
@@ -109,5 +111,21 @@ describe("V4 RBAC & CAPABILITY PERMISSIONS MATRIX", () => {
     let nextCalledAdmin = false;
     guard(reqAdmin, resAdmin, () => { nextCalledAdmin = true; });
     expect(nextCalledAdmin).toBe(true);
+  });
+
+  test("requirePermission denies an unknown or missing role", () => {
+    const guard = requirePermission(PERMISSIONS.TASKS_WRITE);
+    for (const [role, expectedStatus] of [["UNKNOWN_ROLE", 403], [undefined, 401]] as const) {
+      const req: any = { user: { id: "u1", role } };
+      const res: any = {
+        statusCode: 200,
+        status(code: number) { this.statusCode = code; return this; },
+        json(data: any) { this.data = data; },
+      };
+      let nextCalled = false;
+      guard(req, res, () => { nextCalled = true; });
+      expect(res.statusCode).toBe(expectedStatus);
+      expect(nextCalled).toBe(false);
+    }
   });
 });

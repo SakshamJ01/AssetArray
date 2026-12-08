@@ -9,14 +9,15 @@
  */
 
 const express = require("express");
-const { enforceTenantScope } = require("../../auth/middleware");
+const { requirePermission, enforceTenantScope } = require("../../auth/middleware");
+const { PERMISSIONS } = require("../../auth/rbac");
 const { auditLogger } = require("../../audit/auditLogger");
 
 function createAiRouter() {
   const router = express.Router();
 
   // POST /api/v4/ai/explain
-  router.post("/explain", async (req, res) => {
+  router.post("/explain", requirePermission(PERMISSIONS.FINANCIAL_READ), async (req, res) => {
     try {
       const scope = enforceTenantScope(req, {});
       const firmId = scope.firmId;
@@ -67,7 +68,7 @@ function createAiRouter() {
   });
 
   // POST /api/v4/ai/meeting-brief
-  router.post("/meeting-brief", async (req, res) => {
+  router.post("/meeting-brief", requirePermission(PERMISSIONS.FINANCIAL_READ), async (req, res) => {
     try {
       const scope = enforceTenantScope(req, {});
       const firmId = scope.firmId;
@@ -141,7 +142,7 @@ function createAiRouter() {
   });
 
   // POST /api/v4/ai/challenge
-  router.post("/challenge", async (req, res) => {
+  router.post("/challenge", requirePermission(PERMISSIONS.FINANCIAL_READ), async (req, res) => {
     try {
       const scope = enforceTenantScope(req, {});
       const firmId = scope.firmId;
@@ -196,7 +197,7 @@ function createAiRouter() {
   });
 
   // POST /api/v4/ai/draft-communication
-  router.post("/draft-communication", async (req, res) => {
+  router.post("/draft-communication", requirePermission(PERMISSIONS.FINANCIAL_READ), async (req, res) => {
     try {
       const scope = enforceTenantScope(req, {});
       const firmId = scope.firmId;

@@ -1,3 +1,4 @@
+import { accountCacheScope, OFFLINE_CACHE_SCOPE, scopedCacheKey } from "./src/services/accountCache";
 import "react-native-get-random-values";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import React, { useEffect, useMemo, useRef, useState } from "react";
@@ -60,6 +61,7 @@ import { AiWealthCopilot } from "./src/components/AiWealthCopilot";
 import { AdvisorCommandCenter } from "./src/features/advisor";
 import { AdvisorMessagesScreen } from "./src/screens/workspace/AdvisorMessagesScreen";
 import { setHapticsEnabled, triggerSuccessHaptic } from "./src/services/haptics";
+import { DEFAULT_BACKEND_ENDPOINT, normalizeBackendEndpoint } from "./src/services/backendEndpoint";
 import { AppModalsHost } from "./src/components/modals/AppModalsHost";
 import { FirstLoginPinModal } from "./src/components/modals/FirstLoginPinModal";
 import { ClientOnboardingWizardModal } from "./src/components/modals/ClientOnboardingWizardModal";
@@ -195,8 +197,6 @@ const ADVISOR_MESSAGES_KEY = "asset_array_advisor_messages";
 const VAULT_DOCUMENTS_KEY = "asset_array_vault_documents";
 
 
-const DEFAULT_BACKEND_ENDPOINT = "https://assetarray.onrender.com";
-
 const emptyCloudSettings: CloudSettings = {
   endpoint: DEFAULT_BACKEND_ENDPOINT,
   ownerName: "",
@@ -245,9 +245,9 @@ import {
   buildHoldingDraftFromHolding,
 } from "./src/services/wealthHelpers";
 
-async function persistClients(clients: Client[]) {
+async function persistClients(clients: Client[], scope: string) {
   // Synthetic aggregates must never be written into the roster store.
-  await persistMigratedClients(clients);
+  await persistMigratedClients(clients, scope);
 }
 
 async function persistBiometric(value: boolean) {
@@ -274,22 +274,22 @@ async function persistAuthSession(value: AuthSession | null) {
   await storageService.setSecureItem(AUTH_SESSION_KEY, JSON.stringify(value));
 }
 
-async function persistGoals(goals: Goal[]) {
-  await AsyncStorage.setItem(GOALS_KEY, JSON.stringify(goals));
+async function persistGoals(goals: Goal[], scope: string) {
+  await AsyncStorage.setItem(scopedCacheKey(GOALS_KEY, scope), JSON.stringify(goals));
 }
 
-async function persistAdvisorMessages(messages: AdvisorMessage[]) {
-  await AsyncStorage.setItem(ADVISOR_MESSAGES_KEY, JSON.stringify(messages));
+async function persistAdvisorMessages(messages: AdvisorMessage[], scope: string) {
+  await AsyncStorage.setItem(scopedCacheKey(ADVISOR_MESSAGES_KEY, scope), JSON.stringify(messages));
 }
 
-async function persistVaultDocuments(documents: VaultDocument[]) {
-  await AsyncStorage.setItem(VAULT_DOCUMENTS_KEY, JSON.stringify(documents));
+async function persistVaultDocuments(documents: VaultDocument[], scope: string) {
+  await AsyncStorage.setItem(scopedCacheKey(VAULT_DOCUMENTS_KEY, scope), JSON.stringify(documents));
 }
 
 function isValidBackendEndpoint(value: string) {
   try {
-    const parsed = new URL(value.trim());
-    return parsed.protocol === "http:" || parsed.protocol === "https:";
+    normalizeBackendEndpoint(value);
+    return true;
   } catch {
     return false;
   }
@@ -331,6 +331,8 @@ function AppContent() {
   const [isSyncing, setIsSyncing] = useState(false);
   const [isSyncModalOpen, setIsSyncModalOpen] = useState(false);
   const [aboutSheet, setAboutSheet] = useState<AboutSheet | null>(null);
+  const [cacheScope, setCacheScope] = useState(OFFLINE_CACHE_SCOPE);
+  const accountGeneration = useRef(0);
   const [authSession, setAuthSession] = useState<AuthSession | null>(null);
   const [authPassword, setAuthPassword] = useState("");
   const [showAuthPassword, setShowAuthPassword] = useState(false);
@@ -582,6 +584,49 @@ function AppContent() {
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [clients, selectedClientIds]);
 
+  async function loadAccountCache(scope: string) {
+    const generation = ++accountGeneration.current;
+    const [roster, goalsRaw, messagesRaw, documentsRaw, marketRaw] = await Promise.all([
+      loadAndMigrateClients(scope),
+      AsyncStorage.getItem(scopedCacheKey(GOALS_KEY, scope)),
+      AsyncStorage.getItem(scopedCacheKey(ADVISOR_MESSAGES_KEY, scope)),
+      AsyncStorage.getItem(scopedCacheKey(VAULT_DOCUMENTS_KEY, scope)),
+      AsyncStorage.getItem(scopedCacheKey(MARKET_MESSAGE_KEY, scope)),
+    ]);
+    if (generation !== accountGeneration.current) {
+      throw new Error("The active account changed while reading its cache.");
+    }
+    setSelectedClientId(null);
+    setSelectedClientIds([]);
+    setClients(roster.clients.map(client => ({ ...client, avatarUrl: getClientAvatar(client) })));
+    setGoals(parseStoredJson(goalsRaw, [] as Goal[]));
+    setAdvisorMessages(parseStoredJson(messagesRaw, [] as AdvisorMessage[]));
+    setVaultDocuments(parseStoredJson(documentsRaw, [] as VaultDocument[]));
+    setMarketMessage(marketRaw || "");
+    setBroadcastMessage(marketRaw || "");
+    setMarketResearchNotes("");
+    setAdvisorMessageDraft(emptyAdvisorMessageDraft);
+    setVaultDocumentDraft(emptyVaultDocumentDraft);
+    setCacheScope(scope);
+  }
+
+  function clearAccountView() {
+    accountGeneration.current += 1;
+    setIsUnlocked(false);
+    setSelectedClientId(null);
+    setSelectedClientIds([]);
+    setClients([]);
+    setGoals([]);
+    setAdvisorMessages([]);
+    setVaultDocuments([]);
+    setMarketMessage("");
+    setBroadcastMessage("");
+    setMarketResearchNotes("");
+    setAdvisorMessageDraft(emptyAdvisorMessageDraft);
+    setVaultDocumentDraft(emptyVaultDocumentDraft);
+    setCacheScope(OFFLINE_CACHE_SCOPE);
+  }
+
   useEffect(() => {
     async function load() {
       try {
@@ -594,11 +639,7 @@ function AppContent() {
           pin,
           rawBiometric,
           rawCloudSettings,
-          storedMessage,
           rawDarkMode,
-          rawGoals,
-          rawAdvisorMessages,
-          rawVaultDocuments,
           rawAuthSession,
           rawHaptics,
           rawThemeMode,
@@ -606,11 +647,7 @@ function AppContent() {
           storageService.getSecureItem(PIN_KEY),
           storageService.getSecureItem(BIOMETRIC_KEY),
           storageService.getSecureItem(CLOUD_SETTINGS_KEY),
-          storageService.getSecureItem(MARKET_MESSAGE_KEY),
           storageService.getSecureItem(DARK_MODE_KEY),
-          AsyncStorage.getItem(GOALS_KEY),
-          AsyncStorage.getItem(ADVISOR_MESSAGES_KEY),
-          AsyncStorage.getItem(VAULT_DOCUMENTS_KEY),
           storageService.getSecureItem(AUTH_SESSION_KEY),
           storageService.getSecureItem(HAPTICS_KEY),
           storageService.getSecureItem(THEME_MODE_KEY),
@@ -618,28 +655,18 @@ function AppContent() {
 
         setStoredPin(pin);
         setBiometricEnabled(parseStoredJson(rawBiometric, false));
-        // Versioned, test-data-aware migration of the local client roster.
-        // Legacy pre-V4 / synthetic / known-test records are quarantined here so
-        // a browser can never serve old test state into the client roster.
-        const migration = await loadAndMigrateClients();
-        const enrichedClients = migration.clients.map((c) => ({
-          ...c,
-          avatarUrl: getClientAvatar(c),
-        }));
-        setClients(enrichedClients);
         const loadedCloudSettings = parseStoredJson(rawCloudSettings, emptyCloudSettings);
-        if (!loadedCloudSettings.endpoint || !loadedCloudSettings.endpoint.trim() || loadedCloudSettings.endpoint.includes("localhost") || loadedCloudSettings.endpoint.includes("127.0.0.1") || loadedCloudSettings.endpoint.includes("192.168") || loadedCloudSettings.endpoint.includes("10.18")) {
+        let resetUnapprovedEndpoint = false;
+        try {
+          loadedCloudSettings.endpoint = normalizeBackendEndpoint(loadedCloudSettings.endpoint || "");
+        } catch {
           loadedCloudSettings.endpoint = DEFAULT_BACKEND_ENDPOINT;
+          resetUnapprovedEndpoint = true;
         }
         if (loadedCloudSettings.authUsername === "admin") {
           loadedCloudSettings.authUsername = "";
         }
         setCloudSettings(loadedCloudSettings);
-
-        if (storedMessage) {
-          setMarketMessage(storedMessage);
-          setBroadcastMessage(storedMessage);
-        }
 
         const isDark = parseStoredJson(rawDarkMode, true);
         setDarkModeEnabled(isDark);
@@ -651,12 +678,46 @@ function AppContent() {
         const nextHapticsEnabled = parseStoredJson(rawHaptics, true);
         setHapticsEnabledState(nextHapticsEnabled);
         setHapticsEnabled(nextHapticsEnabled);
-        setGoals(parseStoredJson(rawGoals, [] as Goal[]));
-        setAdvisorMessages(parseStoredJson(rawAdvisorMessages, [] as AdvisorMessage[]));
-        setVaultDocuments(parseStoredJson(rawVaultDocuments, [] as VaultDocument[]));
-
-        const parsedSession = parseStoredJson<AuthSession | null>(rawAuthSession, null);
-        if (parsedSession) {
+        let parsedSession = parseStoredJson<AuthSession | null>(rawAuthSession, null);
+        if (parsedSession && !resetUnapprovedEndpoint) {
+          try {
+            const savedScope = accountCacheScope(loadedCloudSettings.endpoint, parsedSession.user);
+            if (parsedSession.expiresAt <= Date.now() + 15_000) {
+              const refreshed = await refreshAdvisorToken({
+                endpoint: loadedCloudSettings.endpoint, refreshToken: parsedSession.refreshToken,
+              });
+              if (accountCacheScope(loadedCloudSettings.endpoint, refreshed.user) !== savedScope) {
+                throw new Error("Refreshed session identity changed.");
+              }
+              parsedSession = {
+                user: refreshed.user,
+                accessToken: refreshed.accessToken,
+                refreshToken: refreshed.refreshToken,
+                expiresAt: Date.now() + refreshed.expiresIn * 1000,
+              };
+              await persistAuthSession(parsedSession);
+            }
+            const profile = await getAdvisorProfile({
+              endpoint: loadedCloudSettings.endpoint, accessToken: parsedSession.accessToken,
+            });
+            const verifiedScope = accountCacheScope(loadedCloudSettings.endpoint, profile.user);
+            if (verifiedScope !== savedScope) {
+              throw new Error("Saved session identity changed.");
+            }
+            await loadAccountCache(verifiedScope);
+          } catch {
+            await persistAuthSession(null);
+            parsedSession = null;
+          }
+        } else if (!parsedSession) {
+          await loadAccountCache(OFFLINE_CACHE_SCOPE);
+        }
+        if (parsedSession && resetUnapprovedEndpoint) {
+          await persistAuthSession(null);
+          setAuthSession(null);
+          setAuthState("Session cleared because the saved backend endpoint is not approved. Sign in again.");
+          setIsUnlocked(false);
+        } else if (parsedSession) {
           setAuthSession(parsedSession);
           setIsUnlocked(true);
           setAuthState(`Connected as ${parsedSession.user.username}`);
@@ -701,35 +762,35 @@ function AppContent() {
   useEffect(() => {
     if (!isReady || !isUnlocked) return;
     const t = setTimeout(() => {
-      void persistClients(clients);
-      void storageService.setSecureItem(MARKET_MESSAGE_KEY, marketMessage);
+      void persistClients(clients, cacheScope);
+      void AsyncStorage.setItem(scopedCacheKey(MARKET_MESSAGE_KEY, cacheScope), marketMessage);
     }, 800);
     return () => clearTimeout(t);
-  }, [clients, isReady, isUnlocked, marketMessage]);
+  }, [clients, isReady, isUnlocked, marketMessage, cacheScope]);
 
   useEffect(() => {
     if (!isReady || !isUnlocked) return;
     const t = setTimeout(() => {
-      void persistGoals(goals);
+      void persistGoals(goals, cacheScope);
     }, 800);
     return () => clearTimeout(t);
-  }, [goals, isReady, isUnlocked]);
+  }, [goals, isReady, isUnlocked, cacheScope]);
 
   useEffect(() => {
     if (!isReady || !isUnlocked) return;
     const t = setTimeout(() => {
-      void persistAdvisorMessages(advisorMessages);
+      void persistAdvisorMessages(advisorMessages, cacheScope);
     }, 800);
     return () => clearTimeout(t);
-  }, [advisorMessages, isReady, isUnlocked]);
+  }, [advisorMessages, isReady, isUnlocked, cacheScope]);
 
   useEffect(() => {
     if (!isReady || !isUnlocked) return;
     const t = setTimeout(() => {
-      void persistVaultDocuments(vaultDocuments);
+      void persistVaultDocuments(vaultDocuments, cacheScope);
     }, 800);
     return () => clearTimeout(t);
-  }, [vaultDocuments, isReady, isUnlocked]);
+  }, [vaultDocuments, isReady, isUnlocked, cacheScope]);
 
   useEffect(() => {
     setSelectedClientIds((current) =>
@@ -1763,6 +1824,7 @@ function AppContent() {
       return authSession.accessToken;
     }
 
+    const generation = accountGeneration.current;
     try {
       const next = await refreshAdvisorToken({
         endpoint: cloudSettings.endpoint,
@@ -1774,11 +1836,14 @@ function AppContent() {
         refreshToken: next.refreshToken,
         expiresAt: Date.now() + next.expiresIn * 1000,
       };
+      if (generation !== accountGeneration.current) return null;
       setAuthSession(nextSession);
       await persistAuthSession(nextSession);
       setAuthState(`Connected as ${nextSession.user.username}`);
       return nextSession.accessToken;
     } catch {
+      if (generation !== accountGeneration.current) return null;
+      clearAccountView();
       setAuthSession(null);
       await persistAuthSession(null);
       setAuthState("Session expired");
@@ -1814,6 +1879,8 @@ function AppContent() {
         refreshToken: response.refreshToken,
         expiresAt: Date.now() + response.expiresIn * 1000,
       };
+      setIsUnlocked(false);
+      await loadAccountCache(accountCacheScope(endpoint, session.user));
       setAuthSession(session);
       await persistAuthSession(session);
       setAuthPassword("");
@@ -1851,6 +1918,8 @@ function AppContent() {
         refreshToken: response.refreshToken,
         expiresAt: Date.now() + response.expiresIn * 1000,
       };
+      setIsUnlocked(false);
+      await loadAccountCache(accountCacheScope(endpoint, session.user));
       setAuthSession(session);
       await persistAuthSession(session);
       setAuthPassword("");
@@ -1879,26 +1948,28 @@ function AppContent() {
     if (session && cloudSettings.endpoint.trim()) {
       try {
         let accessToken = session.accessToken;
+        let refreshToken = session.refreshToken;
         if (session.expiresAt <= Date.now() + 15_000) {
           const refreshed = await refreshAdvisorToken({
             endpoint: cloudSettings.endpoint,
             refreshToken: session.refreshToken,
           });
           accessToken = refreshed.accessToken;
+          refreshToken = refreshed.refreshToken;
         }
 
         await logoutAdvisor({
           endpoint: cloudSettings.endpoint,
           accessToken,
-          refreshToken: session.refreshToken,
+          refreshToken,
         });
       } catch {
         // Local logout still protects the app if the server is unreachable.
       }
     }
+    clearAccountView();
     setAuthSession(null);
     setAuthPassword("");
-    setSelectedClientIds([]);
     await persistAuthSession(null);
     setIsSyncModalOpen(false);
     setAuthState("Not connected");
@@ -2210,6 +2281,7 @@ function AppContent() {
       return;
     }
 
+    const generation = accountGeneration.current;
     try {
       setIsSyncing(true);
       setSyncState("Pulling encrypted backup...");
@@ -2225,6 +2297,7 @@ function AppContent() {
         accessToken,
         onUnauthorized: refreshAccessTokenIfNeeded,
       });
+      if (generation !== accountGeneration.current) return;
 
       const decoded = decryptPayload<{
         clients?: Array<
@@ -2629,10 +2702,10 @@ function AppContent() {
     }
 
     // 5) Persist empty defaults for the core client/module stores
-    await persistClients([]);
-    await persistGoals([]);
-    await persistAdvisorMessages([]);
-    await persistVaultDocuments([]);
+    await persistClients([], cacheScope);
+    await persistGoals([], cacheScope);
+    await persistAdvisorMessages([], cacheScope);
+    await persistVaultDocuments([], cacheScope);
 
     // 6) Reset every affected React state slice
     setClients([]);

@@ -4,14 +4,15 @@
  */
 
 const express = require("express");
-const { enforceTenantScope } = require("../../auth/middleware");
+const { requirePermission, enforceTenantScope } = require("../../auth/middleware");
+const { PERMISSIONS } = require("../../auth/rbac");
 const { auditLogger } = require("../../audit/auditLogger");
 
 function createRebalancingRouter() {
   const router = express.Router();
 
   // POST /api/v4/rebalance/proposals
-  router.post("/proposals", async (req, res) => {
+  router.post("/proposals", requirePermission(PERMISSIONS.PORTFOLIO_WRITE), async (req, res) => {
     try {
       const scope = enforceTenantScope(req, {});
       const firmId = scope.firmId;

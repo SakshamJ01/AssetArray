@@ -5,14 +5,15 @@
  */
 
 const express = require("express");
-const { enforceTenantScope } = require("../../auth/middleware");
+const { enforceTenantScope, requirePermission } = require("../../auth/middleware");
+const { PERMISSIONS } = require("../../auth/rbac");
 const { auditLogger } = require("../../audit/auditLogger");
 
 function createActivityRouter() {
   const router = express.Router();
 
   // GET /api/v4/activity
-  router.get("/", async (req, res) => {
+  router.get("/", requirePermission(PERMISSIONS.TASKS_READ), async (req, res) => {
     try {
       const scope = enforceTenantScope(req, {});
       const firmId = scope.firmId;

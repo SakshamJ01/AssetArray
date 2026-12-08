@@ -8,11 +8,12 @@
  */
 
 const express = require("express");
-const { enforceTenantScope } = require("../../auth/middleware");
+const { enforceTenantScope, requirePermission } = require("../../auth/middleware");
 const { auditLogger } = require("../../audit/auditLogger");
 
-// In-memory persistent store per tenant
+// In-memory adapter for isolated route tests. The server injects MongoDB.
 const tasksStore = new Map();
+const taskKey = (firmId, taskId) => JSON.stringify([firmId, taskId]);
 
 function getStore() {
   return tasksStore;
@@ -22,39 +23,54 @@ function resetStore() {
   tasksStore.clear();
 }
 
-function createTaskRouter() {
+const memoryTaskRepository = {
+  async list(tenantId, filters) {
+    return [...tasksStore.values()]
+      .filter(task => task.tenantId === tenantId && Object.entries(filters).every(([key, value]) => task[key] === value))
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .map(({ revision, ...task }) => task);
+  },
+  async get(tenantId, taskId) {
+    return tasksStore.get(taskKey(tenantId, taskId));
+  },
+  async create(task) {
+    const key = taskKey(task.tenantId, task.taskId);
+    if (tasksStore.has(key)) return false;
+    tasksStore.set(key, { ...task, revision: 0 });
+    return true;
+  },
+  async replace(task, revision) {
+    const key = taskKey(task.tenantId, task.taskId);
+    if (tasksStore.get(key)?.revision !== revision) return false;
+    tasksStore.set(key, { ...task, revision: revision + 1 });
+    return true;
+  },
+};
+
+function createTaskRouter(repository = memoryTaskRepository) {
   const router = express.Router();
 
   // GET /api/v4/tasks
-  router.get("/", async (req, res) => {
+  router.get("/", requirePermission("tasks:read"), async (req, res) => {
     try {
       const scope = enforceTenantScope(req, {});
       const firmId = scope.firmId;
-      const { clientId, householdId, portfolioId, status, priority, source } = req.query;
-
-      const results = [];
-      for (const task of tasksStore.values()) {
-        if (task.tenantId !== firmId) continue;
-        if (clientId && task.clientId !== clientId) continue;
-        if (householdId && task.householdId !== householdId) continue;
-        if (portfolioId && task.portfolioId !== portfolioId) continue;
-        if (status && task.status !== status) continue;
-        if (priority && task.priority !== priority) continue;
-        if (source && task.source !== source) continue;
-        results.push(task);
+      const filters = {};
+      for (const field of ["clientId", "householdId", "portfolioId", "status", "priority", "source"]) {
+        const value = req.query[field];
+        if (value !== undefined && typeof value !== "string") {
+          return res.status(400).json({ error: `Invalid task filter: ${field}` });
+        }
+        if (value) filters[field] = value;
       }
-
-      // Sort by creation date descending
-      results.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
-
-      return res.status(200).json(results);
+      return res.status(200).json(await repository.list(firmId, filters));
     } catch (err) {
       return res.status(err.status || 500).json({ error: err.message });
     }
   });
 
   // POST /api/v4/tasks
-  router.post("/", async (req, res) => {
+  router.post("/", requirePermission("tasks:write"), async (req, res) => {
     try {
       const scope = enforceTenantScope(req, {});
       const firmId = scope.firmId;
@@ -84,6 +100,8 @@ function createTaskRouter() {
       }
 
       const taskId = req.body.taskId || `task_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`;
+      if (typeof taskId !== "string" || !taskId.trim()) return res.status(400).json({ error: "Invalid task ID" });
+      if (taskId.startsWith("task_fu_")) return res.status(400).json({ error: "Reserved task ID" });
       const now = new Date().toISOString();
 
       const task = {
@@ -107,7 +125,7 @@ function createTaskRouter() {
         updatedAt: now
       };
 
-      tasksStore.set(taskId, task);
+      if (!await repository.create(task)) return res.status(409).json({ error: "Task already exists" });
 
       await auditLogger.log({
         firmId,
@@ -125,13 +143,14 @@ function createTaskRouter() {
   });
 
   // GET /api/v4/tasks/:id
-  router.get("/:id", async (req, res) => {
+  router.get("/:id", requirePermission("tasks:read"), async (req, res) => {
     try {
       const scope = enforceTenantScope(req, {});
       const firmId = scope.firmId;
       const taskId = req.params.id;
 
-      const task = tasksStore.get(taskId);
+      const storedTask = await repository.get(firmId, taskId);
+      const { revision, ...task } = storedTask || {};
       if (!task || task.tenantId !== firmId) {
         return res.status(404).json({ error: `Task ${taskId} not found` });
       }
@@ -143,7 +162,7 @@ function createTaskRouter() {
   });
 
   // PATCH /api/v4/tasks/:id
-  router.patch("/:id", async (req, res) => {
+  router.patch("/:id", requirePermission("tasks:write"), async (req, res) => {
     try {
       const scope = enforceTenantScope(req, {});
       const firmId = scope.firmId;
@@ -151,13 +170,15 @@ function createTaskRouter() {
       const actorRole = req.user?.role || "ADVISOR";
       const taskId = req.params.id;
 
-      const task = tasksStore.get(taskId);
+      const storedTask = await repository.get(firmId, taskId);
+      const { revision, ...task } = storedTask || {};
       if (!task || task.tenantId !== firmId) {
         return res.status(404).json({ error: `Task ${taskId} not found` });
       }
 
       const { status, ownerUserId, completionNote, snoozedUntil, blockReason, cancellationReason, title, description, priority } = req.body;
       const now = new Date().toISOString();
+      const auditEvents = [];
 
       if (status && status !== task.status) {
         // State machine check
@@ -177,12 +198,13 @@ function createTaskRouter() {
           });
         }
 
+        const priorStatus = task.status;
         task.status = status;
         if (status === "DONE") {
           task.completedAt = now;
           task.completionNote = completionNote || task.completionNote;
         } else if (status === "SNOOZED") {
-          if (!snoozedUntil) {
+          if (typeof snoozedUntil !== "string" || !Number.isFinite(Date.parse(snoozedUntil)) || Date.parse(snoozedUntil) <= Date.now()) {
             return res.status(400).json({ error: "snoozedUntil is required when snoozing a task" });
           }
           task.snoozedUntil = snoozedUntil;
@@ -192,20 +214,20 @@ function createTaskRouter() {
           task.cancellationReason = cancellationReason || "Cancelled";
         }
 
-        await auditLogger.log({
+        auditEvents.push({
           firmId,
           actorId,
           action: status === "DONE" ? "TASK_COMPLETED" : "TASK_STATUS_CHANGED",
           entityType: "TASK",
           entityId: taskId,
-          details: { priorStatus: task.status, newStatus: status, note: completionNote }
+          details: { priorStatus, newStatus: status, note: completionNote }
         });
       }
 
       if (ownerUserId && ownerUserId !== task.ownerUserId) {
         const priorOwner = task.ownerUserId;
         task.ownerUserId = ownerUserId;
-        await auditLogger.log({
+        auditEvents.push({
           firmId,
           actorId,
           action: "TASK_ASSIGNED",
@@ -220,7 +242,10 @@ function createTaskRouter() {
       if (priority) task.priority = priority;
       task.updatedAt = now;
 
-      tasksStore.set(taskId, task);
+      if (!await repository.replace(task, revision)) {
+        return res.status(409).json({ error: "Task changed. Reload it and retry." });
+      }
+      for (const event of auditEvents) await auditLogger.log(event);
       return res.status(200).json(task);
     } catch (err) {
       return res.status(err.status || 500).json({ error: err.message });
@@ -230,4 +255,4 @@ function createTaskRouter() {
   return router;
 }
 
-module.exports = { createTaskRouter, getStore, resetStore };
+module.exports = { createTaskRouter, getStore, resetStore, taskKey, memoryTaskRepository };

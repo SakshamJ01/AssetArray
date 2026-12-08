@@ -24,37 +24,47 @@ class DatabaseManager {
       socketTimeoutMS: 30000,
     });
 
-    await this.client.connect();
-    this.db = this.client.db(this.dbName);
-    this.isConnected = true;
+    try {
+      await this.client.connect();
+      this.db = this.client.db(this.dbName);
 
-    // Register all canonical collections
-    this.collections = {
-      firms: this.db.collection("firms"),
-      users: this.db.collection("users"),
-      sessions: this.db.collection("refresh_sessions"),
-      clients: this.db.collection("clients"),
-      households: this.db.collection("households"),
-      portfolios: this.db.collection("portfolios"),
-      sync: this.db.collection("encrypted_sync_blobs"),
-      broadcasts: this.db.collection("broadcast_campaigns"),
-      auditEvents: this.db.collection("audit_events"),
-      legacyAudit: this.db.collection("audit_logs"),
-      aiResearch: this.db.collection("ai_research_history"),
-      advisorTasks: this.db.collection("advisor_tasks"),
-      advisorActivity: this.db.collection("advisor_activity"),
-      advisorDecisions: this.db.collection("advisor_decisions"),
-    };
+      // Register all canonical collections
+      this.collections = {
+        firms: this.db.collection("firms"),
+        users: this.db.collection("users"),
+        sessions: this.db.collection("refresh_sessions"),
+        clients: this.db.collection("clients"),
+        households: this.db.collection("households"),
+        portfolios: this.db.collection("portfolios"),
+        sync: this.db.collection("encrypted_sync_blobs"),
+        broadcasts: this.db.collection("broadcast_campaigns"),
+        auditEvents: this.db.collection("audit_events"),
+        legacyAudit: this.db.collection("audit_logs"),
+        aiResearch: this.db.collection("ai_research_history"),
+        workflowTasks: this.db.collection("workflow_tasks"),
+        advisorTasks: this.db.collection("advisor_tasks"),
+        advisorActivity: this.db.collection("advisor_activity"),
+        advisorDecisions: this.db.collection("advisor_decisions"),
+      };
 
-    await this.ensureIndexes();
-    return this.db;
+      await this.ensureIndexes();
+      this.isConnected = true;
+      return this.db;
+    } catch (err) {
+      this.isConnected = false;
+      this.db = null;
+      this.collections = {};
+      const failedClient = this.client;
+      this.client = null;
+      if (failedClient) await failedClient.close().catch(() => {});
+      throw err;
+    }
   }
 
   async ensureIndexes() {
     if (!this.db) return;
 
-    try {
-      await Promise.allSettled([
+    await Promise.all([
         // Firms
         this.collections.firms.createIndex({ id: 1 }, { unique: true }),
         this.collections.firms.createIndex({ sebiRegistrationNo: 1 }, { sparse: true }),
@@ -85,7 +95,7 @@ class DatabaseManager {
         this.collections.portfolios.createIndex({ firmId: 1, householdId: 1 }),
 
         // Sync: Partitioned by firmId and ownerId
-        this.collections.sync.createIndex({ firmId: 1, ownerId: 1 }),
+        this.collections.sync.createIndex({ firmId: 1, ownerId: 1 }, { unique: true }),
         this.collections.sync.createIndex({ ownerId: 1 }),
 
         // Audit Events: Partitioned by firmId and indexed by timestamp
@@ -97,13 +107,12 @@ class DatabaseManager {
         // Legacy Collections
         this.collections.broadcasts.createIndex({ campaignId: 1 }, { unique: true }),
         this.collections.aiResearch.createIndex({ userId: 1, timestamp: -1 }),
+        this.collections.workflowTasks.createIndex({ tenantId: 1, taskId: 1 }, { unique: true }),
+        this.collections.workflowTasks.createIndex({ tenantId: 1, createdAt: -1 }),
         this.collections.advisorTasks.createIndex({ firmId: 1, id: 1 }),
         this.collections.advisorActivity.createIndex({ firmId: 1, timestamp: -1 }),
         this.collections.advisorDecisions.createIndex({ firmId: 1, createdAt: -1 }),
-      ]);
-    } catch (err) {
-      console.warn(`[DatabaseManager] Non-fatal index creation note: ${err.message}`);
-    }
+    ]);
   }
 
   getCollection(name) {

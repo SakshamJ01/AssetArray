@@ -10,11 +10,13 @@
  */
 
 const express = require("express");
-const { enforceTenantScope } = require("../../auth/middleware");
+const { enforceTenantScope, requirePermission } = require("../../auth/middleware");
+const { PERMISSIONS } = require("../../auth/rbac");
 const { auditLogger } = require("../../audit/auditLogger");
-const { getStore: getTasksStore } = require("../tasks/taskRoutes");
+const { memoryTaskRepository } = require("../tasks/taskRoutes");
 
 const meetingsStore = new Map();
+const meetingKey = (firmId, meetingId) => JSON.stringify([firmId, meetingId]);
 
 function getStore() {
   return meetingsStore;
@@ -24,11 +26,11 @@ function resetStore() {
   meetingsStore.clear();
 }
 
-function createMeetingRouter() {
+function createMeetingRouter(taskRepository = memoryTaskRepository) {
   const router = express.Router();
 
   // GET /api/v4/meetings
-  router.get("/", async (req, res) => {
+  router.get("/", requirePermission(PERMISSIONS.CLIENT_READ), async (req, res) => {
     try {
       const scope = enforceTenantScope(req, {});
       const firmId = scope.firmId;
@@ -50,7 +52,7 @@ function createMeetingRouter() {
   });
 
   // POST /api/v4/meetings
-  router.post("/", async (req, res) => {
+  router.post("/", requirePermission(PERMISSIONS.CLIENT_WRITE), async (req, res) => {
     try {
       const scope = enforceTenantScope(req, {});
       const firmId = scope.firmId;
@@ -63,6 +65,8 @@ function createMeetingRouter() {
       if (!scheduledAt) return res.status(400).json({ error: "scheduledAt timestamp is required" });
 
       const meetingId = req.body.meetingId || `mtg_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`;
+      if (typeof meetingId !== "string" || !meetingId.trim()) return res.status(400).json({ error: "Invalid meeting ID" });
+      if (meetingsStore.has(meetingKey(firmId, meetingId))) return res.status(409).json({ error: "Meeting already exists" });
       const now = new Date().toISOString();
 
       const meeting = {
@@ -83,7 +87,7 @@ function createMeetingRouter() {
         updatedAt: now
       };
 
-      meetingsStore.set(meetingId, meeting);
+      meetingsStore.set(meetingKey(firmId, meetingId), meeting);
 
       await auditLogger.log({
         firmId,
@@ -101,13 +105,13 @@ function createMeetingRouter() {
   });
 
   // GET /api/v4/meetings/:id
-  router.get("/:id", async (req, res) => {
+  router.get("/:id", requirePermission(PERMISSIONS.CLIENT_READ), async (req, res) => {
     try {
       const scope = enforceTenantScope(req, {});
       const firmId = scope.firmId;
       const meetingId = req.params.id;
 
-      const meeting = meetingsStore.get(meetingId);
+      const meeting = meetingsStore.get(meetingKey(firmId, meetingId));
       if (!meeting || meeting.tenantId !== firmId) {
         return res.status(404).json({ error: `Meeting ${meetingId} not found` });
       }
@@ -119,14 +123,14 @@ function createMeetingRouter() {
   });
 
   // PATCH /api/v4/meetings/:id (add notes, check agenda)
-  router.patch("/:id", async (req, res) => {
+  router.patch("/:id", requirePermission(PERMISSIONS.CLIENT_WRITE), async (req, res) => {
     try {
       const scope = enforceTenantScope(req, {});
       const firmId = scope.firmId;
       const meetingId = req.params.id;
       const actorId = req.user?.id || "system";
 
-      const meeting = meetingsStore.get(meetingId);
+      const meeting = meetingsStore.get(meetingKey(firmId, meetingId));
       if (!meeting || meeting.tenantId !== firmId) {
         return res.status(404).json({ error: `Meeting ${meetingId} not found` });
       }
@@ -155,7 +159,7 @@ function createMeetingRouter() {
       if (participants && Array.isArray(participants)) meeting.participants = participants;
 
       meeting.updatedAt = now;
-      meetingsStore.set(meetingId, meeting);
+      meetingsStore.set(meetingKey(firmId, meetingId), meeting);
 
       return res.status(200).json(meeting);
     } catch (err) {
@@ -164,14 +168,14 @@ function createMeetingRouter() {
   });
 
   // POST /api/v4/meetings/:id/start
-  router.post("/:id/start", async (req, res) => {
+  router.post("/:id/start", requirePermission(PERMISSIONS.CLIENT_WRITE), async (req, res) => {
     try {
       const scope = enforceTenantScope(req, {});
       const firmId = scope.firmId;
       const actorId = req.user?.id || "system";
       const meetingId = req.params.id;
 
-      const meeting = meetingsStore.get(meetingId);
+      const meeting = meetingsStore.get(meetingKey(firmId, meetingId));
       if (!meeting || meeting.tenantId !== firmId) {
         return res.status(404).json({ error: `Meeting ${meetingId} not found` });
       }
@@ -185,7 +189,7 @@ function createMeetingRouter() {
       meeting.startedAt = meeting.startedAt || now;
       meeting.updatedAt = now;
 
-      meetingsStore.set(meetingId, meeting);
+      meetingsStore.set(meetingKey(firmId, meetingId), meeting);
 
       await auditLogger.log({
         firmId,
@@ -203,7 +207,7 @@ function createMeetingRouter() {
   });
 
   // POST /api/v4/meetings/:id/complete
-  router.post("/:id/complete", async (req, res) => {
+  router.post("/:id/complete", requirePermission(PERMISSIONS.TASKS_WRITE), async (req, res) => {
     try {
       const scope = enforceTenantScope(req, {});
       const firmId = scope.firmId;
@@ -211,7 +215,7 @@ function createMeetingRouter() {
       const meetingId = req.params.id;
       const { followUpTasks = [] } = req.body;
 
-      const meeting = meetingsStore.get(meetingId);
+      const meeting = meetingsStore.get(meetingKey(firmId, meetingId));
       if (!meeting || meeting.tenantId !== firmId) {
         return res.status(404).json({ error: `Meeting ${meetingId} not found` });
       }
@@ -221,19 +225,19 @@ function createMeetingRouter() {
       }
 
       const now = new Date().toISOString();
-      meeting.status = "COMPLETED";
-      meeting.endedAt = now;
-      meeting.updatedAt = now;
-
-      // Create follow-up tasks in tasksStore
-      const tasksStore = getTasksStore();
+      if (!Array.isArray(followUpTasks) || followUpTasks.some(item =>
+        !item || typeof item.title !== "string" || !item.title.trim() ||
+        (item.dueDays !== undefined && (!Number.isInteger(item.dueDays) || item.dueDays < 0 || item.dueDays > 3650))
+      )) {
+        return res.status(400).json({ error: "Invalid meeting follow-up tasks" });
+      }
       const createdTaskIds = [];
 
       for (let i = 0; i < followUpTasks.length; i++) {
         const item = followUpTasks[i];
         const taskId = `task_fu_${meetingId}_${i + 1}`;
         const dueDate = new Date();
-        dueDate.setDate(dueDate.getDate() + (item.dueDays || 3));
+        dueDate.setDate(dueDate.getDate() + (item.dueDays ?? 3));
 
         const task = {
           taskId,
@@ -259,8 +263,15 @@ function createMeetingRouter() {
           updatedAt: now
         };
 
-        tasksStore.set(taskId, task);
+        const inserted = await taskRepository.create(task);
+        if (!inserted) {
+          const existing = await taskRepository.get(firmId, taskId);
+          if (existing?.source !== "MEETING_FOLLOW_UP" || existing.sourceEntityId !== meetingId) {
+            return res.status(409).json({ error: "Follow-up task ID is already in use" });
+          }
+        }
         createdTaskIds.push(taskId);
+        if (!inserted) continue;
 
         await auditLogger.log({
           firmId,
@@ -272,8 +283,11 @@ function createMeetingRouter() {
         });
       }
 
+      meeting.status = "COMPLETED";
+      meeting.endedAt = now;
+      meeting.updatedAt = now;
       meeting.tasks = [...(meeting.tasks || []), ...createdTaskIds];
-      meetingsStore.set(meetingId, meeting);
+      meetingsStore.set(meetingKey(firmId, meetingId), meeting);
 
       await auditLogger.log({
         firmId,

@@ -5,7 +5,8 @@
  */
 
 const express = require("express");
-const { enforceTenantScope } = require("../../auth/middleware");
+const { requirePermission, enforceTenantScope } = require("../../auth/middleware");
+const { PERMISSIONS } = require("../../auth/rbac");
 const { IngestionModel } = require("./ingestionModel");
 const { auditLogger } = require("../../audit/auditLogger");
 
@@ -13,7 +14,7 @@ function createIngestionRouter() {
   const router = express.Router();
 
   // POST /api/v4/ingestion
-  router.post("/", async (req, res) => {
+  router.post("/", requirePermission(PERMISSIONS.PORTFOLIO_WRITE), async (req, res) => {
     try {
       const scope = enforceTenantScope(req, {});
       const firmId = scope.firmId;
@@ -58,7 +59,7 @@ function createIngestionRouter() {
   });
 
   // GET /api/v4/ingestion/:id
-  router.get("/:id", (req, res) => {
+  router.get("/:id", requirePermission(PERMISSIONS.PORTFOLIO_READ), (req, res) => {
     try {
       const scope = enforceTenantScope(req, {});
       const job = IngestionModel.getJobById(req.params.id, scope.firmId);

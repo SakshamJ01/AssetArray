@@ -12,6 +12,35 @@ const { auditLogger } = require("../audit/auditLogger");
 
 function createClientRouter(dbManager) {
   const router = express.Router();
+  const mutableClientFields = new Set([
+    "name", "email", "phone", "category", "riskProfile", "riskProfileScore",
+    "taxStatus", "status", "relationshipRole", "preferredChannel", "notes",
+  ]);
+
+  function validateClientUpdates(body) {
+    const updates = {};
+    for (const [field, value] of Object.entries(body)) {
+      if (field === "expectedVersion") continue;
+      if (!mutableClientFields.has(field)) return { error: `Field '${field}' cannot be updated here.` };
+      if (["name", "category", "riskProfile", "relationshipRole", "preferredChannel", "notes"].includes(field)) {
+        if (typeof value !== "string" || value.length > (field === "notes" ? 5000 : 200)) return { error: `Invalid ${field}.` };
+        updates[field] = value.trim();
+      } else if (["email", "phone"].includes(field)) {
+        if (value !== null && (typeof value !== "string" || value.length > (field === "email" ? 320 : 40))) return { error: `Invalid ${field}.` };
+        updates[field] = typeof value === "string" ? value.trim() : null;
+      } else if (field === "riskProfileScore") {
+        if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > 100) return { error: "Invalid riskProfileScore." };
+        updates[field] = value;
+      } else if (field === "taxStatus") {
+        if (!["Resident", "NRI", "HUF", "Corporate"].includes(value)) return { error: "Invalid taxStatus." };
+        updates[field] = value;
+      } else if (field === "status") {
+        if (!["Active", "Lead", "Inactive"].includes(value)) return { error: "Invalid status." };
+        updates[field] = value;
+      }
+    }
+    return { updates };
+  }
 
   // GET /api/v4/clients — List clients in current firm
   router.get("/", requirePermission(PERMISSIONS.CLIENT_READ), async (req, res) => {
@@ -96,11 +125,34 @@ function createClientRouter(dbManager) {
         return;
       }
 
-      const updates = { ...req.body, updatedAt: new Date().toISOString() };
-      delete updates.id;
-      delete updates.firmId; // Never allow mutating firmId
-
-      await clientsCol.updateOne(query, { $set: updates });
+      const body = req.body || {};
+      const currentVersion = Number.isInteger(current.version) ? current.version : 0;
+      if (!Number.isInteger(body.expectedVersion)) {
+        res.status(428).json({ error: "expectedVersion is required for client updates." });
+        return;
+      }
+      if (body.expectedVersion !== currentVersion) {
+        res.status(409).json({ error: "Client record changed. Reload and retry with the current version." });
+        return;
+      }
+      const validation = validateClientUpdates(body);
+      if (validation.error) {
+        res.status(400).json({ error: validation.error });
+        return;
+      }
+      const updates = {
+        ...validation.updates,
+        updatedAt: new Date().toISOString(),
+        version: currentVersion + 1,
+      };
+      const versionFilter = current.version === undefined
+        ? { version: { $exists: false } }
+        : { version: current.version };
+      const writeResult = await clientsCol.updateOne({ ...query, ...versionFilter }, { $set: updates });
+      if (writeResult.matchedCount === 0) {
+        res.status(409).json({ error: "Client record changed. Reload and retry with the current version." });
+        return;
+      }
       const updated = await clientsCol.findOne(query);
 
       await auditLogger.log({

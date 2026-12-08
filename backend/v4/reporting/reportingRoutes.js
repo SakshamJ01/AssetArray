@@ -12,11 +12,11 @@
  */
 
 const express = require("express");
-const { enforceTenantScope } = require("../../auth/middleware");
+const { enforceTenantScope, requirePermission } = require("../../auth/middleware");
+const { PERMISSIONS } = require("../../auth/rbac");
 const { auditLogger } = require("../../audit/auditLogger");
 
 const reportsStore = new Map();
-const sharesStore = new Map();
 
 function getStore() {
   return reportsStore;
@@ -24,14 +24,13 @@ function getStore() {
 
 function resetStore() {
   reportsStore.clear();
-  sharesStore.clear();
 }
 
 function createReportingRouter() {
   const router = express.Router();
 
   // GET /api/v4/reports
-  router.get("/", async (req, res) => {
+  router.get("/", requirePermission(PERMISSIONS.REPORTS_READ), async (req, res) => {
     try {
       const scope = enforceTenantScope(req, {});
       const firmId = scope.firmId;
@@ -54,7 +53,7 @@ function createReportingRouter() {
   });
 
   // POST /api/v4/reports
-  router.post("/", async (req, res) => {
+  router.post("/", requirePermission(PERMISSIONS.REPORTS_GENERATE), async (req, res) => {
     try {
       const scope = enforceTenantScope(req, {});
       const firmId = scope.firmId;
@@ -121,7 +120,7 @@ function createReportingRouter() {
   });
 
   // GET /api/v4/reports/:id
-  router.get("/:id", async (req, res) => {
+  router.get("/:id", requirePermission(PERMISSIONS.REPORTS_READ), async (req, res) => {
     try {
       const scope = enforceTenantScope(req, {});
       const firmId = scope.firmId;
@@ -139,7 +138,7 @@ function createReportingRouter() {
   });
 
   // POST /api/v4/reports/:id/approve
-  router.post("/:id/approve", async (req, res) => {
+  router.post("/:id/approve", requirePermission(PERMISSIONS.REPORTS_GENERATE), async (req, res) => {
     try {
       const scope = enforceTenantScope(req, {});
       const firmId = scope.firmId;
@@ -181,7 +180,7 @@ function createReportingRouter() {
   });
 
   // POST /api/v4/reports/:id/publish
-  router.post("/:id/publish", async (req, res) => {
+  router.post("/:id/publish", requirePermission(PERMISSIONS.REPORTS_GENERATE), async (req, res) => {
     try {
       const scope = enforceTenantScope(req, {});
       const firmId = scope.firmId;
@@ -220,78 +219,16 @@ function createReportingRouter() {
   });
 
   // POST /api/v4/reports/:id/share
-  router.post("/:id/share", async (req, res) => {
-    try {
-      const scope = enforceTenantScope(req, {});
-      const firmId = scope.firmId;
-      const reportId = req.params.id;
-      const { expiresInHours = 72 } = req.body;
+  // Quarantined until published-only, client-safe projections and hashed
+  // high-entropy share tokens are backed by durable storage.
+  router.post("/:id/share", requirePermission(PERMISSIONS.REPORTS_GENERATE), (_req, res) =>
+    res.status(503).json({ error: "REPORT_SHARING_UNAVAILABLE" })
+  );
 
-      const report = reportsStore.get(reportId);
-      if (!report || report.tenantId !== firmId) {
-        return res.status(404).json({ error: `Report ${reportId} not found` });
-      }
-
-      const now = new Date();
-      const expiresAt = new Date(now.getTime() + expiresInHours * 3600 * 1000).toISOString();
-      const token = `shr_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
-
-      const shareRecord = {
-        token,
-        tenantId: firmId,
-        reportId,
-        clientId: report.clientId,
-        createdAt: now.toISOString(),
-        expiresAt,
-        isRevoked: false,
-        accessCount: 0
-      };
-
-      sharesStore.set(token, shareRecord);
-
-      await auditLogger.log({
-        firmId,
-        actorId: req.user?.id || "system",
-        action: "REPORT_SHARED",
-        entityType: "REPORT",
-        entityId: reportId,
-        details: { token, expiresAt }
-      });
-
-      return res.status(201).json(shareRecord);
-    } catch (err) {
-      return res.status(err.status || 500).json({ error: err.message });
-    }
-  });
-
-  // GET /api/v4/reports/share/:token (Public secure link validation)
-  router.get("/share/:token", async (req, res) => {
-    try {
-      const token = req.params.token;
-      const shareRecord = sharesStore.get(token);
-
-      if (!shareRecord || shareRecord.isRevoked) {
-        return res.status(404).json({ error: "Share link is invalid or has been revoked" });
-      }
-
-      if (new Date().getTime() > new Date(shareRecord.expiresAt).getTime()) {
-        return res.status(410).json({ error: "Share link has expired" });
-      }
-
-      const report = reportsStore.get(shareRecord.reportId);
-      if (!report || report.tenantId !== shareRecord.tenantId) {
-        return res.status(404).json({ error: "Report associated with share link not found" });
-      }
-
-      shareRecord.accessCount += 1;
-      shareRecord.lastAccessedAt = new Date().toISOString();
-      sharesStore.set(token, shareRecord);
-
-      return res.status(200).json(report);
-    } catch (err) {
-      return res.status(500).json({ error: err.message });
-    }
-  });
+  // Quarantined with link creation: no raw report snapshot is exposed by token.
+  router.get("/share/:token", (_req, res) =>
+    res.status(503).json({ error: "REPORT_SHARING_UNAVAILABLE" })
+  );
 
   return router;
 }

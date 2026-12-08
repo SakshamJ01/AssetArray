@@ -9,7 +9,8 @@
  */
 
 const express = require("express");
-const { enforceTenantScope } = require("../../auth/middleware");
+const { enforceTenantScope, requirePermission } = require("../../auth/middleware");
+const { PERMISSIONS } = require("../../auth/rbac");
 const { auditLogger } = require("../../audit/auditLogger");
 
 const decisionsStore = new Map();
@@ -26,7 +27,7 @@ function createDecisionRouter() {
   const router = express.Router();
 
   // GET /api/v4/decisions
-  router.get("/", async (req, res) => {
+  router.get("/", requirePermission(PERMISSIONS.DECISIONS_READ), async (req, res) => {
     try {
       const scope = enforceTenantScope(req, {});
       const firmId = scope.firmId;
@@ -51,7 +52,7 @@ function createDecisionRouter() {
   });
 
   // POST /api/v4/decisions
-  router.post("/", async (req, res) => {
+  router.post("/", requirePermission(PERMISSIONS.DECISIONS_WRITE), async (req, res) => {
     try {
       const scope = enforceTenantScope(req, {});
       const firmId = scope.firmId;
@@ -116,7 +117,7 @@ function createDecisionRouter() {
   });
 
   // GET /api/v4/decisions/:id
-  router.get("/:id", async (req, res) => {
+  router.get("/:id", requirePermission(PERMISSIONS.DECISIONS_READ), async (req, res) => {
     try {
       const scope = enforceTenantScope(req, {});
       const firmId = scope.firmId;
@@ -134,7 +135,7 @@ function createDecisionRouter() {
   });
 
   // POST /api/v4/decisions/:id/approve
-  router.post("/:id/approve", async (req, res) => {
+  router.post("/:id/approve", requirePermission(PERMISSIONS.DECISIONS_WRITE), async (req, res) => {
     try {
       const scope = enforceTenantScope(req, {});
       const firmId = scope.firmId;
@@ -181,7 +182,7 @@ function createDecisionRouter() {
   });
 
   // POST /api/v4/decisions/:id/reject
-  router.post("/:id/reject", async (req, res) => {
+  router.post("/:id/reject", requirePermission(PERMISSIONS.DECISIONS_WRITE), async (req, res) => {
     try {
       const scope = enforceTenantScope(req, {});
       const firmId = scope.firmId;

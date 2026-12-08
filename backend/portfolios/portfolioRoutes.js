@@ -53,7 +53,17 @@ function createPortfolioRouter(dbManager) {
   router.post("/", requirePermission(PERMISSIONS.PORTFOLIO_WRITE), async (req, res) => {
     try {
       const portfoliosCol = dbManager.getCollection("portfolios");
+      const clientsCol = dbManager.getCollection("clients");
       const data = req.body || {};
+      if (typeof data.clientId !== "string" || !data.clientId.trim()) {
+        res.status(400).json({ error: "A linked clientId is required." });
+        return;
+      }
+      const client = await clientsCol.findOne(enforceTenantScope(req, { id: data.clientId.trim() }));
+      if (!client) {
+        res.status(400).json({ error: "The linked client does not exist in the current firm." });
+        return;
+      }
 
       const newPortfolio = PortfolioModel.sanitize(
         {
@@ -96,17 +106,44 @@ function createPortfolioRouter(dbManager) {
         return;
       }
 
-      const { holdings = [] } = req.body || {};
+      const body = req.body || {};
+      if (!Object.prototype.hasOwnProperty.call(body, "holdings") || !Array.isArray(body.holdings)) {
+        res.status(400).json({ error: "holdings must be supplied as an array; omit no-op updates explicitly." });
+        return;
+      }
+      const currentVersion = Number.isInteger(current.version) ? current.version : 0;
+      if (!Number.isInteger(body.expectedVersion)) {
+        res.status(428).json({ error: "expectedVersion is required for holdings updates." });
+        return;
+      }
+      if (body.expectedVersion !== currentVersion) {
+        res.status(409).json({ error: "Portfolio changed. Reload and retry with the current version." });
+        return;
+      }
+      const { holdings } = body;
+      if (holdings.some((holding) => !holding || typeof holding !== "object" || Array.isArray(holding))) {
+        res.status(400).json({ error: "Each holding must be an object." });
+        return;
+      }
       const updated = PortfolioModel.sanitize(
         {
           ...current,
           holdings,
           updatedAt: new Date().toISOString(),
+          version: currentVersion + 1,
         },
         req.tenant.firmId
       );
 
-      await portfoliosCol.updateOne(query, { $set: updated });
+      const versionFilter = current.version === undefined
+        ? { version: { $exists: false } }
+        : { version: current.version };
+      const { _id, ...safeUpdate } = updated;
+      const writeResult = await portfoliosCol.updateOne({ ...query, ...versionFilter }, { $set: safeUpdate });
+      if (writeResult.matchedCount === 0) {
+        res.status(409).json({ error: "Portfolio changed. Reload and retry with the current version." });
+        return;
+      }
 
       await auditLogger.log({
         firmId: req.tenant.firmId,

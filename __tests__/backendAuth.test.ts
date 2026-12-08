@@ -156,10 +156,11 @@ describe("AUTH REGRESSION", () => {
     expect(serverSrc).toMatch(/verifyGoogleIdToken/);
   });
 
-  test("TEST 10: Google auth enforces Option B (rejects unregistered email when auto-provision disabled)", () => {
+  test("TEST 10: Google auth rejects unregistered users and never auto-provisions a firm member", () => {
     const serverSrc = readRepo("backend/server.js");
-    // Verifies Option B whitelist protection
-    expect(serverSrc).toMatch(/ALLOW_GOOGLE_AUTO_PROVISION/);
+    // Firm membership must exist before federated login; runtime env cannot open auto-provisioning.
+    expect(serverSrc).not.toMatch(/ALLOW_GOOGLE_AUTO_PROVISION/);
+    expect(serverSrc).not.toMatch(/auth.google_user_provisioned/);
     expect(serverSrc).toMatch(/is not registered with an authorized firm/);
     expect(serverSrc).toMatch(/unregistered: true/);
   });

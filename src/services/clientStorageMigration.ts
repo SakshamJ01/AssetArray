@@ -1,3 +1,4 @@
+import { scopedCacheKey } from "./accountCache";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { Client } from "../types/wealth";
 import {
@@ -53,12 +54,12 @@ function isEnvelope(value: StoredShape): value is CurrentEnvelope {
   );
 }
 
-function appendQuarantine(synthetic: Client[]): Promise<void> {
+function appendQuarantine(synthetic: Client[], key: string): Promise<void> {
   if (synthetic.length === 0) return Promise.resolve();
-  return AsyncStorage.getItem(CLIENTS_QUARANTINE_KEY).then((raw) => {
+  return AsyncStorage.getItem(key).then((raw) => {
     const existing = Array.isArray(JSON.parse(raw || "[]")) ? JSON.parse(raw || "[]") : [];
     const merged = [...existing, ...synthetic];
-    return AsyncStorage.setItem(CLIENTS_QUARANTINE_KEY, JSON.stringify(merged));
+    return AsyncStorage.setItem(key, JSON.stringify(merged));
   }).catch(() => undefined);
 }
 
@@ -122,10 +123,13 @@ export function migrateClientPayload(
  * quarantine key and an empty roster is returned, so a corrupt blob can never
  * block app startup and legitimate data is never silently destroyed.
  */
-export async function loadAndMigrateClients(): Promise<MigrationResult> {
+export async function loadAndMigrateClients(scope?: string): Promise<MigrationResult> {
+  const rosterKey = scope ? scopedCacheKey(CLIENTS_KEY, scope) : CLIENTS_KEY;
+  const quarantineKey = scope ? scopedCacheKey(CLIENTS_QUARANTINE_KEY, scope) : CLIENTS_QUARANTINE_KEY;
+  const versionKey = scope ? scopedCacheKey(SCHEMA_VERSION_KEY, scope) : SCHEMA_VERSION_KEY;
   let raw: string | null = null;
   try {
-    raw = await AsyncStorage.getItem(CLIENTS_KEY);
+    raw = await AsyncStorage.getItem(rosterKey);
   } catch {
     return { clients: [], schemaVersion: CLIENTS_SCHEMA_VERSION, quarantined: [], didMigrate: false };
   }
@@ -139,8 +143,8 @@ export async function loadAndMigrateClients(): Promise<MigrationResult> {
     parsed = JSON.parse(raw) as StoredShape;
   } catch {
     // Corrupt payload: preserve it for manual review instead of erasing.
-    await AsyncStorage.setItem(CLIENTS_QUARANTINE_KEY, JSON.stringify([raw])).catch(() => undefined);
-    await AsyncStorage.removeItem(CLIENTS_KEY).catch(() => undefined);
+    await AsyncStorage.setItem(quarantineKey, JSON.stringify([raw])).catch(() => undefined);
+    await AsyncStorage.removeItem(rosterKey).catch(() => undefined);
     return { clients: [], schemaVersion: CLIENTS_SCHEMA_VERSION, quarantined: [], didMigrate: true };
   }
 
@@ -152,10 +156,10 @@ export async function loadAndMigrateClients(): Promise<MigrationResult> {
       clients: result.clients,
       migratedAt: new Date().toISOString(),
     };
-    await AsyncStorage.setItem(CLIENTS_KEY, JSON.stringify(envelope)).catch(() => undefined);
-    await AsyncStorage.setItem(SCHEMA_VERSION_KEY, String(CLIENTS_SCHEMA_VERSION)).catch(() => undefined);
+    await AsyncStorage.setItem(rosterKey, JSON.stringify(envelope)).catch(() => undefined);
+    await AsyncStorage.setItem(versionKey, String(CLIENTS_SCHEMA_VERSION)).catch(() => undefined);
     if (result.quarantined.length > 0) {
-      await appendQuarantine(result.quarantined);
+      await appendQuarantine(result.quarantined, quarantineKey);
     }
   }
 
@@ -166,14 +170,14 @@ export async function loadAndMigrateClients(): Promise<MigrationResult> {
  * Persist clients using the current versioned envelope. Synthetic aggregates
  * are stripped first so they can never be written into the roster store.
  */
-export async function persistMigratedClients(clients: Client[]): Promise<void> {
+export async function persistMigratedClients(clients: Client[], scope?: string): Promise<void> {
   const clean = filterSyntheticClients(clients);
   const envelope: CurrentEnvelope = {
     schemaVersion: CLIENTS_SCHEMA_VERSION,
     clients: clean,
     migratedAt: new Date().toISOString(),
   };
-  await AsyncStorage.setItem(CLIENTS_KEY, JSON.stringify(envelope));
+  await AsyncStorage.setItem(scope ? scopedCacheKey(CLIENTS_KEY, scope) : CLIENTS_KEY, JSON.stringify(envelope));
 }
 
 /**

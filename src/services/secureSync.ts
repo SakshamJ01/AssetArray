@@ -1,3 +1,5 @@
+import { normalizeBackendEndpoint } from "./backendEndpoint";
+
 type PushOptions = {
   endpoint: string;
   ownerId: string;
@@ -98,22 +100,7 @@ type LogoutOptions = {
   refreshToken: string;
 };
 
-function normalizeEndpoint(endpoint: string) {
-  const normalized = endpoint.trim().replace(/\/+$/, "");
-
-  let parsed;
-  try {
-    parsed = new URL(normalized);
-  } catch {
-    throw new Error("Backend URL must be a valid http or https address.");
-  }
-
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    throw new Error("Backend URL must use http or https.");
-  }
-
-  return normalized;
-}
+const normalizeEndpoint = normalizeBackendEndpoint;
 
 async function readErrorMessage(response: Response, fallback: string) {
   const payload = await response.json().catch(() => null);

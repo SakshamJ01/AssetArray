@@ -131,14 +131,14 @@ const ROLE_PERMISSIONS = {
  * Normalizes legacy role names (e.g. "advisor" -> "ADVISOR", "admin" -> "ADMIN")
  */
 function normalizeRole(role) {
-  if (!role || typeof role !== "string") return ROLES.ADVISOR;
+  if (!role || typeof role !== "string") return null;
   const upper = role.trim().toUpperCase();
   if (ROLES[upper]) return ROLES[upper];
   // Backward compatibility aliases
   if (upper === "PRINCIPAL" || upper === "OWNER") return ROLES.ADMIN;
   if (upper === "RM" || upper === "WEALTH_ADVISOR") return ROLES.ADVISOR;
   if (upper === "OPS") return ROLES.OPERATIONS;
-  return ROLES.ADVISOR;
+  return null;
 }
 
 /**

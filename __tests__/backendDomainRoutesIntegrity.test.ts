@@ -1,0 +1,112 @@
+const { createClientRouter } = require("../backend/clients/clientRoutes");
+const { createPortfolioRouter } = require("../backend/portfolios/portfolioRoutes");
+
+function matches(doc: any, query: any) {
+  if (!doc) return false;
+  return Object.entries(query).every(([key, value]: [string, any]) => {
+    if (value && typeof value === "object" && "$exists" in value) return (key in doc) === value.$exists;
+    return doc[key] === value;
+  });
+}
+
+function mockCollection(initial: any[] = []) {
+  const documents = new Map(initial.map((doc) => [doc.id, { ...doc }]));
+  return {
+    documents,
+    async findOne(query: any) {
+      const doc = documents.get(query.id);
+      return matches(doc, query) ? { ...doc } : null;
+    },
+    async insertOne(doc: any) {
+      documents.set(doc.id, { ...doc });
+      return { acknowledged: true };
+    },
+    async updateOne(query: any, update: any) {
+      const doc = documents.get(query.id);
+      if (!matches(doc, query)) return { matchedCount: 0, modifiedCount: 0 };
+      Object.assign(doc, update.$set);
+      return { matchedCount: 1, modifiedCount: 1 };
+    },
+  };
+}
+
+async function invoke(router: any, method: string, routePath: string, req: any) {
+  const layer = router.stack.find((entry: any) => entry.route?.path === routePath && entry.route.methods[method]);
+  if (!layer) throw new Error(`Missing ${method.toUpperCase()} ${routePath}`);
+  const result: { status: number; body?: any } = { status: 200 };
+  const res = {
+    status(code: number) { result.status = code; return this; },
+    json(body: any) { result.body = body; return this; },
+  };
+  const handlers = layer.route.stack.map((entry: any) => entry.handle);
+  const run = async (index: number): Promise<void> => {
+    if (index >= handlers.length) return;
+    let downstream: Promise<void> | undefined;
+    await handlers[index](req, res, () => {
+      downstream = run(index + 1);
+    });
+    if (downstream) await downstream;
+  };
+  await run(0);
+  return result;
+}
+
+const request = (body: any = {}, params: any = {}) => ({
+  user: { id: "advisor_test", username: "advisor_test", role: "ADVISOR", firmId: "firm_test" },
+  tenant: { firmId: "firm_test" },
+  body,
+  params,
+  query: {},
+  ip: "127.0.0.1",
+});
+
+describe("Backend domain route validation and optimistic concurrency", () => {
+  test("client updates reject unknown fields and stale versions", async () => {
+    const clients = mockCollection([{
+      id: "client_test", firmId: "firm_test", name: "Before", email: null, phone: null,
+      category: "HNI", riskProfile: "Moderate", riskProfileScore: 60, kycStatus: "PENDING",
+      status: "Lead", version: 1, createdAt: "2025-01-01T00:00:00.000Z", updatedAt: "2025-01-01T00:00:00.000Z",
+    }]);
+    const router = createClientRouter({ getCollection: () => clients });
+
+    const unknown = await invoke(router, "patch", "/:id", request({ expectedVersion: 1, "profile.$set": { role: "ADMIN" } }, { id: "client_test" }));
+    expect(unknown.status).toBe(400);
+    expect(clients.documents.get("client_test").name).toBe("Before");
+
+    const stale = await invoke(router, "patch", "/:id", request({ expectedVersion: 0, name: "Stale" }, { id: "client_test" }));
+    expect(stale.status).toBe(409);
+
+    const updated = await invoke(router, "patch", "/:id", request({ expectedVersion: 1, name: "After" }, { id: "client_test" }));
+    expect(updated.status).toBe(200);
+    expect(updated.body.client.name).toBe("After");
+    expect(updated.body.client.version).toBe(2);
+  });
+
+  test("portfolio creation requires a same-tenant client and holdings writes require explicit versioned arrays", async () => {
+    const clients = mockCollection([{ id: "client_test", firmId: "firm_test", name: "Synthetic" }]);
+    const portfolios = mockCollection([{
+      id: "portfolio_test", firmId: "firm_test", clientId: "client_test", cashBalance: 0,
+      holdings: [], version: 1, createdAt: "2025-01-01T00:00:00.000Z", updatedAt: "2025-01-01T00:00:00.000Z",
+    }]);
+    const router = createPortfolioRouter({
+      getCollection: (name: string) => name === "clients" ? clients : portfolios,
+    });
+
+    const unlinked = await invoke(router, "post", "/", request({ clientId: "missing_client" }));
+    expect(unlinked.status).toBe(400);
+
+    const missingArray = await invoke(router, "put", "/:id/holdings", request({ expectedVersion: 1 }, { id: "portfolio_test" }));
+    expect(missingArray.status).toBe(400);
+
+    const stale = await invoke(router, "put", "/:id/holdings", request({ expectedVersion: 0, holdings: [] }, { id: "portfolio_test" }));
+    expect(stale.status).toBe(409);
+
+    const updated = await invoke(router, "put", "/:id/holdings", request({
+      expectedVersion: 1,
+      holdings: [{ id: "zero_holding", quantity: 0, currentValue: 0, investedValue: 0 }],
+    }, { id: "portfolio_test" }));
+    expect(updated.status).toBe(200);
+    expect(updated.body.portfolio.version).toBe(2);
+    expect(updated.body.portfolio.holdings[0].quantity).toBe(0);
+  });
+});

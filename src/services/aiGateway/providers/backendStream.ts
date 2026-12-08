@@ -1,3 +1,5 @@
+import { normalizeBackendEndpoint } from "../../backendEndpoint";
+
 /**
  * Shared authenticated backend streaming request helper.
  * All AI providers route through the Asset Array backend proxy
@@ -18,8 +20,8 @@ export interface BackendStreamRequestOptions {
 export async function fetchBackendStream(
   opts: BackendStreamRequestOptions
 ): Promise<Response> {
-  const base = opts.endpoint || opts.backendUrl;
-  const url = `${base.replace(/\/+$/, "")}/api/ai/stream`;
+  const base = normalizeBackendEndpoint(opts.endpoint || opts.backendUrl);
+  const url = `${base}/api/ai/stream`;
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   if (opts.accessToken) {
     headers.Authorization = `Bearer ${opts.accessToken}`;

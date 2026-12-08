@@ -5,7 +5,8 @@
  */
 
 const express = require("express");
-const { enforceTenantScope } = require("../../auth/middleware");
+const { requirePermission, enforceTenantScope } = require("../../auth/middleware");
+const { PERMISSIONS } = require("../../auth/rbac");
 const { ReconciliationModel } = require("./reconciliationModel");
 const { auditLogger } = require("../../audit/auditLogger");
 
@@ -13,7 +14,7 @@ function createReconciliationRouter() {
   const router = express.Router();
 
   // GET /api/v4/reconciliation
-  router.get("/", (req, res) => {
+  router.get("/", requirePermission(PERMISSIONS.PORTFOLIO_READ), (req, res) => {
     try {
       const scope = enforceTenantScope(req, {});
       const status = req.query.status ? String(req.query.status).toUpperCase() : null;
@@ -25,7 +26,7 @@ function createReconciliationRouter() {
   });
 
   // POST /api/v4/reconciliation/:id/resolve
-  router.post("/:id/resolve", async (req, res) => {
+  router.post("/:id/resolve", requirePermission(PERMISSIONS.PORTFOLIO_WRITE), async (req, res) => {
     try {
       const scope = enforceTenantScope(req, {});
       const { note } = req.body;

@@ -1,9 +1,9 @@
 const express = require("express");
 const cors = require("cors");
 const crypto = require("crypto");
-const { MongoClient } = require("mongodb");
 const { GoogleGenAI } = require("@google/genai");
-require("dotenv").config();
+require("dotenv").config({ path: require("node:path").join(__dirname, ".env"), quiet: true });
+require("dotenv").config({ quiet: true });
 
 const app = express();
 const port = process.env.PORT || 4000;
@@ -63,8 +63,6 @@ const OLLAMA_BASE_URL = process.env.OLLAMA_BASE_URL || "http://127.0.0.1:11434";
 const OLLAMA_MODEL = process.env.OLLAMA_MODEL || "llama3.2";
 
 const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID || "902530205082-pn6q621bbjfsdvofpp6svsuljss9ekk7.apps.googleusercontent.com";
-const ALLOW_GOOGLE_AUTO_PROVISION =
-  String(process.env.ALLOW_GOOGLE_AUTO_PROVISION || "true").toLowerCase() !== "false";
 
 const { DatabaseManager } = require("./db/mongo");
 const { MigrationService, DEFAULT_FIRM_ID } = require("./db/migration");
@@ -82,11 +80,6 @@ const { createAuditRouter } = require("./audit/auditRoutes");
 const rateLimitMap = new Map();
 const authAttemptMap = new Map();
 const dbManager = new DatabaseManager(MONGO_URI, MONGO_DB_NAME);
-const mongo = new MongoClient(MONGO_URI, {
-  serverSelectionTimeoutMS: 5000,
-  connectTimeoutMS: 10000,
-  socketTimeoutMS: 30000,
-});
 const gemini = GEMINI_API_KEY ? new GoogleGenAI({ apiKey: GEMINI_API_KEY }) : null;
 
 let isDbConnected = false;
@@ -460,10 +453,13 @@ function validateStartupSecurity() {
 
 async function buildTokens(user) {
   const tokenVersion = crypto.randomUUID();
-  const firmId = user.firmId || DEFAULT_FIRM_ID;
+  const firmId = typeof user.firmId === "string" ? user.firmId.trim() : "";
   const role = normalizeRole(user.role);
+  if (!user.id || !user.username || !firmId || !role) {
+    throw new Error("Cannot issue session tokens without a valid user, firm, and role.");
+  }
   const accessToken = signToken(
-    { sub: user.id, username: user.username, role, firmId, type: "access" },
+    { sub: user.id, username: user.username, role, firmId, type: "access", tokenVersion },
     TOKEN_SECRET,
     ACCESS_TOKEN_TTL_SECONDS
   );
@@ -497,7 +493,7 @@ function rateLimiter(req, res, next) {
   next();
 }
 
-function requireAuth(req, res, next) {
+async function requireAuth(req, res, next) {
   if (!AUTH_REQUIRED) {
     req.user = { id: "dev-owner", username: "dev-owner", role: "ADVISOR", firmId: DEFAULT_FIRM_ID };
     req.tenant = { firmId: DEFAULT_FIRM_ID };
@@ -510,9 +506,24 @@ function requireAuth(req, res, next) {
     res.status(401).json({ error: "Unauthorized." });
     return;
   }
-  const firmId = payload.firmId || DEFAULT_FIRM_ID;
+  const firmId = typeof payload.firmId === "string" ? payload.firmId.trim() : "";
   const role = normalizeRole(payload.role);
-  req.user = { id: payload.sub, username: payload.username, role, firmId };
+  if (!payload.sub || !firmId || !role || typeof payload.tokenVersion !== "string") {
+    res.status(401).json({ error: "Unauthorized: Incomplete or invalid identity claims." });
+    return;
+  }
+  if (!isDbConnected || !sessionsCol) return res.status(503).json({ error: "Session storage unavailable." });
+  try {
+    const session = await sessionsCol.findOne({
+      id: payload.tokenVersion, userId: payload.sub, firmId, revoked: false,
+    });
+    if (!session || !isRefreshSessionUsable(session, Date.now())) {
+      return res.status(401).json({ error: "Session is no longer active." });
+    }
+  } catch {
+    return res.status(503).json({ error: "Session storage unavailable." });
+  }
+  req.user = { id: payload.sub, username: payload.username, role, firmId, sessionId: payload.tokenVersion };
   req.tenant = { firmId };
   next();
 }
@@ -776,40 +787,16 @@ app.post("/api/auth/google", requireDb, async (req, res) => {
     });
 
     if (!user) {
-      // Option B: Whitelist / Pre-Registered Email Only
-      if (!ALLOW_GOOGLE_AUTO_PROVISION) {
-        await audit("auth.google_login_unregistered", {
-          email: cleanEmail,
-          ip: getClientIp(req),
-        });
-        res.status(403).json({
-          error: `Your Google account (${cleanEmail}) is not registered with an authorized firm. Please contact your firm administrator to invite your email.`,
-          unregistered: true,
-          email: cleanEmail,
-        });
-        return;
-      }
-
-      // Auto-provision fallback if enabled
-      const cleanUsername = cleanEmail.split("@")[0].replace(/[^a-z0-9_-]/g, "_");
-      const newUserId = `usr_${Date.now()}_${crypto.randomUUID().substring(0, 6)}`;
-      const newUser = {
-        id: newUserId,
-        firmId: DEFAULT_FIRM_ID,
-        username: cleanUsername,
-        fullName: name || cleanUsername,
+      await audit("auth.google_login_unregistered", {
         email: cleanEmail,
-        googleId,
-        picture,
-        role: "ADVISOR",
-        active: true,
-        status: "ACTIVE",
-        createdAt: new Date().toISOString(),
-        authProvider: "GOOGLE",
-      };
-      await usersCol.insertOne(newUser);
-      user = newUser;
-      await audit("auth.google_user_provisioned", { userId: user.id, email: cleanEmail, role: user.role });
+        ip: getClientIp(req),
+      });
+      res.status(403).json({
+        error: `Your Google account (${cleanEmail}) is not registered with an authorized firm. Please contact your firm administrator to invite your email.`,
+        unregistered: true,
+        email: cleanEmail,
+      });
+      return;
     } else {
       if (user.active === false) {
         await audit("auth.google_login_disabled", { userId: user.id, email: cleanEmail, ip: getClientIp(req) });
@@ -857,8 +844,9 @@ app.post("/api/auth/refresh", requireDb, async (req, res) => {
       res.status(401).json({ error: "Invalid refresh token." });
       return;
     }
-    const session = await sessionsCol.findOne({ id: payload.tokenVersion, revoked: false });
-    const user = await usersCol.findOne({ id: payload.sub, active: true });
+    const scope = { id: payload.tokenVersion, userId: payload.sub, firmId: payload.firmId, revoked: false };
+    const session = await sessionsCol.findOne(scope);
+    const user = await usersCol.findOne({ id: payload.sub, firmId: payload.firmId, active: true });
     if (!session || !user) {
       res.status(401).json({ error: "Refresh session not active." });
       return;
@@ -871,10 +859,11 @@ app.post("/api/auth/refresh", requireDb, async (req, res) => {
       res.status(401).json({ error: "Refresh session expired." });
       return;
     }
-    await sessionsCol.updateOne(
-      { id: payload.tokenVersion },
+    const rotated = await sessionsCol.updateOne(
+      scope,
       { $set: { revoked: true, revokedAt: new Date().toISOString() } }
     );
+    if (!rotated.modifiedCount) return res.status(401).json({ error: "Refresh session not active." });
     const tokens = await buildTokens(user);
     await audit("auth.refreshed", { userId: user.id, username: user.username });
     res.json({ ok: true, user: sanitizeUser(user), ...tokens, expiresIn: ACCESS_TOKEN_TTL_SECONDS });
@@ -885,11 +874,9 @@ app.post("/api/auth/refresh", requireDb, async (req, res) => {
 
 app.post("/api/auth/logout", requireAuth, requireDb, async (req, res) => {
   try {
-    const { refreshToken } = req.body || {};
-    const payload = verifyToken(refreshToken, REFRESH_SECRET);
-    if (payload?.tokenVersion) {
+    if (req.user.sessionId) {
       await sessionsCol.updateOne(
-        { id: payload.tokenVersion },
+        { id: req.user.sessionId, userId: req.user.id, firmId: req.user.firmId, revoked: false },
         { $set: { revoked: true, revokedAt: new Date().toISOString() } }
       );
     }
@@ -1305,11 +1292,12 @@ app.post("/api/ai/stream", requireAuth, async (req, res) => {
           }
         }
       }
-      res.write(`data: ${JSON.stringify({ done: true, model: selectedModel, provider: "openrouter", taskType, groundedAt })}\n\n`);
-      res.end();
-      return;
+      throw new Error("OpenRouter ended the stream before completion.");
     } catch (err) {
       console.warn("[AI Stream] OpenRouter stream exception:", err.message);
+      res.write(`data: ${JSON.stringify({ error: "OpenRouter could not complete the response.", provider: "openrouter" })}\n\n`);
+      res.end();
+      return;
     }
   }
 
@@ -1869,6 +1857,8 @@ app.post("/api/advisor/brief", requireAuth, async (req, res) => {
 const { createIngestionRouter } = require("./v4/ingestion/ingestionRoutes");
 const { createReconciliationRouter } = require("./v4/reconciliation/reconciliationRoutes");
 const { createRebalancingRouter } = require("./v4/rebalancing/rebalancingRoutes");
+const { createTaskRepository } = require("./v4/tasks/taskRepository");
+const workflowTasks = createTaskRepository(() => isDbConnected ? dbManager.getCollection("workflowTasks") : null);
 const { createTaskRouter } = require("./v4/tasks/taskRoutes");
 const { createDecisionRouter } = require("./v4/decisions/decisionRoutes");
 const { createMeetingRouter } = require("./v4/meetings/meetingRoutes");
@@ -1886,9 +1876,9 @@ app.use("/api/v4/audit", requireAuth, resolveTenant, createAuditRouter());
 app.use("/api/v4/ingestion", requireAuth, resolveTenant, createIngestionRouter());
 app.use("/api/v4/reconciliation", requireAuth, resolveTenant, createReconciliationRouter());
 app.use("/api/v4/rebalance", requireAuth, resolveTenant, createRebalancingRouter());
-app.use("/api/v4/tasks", requireAuth, resolveTenant, createTaskRouter());
+app.use("/api/v4/tasks", requireAuth, resolveTenant, createTaskRouter(workflowTasks));
 app.use("/api/v4/decisions", requireAuth, resolveTenant, createDecisionRouter());
-app.use("/api/v4/meetings", requireAuth, resolveTenant, createMeetingRouter());
+app.use("/api/v4/meetings", requireAuth, resolveTenant, createMeetingRouter(workflowTasks));
 app.use("/api/v4/activity", requireAuth, resolveTenant, createActivityRouter());
 app.use("/api/v4/ai", requireAuth, resolveTenant, createAiRouter());
 app.use("/api/v4/reports", requireAuth, resolveTenant, createReportingRouter());

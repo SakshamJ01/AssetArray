@@ -1,4 +1,13 @@
 import { normalizeBackendEndpoint } from "./backendEndpoint";
+import type { HistoricalPricePoint } from "./market/types";
+
+export type FinnhubQuote = {
+  symbol: string;
+  price: number;
+  currency: "USD";
+  lastUpdated: number;
+  source: "FINNHUB";
+};
 
 type PushOptions = {
   endpoint: string;
@@ -140,6 +149,32 @@ async function authorizedFetch(
 }
 
 export { buildOwnerId, encryptPayload, decryptPayload } from "./pinCrypto";
+
+export function createBackendMarketClient({ endpoint, accessToken, onUnauthorized }: TokenOptions & {
+  onUnauthorized?: () => Promise<string | null>;
+}) {
+  async function get(path: "status" | "quote" | "history", query?: Record<string, string>) {
+    if (!accessToken) throw new Error("Sign in to request market data.");
+    const url = new URL(`${normalizeEndpoint(endpoint)}/api/market/${path}`);
+    if (query) url.search = new URLSearchParams(query).toString();
+    const response = await authorizedFetch(url.toString(), { redirect: "error" }, accessToken, onUnauthorized);
+    if (response.status === 404) return null;
+    if (!response.ok) throw new Error(await readErrorMessage(response, "Market data is unavailable."));
+    return response.json();
+  }
+
+  return {
+    async status(): Promise<boolean> {
+      return (await get("status"))?.finnhubConfigured === true;
+    },
+    async quote(symbol: string): Promise<FinnhubQuote | null> {
+      return get("quote", { symbol });
+    },
+    async history(symbol: string, days: number): Promise<HistoricalPricePoint[]> {
+      return await get("history", { symbol, days: String(days) }) ?? [];
+    },
+  };
+}
 
 export async function pushPayload({
   endpoint,

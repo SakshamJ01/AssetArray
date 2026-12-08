@@ -75,6 +75,7 @@ import {
   encryptPayload,
   AiProviderState,
   getAdvisorProfile,
+  createBackendMarketClient,
   getAiProviderStatus,
   loginAdvisor,
   loginWithGoogle,
@@ -94,7 +95,6 @@ import {
 import { GoogleSignInButton } from "./src/components/auth/GoogleSignInButton";
 import { buildAppTheme, styles, ThemeMode } from "./src/theme";
 import { SyncBadge } from "./src/components/SyncBadge";
-import { fetchLiveMarketQuotes, getQuoteForSymbol, MarketQuote } from "./src/services/marketData";
 import { analyzeClientPortfolioWithAI, ClientAiRecommendation } from "./src/services/aiAdvisor";
 import { getOnlineStatus, useNetworkStatus } from "./src/services/network";
 import { exportClientPdfReport } from "./src/services/pdfReport";
@@ -124,8 +124,6 @@ import { GlobalStatusBar } from "./src/components/GlobalStatusBar";
 import { ScreenTransition } from "./src/components/ScreenTransition";
 import { dataQualityEngine, DataQualitySummary } from "./src/services/dataQuality";
 import { CurrencyCode, loadCurrencyPreference, saveCurrencyPreference } from "./src/services/currency";
-import { realTimeMarket } from "./src/services/realTimeMarket";
-import { marketHealthMonitor } from "./src/services/market";
 import { VISIBLE_TABS, MOBILE_TABS } from "./src/navigation/tabs";
 import {
   Channel,
@@ -347,6 +345,7 @@ function AppContent() {
   const [showAdvancedServerConfig, setShowAdvancedServerConfig] = useState(false);
   const [authState, setAuthState] = useState("Not connected");
   const [isAuthChecking, setIsAuthChecking] = useState(false);
+  const [finnhubConfigured, setFinnhubConfigured] = useState<boolean | undefined>(undefined);
   const [aiProviderStatus, setAiProviderStatus] = useState<Record<string, AiProviderState> | null>(null);
   const [aiResearchQuery, setAiResearchQuery] = useState("");
   const [aiResearchResult, setAiResearchResult] = useState<AiResearchResult | null>(null);
@@ -383,60 +382,6 @@ function AppContent() {
 
   useEffect(() => {
     void loadCurrencyPreference().then((c) => setActiveCurrency(c));
-  }, []);
-
-  // Continuous real-time portfolio valuation sync: throttled + incremental.
-  // Only runs when a live market provider is configured; otherwise simulated
-  // ticks can never mutate stored portfolio values.
-  useEffect(() => {
-    if (marketHealthMonitor.getOverallHealth().activeProviders === 0) return;
-
-    let lastSyncTime = 0;
-    const THROTTLE_MS = 5000;
-
-    const unsubscribe = realTimeMarket.subscribe((instruments) => {
-      const now = Date.now();
-      if (now - lastSyncTime < THROTTLE_MS) return;
-      if (typeof document !== "undefined" && document.hidden) return;
-      const tickKeys = new Set(Object.keys(instruments || {}).map((k) => k.toUpperCase().trim()));
-      if (tickKeys.size === 0) return;
-      lastSyncTime = now;
-
-      setClients((prevClients) => {
-        if (!prevClients || prevClients.length === 0) return prevClients;
-        let anyHoldingChanged = false;
-
-        const nextClients = prevClients.map((client) => {
-          if (!client.portfolio || client.portfolio.length === 0) return client;
-          let clientChanged = false;
-
-          const nextPortfolio = client.portfolio.map((holding) => {
-            const symbolKey = (holding.ticker || holding.assetName).toUpperCase().trim();
-            if (!tickKeys.has(symbolKey) && !realTimeMarket.getInstrument(symbolKey)) return holding;
-            const inst = instruments[symbolKey] || realTimeMarket.getInstrument(symbolKey);
-            if (inst) {
-              const qty = Number(holding.quantity) || 1;
-              const newCurrent = (inst.price * qty).toFixed(2);
-              if (newCurrent !== holding.currentValue) {
-                clientChanged = true;
-                return { ...holding, currentValue: newCurrent };
-              }
-            }
-            return holding;
-          });
-
-          if (clientChanged) {
-            anyHoldingChanged = true;
-            return { ...client, portfolio: nextPortfolio };
-          }
-          return client;
-        });
-
-        return anyHoldingChanged ? nextClients : prevClients;
-      });
-    });
-
-    return () => unsubscribe();
   }, []);
 
   // 15-Minute Institutional Inactivity Auto-Lock
@@ -809,6 +754,7 @@ function AppContent() {
   }, [clients]);
 
   useEffect(() => {
+    let current = true;
     async function verifySession() {
       if (!isReady || !isUnlocked || !authSession || !cloudSettings.endpoint.trim()) {
         return;
@@ -830,7 +776,11 @@ function AppContent() {
           endpoint: cloudSettings.endpoint,
           accessToken,
         });
+        if (!current) return;
         setAuthState(`Connected as ${profile.user.username}`);
+        void createBackendMarketClient({ endpoint: cloudSettings.endpoint, accessToken }).status()
+          .then(configured => { if (current) setFinnhubConfigured(configured); })
+          .catch(() => { if (current) setFinnhubConfigured(undefined); });
         try {
           const providers = await getAiProviderStatus({
             endpoint: cloudSettings.endpoint,
@@ -852,7 +802,9 @@ function AppContent() {
       }
     }
 
+    setFinnhubConfigured(undefined);
     void verifySession();
+    return () => { current = false; };
   }, [authSession?.accessToken, cloudSettings.endpoint, isReady, isUnlocked]);
 
   const selectedClient = useMemo(
@@ -2054,44 +2006,42 @@ function AppContent() {
   }
 
   async function refreshLiveMarketPrices() {
-    if (marketHealthMonitor.getOverallHealth().activeProviders === 0) {
-      Alert.alert(
-        "Live market data not configured",
-        "Add a FINNHUB_API_KEY to pull real-time quotes. Without it, prices are not fetched and stored portfolio values stay unchanged."
-      );
-      return;
-    }
+    if (!authSession || !isUnlocked || isMarketRefreshing) return;
+    const generation = accountGeneration.current;
+    setIsMarketRefreshing(true);
     try {
-      setIsMarketRefreshing(true);
-      const quotes = await fetchLiveMarketQuotes();
-      
-      let updatedCount = 0;
-      setClients((prevClients) =>
-        prevClients.map((client) => {
-          if (!client.portfolio || client.portfolio.length === 0) return client;
-          const updatedPortfolio = client.portfolio.map((holding) => {
-            const symbolKey = (holding.ticker || holding.assetName).toUpperCase().trim();
-            const quote = quotes[symbolKey] || getQuoteForSymbol(symbolKey);
-            if (quote) {
-              updatedCount++;
-              const qty = Number(holding.quantity) || 1;
-              return {
-                ...holding,
-                currentValue: (quote.price * qty).toFixed(2),
-              };
-            }
-            return holding;
-          });
-          return { ...client, portfolio: updatedPortfolio };
-        })
-      );
-
-      Alert.alert(
-        "Market Prices Updated",
-        `Live market quotes fetched successfully. Updated ${updatedCount} holding valuation(s).`
-      );
-    } catch (err) {
-      Alert.alert("Market Fetch Error", "Unable to refresh live market prices.");
+      const accessToken = await refreshAccessTokenIfNeeded();
+      if (!accessToken || generation !== accountGeneration.current) return;
+      const market = createBackendMarketClient({ endpoint: cloudSettings.endpoint, accessToken });
+      if (!await market.status()) throw new Error("Market quotes are not configured on the backend.");
+      const holdings = clients.flatMap(client => client.portfolio ?? []);
+      const symbols = [...new Set(holdings.filter(holding =>
+        holding.assetClass === "Stocks" && holding.currency === "USD" &&
+        ["US", "USA", "UNITED STATES"].includes(holding.country?.toUpperCase().trim() ?? "")
+      ).map(holding => holding.ticker?.trim().toUpperCase()).filter(symbol =>
+        typeof symbol === "string" && /^[A-Z0-9][A-Z0-9.-]{0,19}$/.test(symbol)
+      ))].slice(0, 10);
+      const requested = symbols.length ? symbols : ["AAPL", "MSFT", "NVDA"];
+      const pending = await Promise.allSettled(requested.map(symbol => market.quote(symbol)));
+      if (generation !== accountGeneration.current) return;
+      const rows = pending.flatMap((result, index) => {
+        const quote = result.status === "fulfilled" ? result.value : null;
+        if (!quote || quote.symbol !== requested[index] || quote.currency !== "USD" ||
+            quote.source !== "FINNHUB" || !Number.isFinite(quote.price) || quote.price <= 0 ||
+            !Number.isFinite(quote.lastUpdated)) {
+          return [`${requested[index]}: unavailable`];
+        }
+        const price = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(quote.price);
+        return [`${quote.symbol}: ${price} USD · ${new Date(quote.lastUpdated).toLocaleString()}`];
+      });
+      const message = rows.join("\n") + "\n\nStored portfolio values were not changed.";
+      if (Platform.OS === "web") window.alert(message);
+      else Alert.alert("USD market quotes", message);
+    } catch (error) {
+      if (generation !== accountGeneration.current) return;
+      const message = error instanceof Error ? error.message : "Unable to fetch market quotes.";
+      if (Platform.OS === "web") window.alert(message);
+      else Alert.alert("Market quotes unavailable", message);
     } finally {
       setIsMarketRefreshing(false);
     }
@@ -3201,7 +3151,7 @@ function AppContent() {
         dueClientsCount={dueClients.length}
         isPro={isPro}
         syncStatus={syncState}
-        marketStatus={marketHealthMonitor.getOverallHealth().activeProviders > 0 ? "LIVE" : "SIMULATED"}
+        marketStatus="SIMULATED"
         dataQualityPct={dataQualityReport?.overallScore ?? 0}
         dataQualityTier={dataQualityReport?.overallTier ?? "MISSING"}
         activeCurrency={activeCurrency}
@@ -3422,11 +3372,7 @@ function AppContent() {
               taxReporting={taxReporting}
               isMarketRefreshing={isMarketRefreshing}
               refreshLiveMarketPrices={refreshLiveMarketPrices}
-              marketStatus={
-                marketHealthMonitor.getOverallHealth().activeProviders > 0
-                  ? "LIVE"
-                  : "SIMULATED"
-              }
+              marketStatus="OFFLINE"
               currencyDisplay={currencyDisplay}
               activeModal={portfolioActiveModal}
               onCloseActiveModal={() => setPortfolioActiveModal(null)}
@@ -3624,10 +3570,7 @@ function AppContent() {
             contactSupport={contactSupport}
             reportBug={reportBug}
             aiProviderStatus={aiProviderStatus}
-            finnhubConfigured={
-              typeof process !== "undefined" &&
-              Boolean(process.env && process.env.EXPO_PUBLIC_FINNHUB_API_KEY)
-            }
+            finnhubConfigured={finnhubConfigured}
             styles={styles}
           />
         ) : null}

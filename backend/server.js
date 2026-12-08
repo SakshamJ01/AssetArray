@@ -15,6 +15,7 @@ const IS_PRODUCTION = process.env.NODE_ENV === "production";
 
 const { validateEnv, parseTrustedProxyCidrs, DEFAULT_DEV_TOKEN_SECRET, DEFAULT_DEV_REFRESH_SECRET } = require("./config/env");
 const { createSharedRateLimiter } = require("./auth/sharedRateLimiter");
+const { createFinnhubRouter } = require("./market/finnhubRoutes");
 const { readPortfolioDataQuality } = require("./portfolios/dataQuality");
 const { readAllocationOpportunities } = require("./portfolios/allocationOpportunities");
 const securityConfig = validateEnv({ strict: IS_PRODUCTION });
@@ -590,6 +591,10 @@ app.get("/api/health", (_req, res) => {
 });
 
 app.use(rateLimiter);
+app.use("/api/market", requireAuth, requirePermission(PERMISSIONS.FINANCIAL_READ), createFinnhubRouter({
+  key: (process.env.FINNHUB_API_KEY || "").trim(),
+  takeBudget: () => consumeSharedRate({ namespace: "provider", key: "finnhub", windowMs: 60_000, limit: 30 }),
+}));
 
 app.post("/api/auth/login", requireDb, async (req, res) => {
   try {

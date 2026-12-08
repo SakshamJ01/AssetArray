@@ -50,7 +50,7 @@ export interface SettingsScreenProps {
 
 interface DataSourceRow {
   provider: string;
-  status: "AVAILABLE" | "NOT CONFIGURED" | "SYNCING" | "DELAYED" | "UNKNOWN";
+  status: "AVAILABLE" | "CONFIGURED" | "UNAVAILABLE" | "NOT CONFIGURED" | "SYNCING" | "DELAYED" | "UNKNOWN";
   lastUpdated: string;
   coverage: string;
 }
@@ -93,8 +93,8 @@ function buildDataSources(
     },
     {
       provider: "Finnhub Market Data",
-      status: finnhubConfigured ? "AVAILABLE" : "NOT CONFIGURED",
-      lastUpdated: finnhubConfigured ? "On-demand quotes" : "Set EXPO_PUBLIC_FINNHUB_API_KEY",
+      status: finnhubConfigured ? "CONFIGURED" : "UNAVAILABLE",
+      lastUpdated: finnhubConfigured ? "On-demand USD equity quotes" : "Requires backend configuration",
       coverage: "Equities, ETFs, Indices & FX",
     },
     {

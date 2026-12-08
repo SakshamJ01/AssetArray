@@ -315,7 +315,7 @@ export const PortfoliosScreen: React.FC<PortfoliosScreenProps> = React.memo(({
                 disabled={isMarketRefreshing}
               >
                 <Text style={styles.primaryButtonText}>
-                  {isMarketRefreshing ? "Updating..." : "⚡ Refresh Prices"}
+                  {isMarketRefreshing ? "Loading quotes…" : "View USD Quotes"}
                 </Text>
               </Pressable>
             </View>
@@ -479,7 +479,7 @@ export const PortfoliosScreen: React.FC<PortfoliosScreenProps> = React.memo(({
                 disabled={isMarketRefreshing}
               >
                 <Text style={styles.primaryButtonText}>
-                  {isMarketRefreshing ? "Updating..." : "⚡ Refresh Prices"}
+                  {isMarketRefreshing ? "Loading quotes…" : "View USD Quotes"}
                 </Text>
               </Pressable>
             </ScrollView>
@@ -546,7 +546,7 @@ export const PortfoliosScreen: React.FC<PortfoliosScreenProps> = React.memo(({
           >
             {marketStatus === "LIVE"
               ? "Provider-connected live prices refresh portfolio valuations."
-              : "Prices pull from configured providers when you refresh. Connect a live provider to enable streaming updates."}
+              : "On-demand quotes are for reference. They do not replace saved portfolio values."}
           </Text>
         </View>
 

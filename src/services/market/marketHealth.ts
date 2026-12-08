@@ -32,19 +32,13 @@ export class MarketHealthMonitor {
   }
 
   private initializeRegistries() {
-    // Direct member access (not optional chaining) so Metro inlines the
-    // EXPO_PUBLIC_ value at build time into the web bundle.
-    const env = typeof process !== "undefined" ? process.env : undefined;
-    const finnhubKey =
-      (env && (env.EXPO_PUBLIC_FINNHUB_API_KEY || env.FINNHUB_API_KEY)) || null;
-
     this.healthMap.set("finnhub", {
       providerId: "finnhub",
       providerName: "Finnhub Financial API",
-      status: finnhubKey ? "CONFIGURED" : "NOT_CONFIGURED",
-      availabilityPct: finnhubKey ? 99.2 : 0,
-      latencyMs: finnhubKey ? 180 : 0,
-      lastSuccess: finnhubKey ? new Date().toISOString() : null,
+      status: "NOT_CONFIGURED",
+      availabilityPct: 0,
+      latencyMs: 0,
+      lastSuccess: null,
       lastFailure: null,
       dataCoverage: "US Equities, Global FX, Major Indices",
     });

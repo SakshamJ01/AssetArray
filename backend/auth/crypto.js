@@ -36,9 +36,9 @@ function verifyPasswordHash(password, user, legacySecret) {
   return safeEqual(user.passwordHash, hashPassword(password, undefined, legacySecret));
 }
 
-function signToken(payload, secret, ttlSeconds) {
+function signToken(payload, secret, ttlSeconds, expiresAtSeconds) {
   const header = { alg: "HS256", typ: "JWT" };
-  const exp = Math.floor(Date.now() / 1000) + ttlSeconds;
+  const exp = expiresAtSeconds ?? Math.floor(Date.now() / 1000) + ttlSeconds;
   const body = { ...payload, exp };
   const encodedHeader = Buffer.from(JSON.stringify(header)).toString("base64url");
   const encodedBody = Buffer.from(JSON.stringify(body)).toString("base64url");
@@ -62,7 +62,7 @@ function verifyToken(token, secret) {
       .digest("base64url");
     if (!safeEqual(signature, expectedSignature)) return null;
     const payload = JSON.parse(Buffer.from(encodedBody, "base64url").toString("utf8"));
-    if (!payload || typeof payload.exp !== "number" || payload.exp < Math.floor(Date.now() / 1000)) return null;
+    if (!payload || !Number.isSafeInteger(payload.exp) || payload.exp <= Math.floor(Date.now() / 1000)) return null;
     return payload;
   } catch {
     return null;

@@ -1,5 +1,6 @@
 import type { OutreachCampaign, OutreachRecipient } from "./broadcastOutreach";
 import { normalizeBackendEndpoint } from "./backendEndpoint";
+import { newPinSalt } from "./pinCrypto";
 import type { HistoricalPricePoint } from "./market/types";
 import type { ImportDiscrepancy, ImportHistory, ImportPreview, ImportTarget, StatementRow } from "./statementImport";
 
@@ -422,26 +423,41 @@ export async function linkGoogleIdentity({ endpoint, idToken, password, accessTo
   return response.json() as Promise<{ ok: true; googleLinked: true }>;
 }
 
-export async function refreshAdvisorToken({ endpoint, refreshToken }: RefreshOptions) {
-  const response = await fetch(`${normalizeEndpoint(endpoint)}/api/auth/refresh`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({ refreshToken }),
-  });
+type RefreshedSession = { ok: true; user: AuthUser; accessToken: string; refreshToken: string; expiresIn: number };
+const pendingRefreshes = new Map<string, Promise<RefreshedSession>>();
 
-  if (!response.ok) {
-    throw new Error("Session refresh failed. Please login again.");
+async function requestRefresh(url: string, refreshToken: string): Promise<RefreshedSession> {
+  const requestId = newPinSalt();
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 7_500);
+    try {
+      const response = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ refreshToken, requestId }),
+        redirect: "error",
+        signal: controller.signal,
+      });
+      if (response.ok) return await response.json() as RefreshedSession;
+      if (![502, 503, 504].includes(response.status)) break;
+    } catch {
+      // The server may have committed before the connection failed.
+    } finally {
+      clearTimeout(timeout);
+    }
   }
+  throw new Error("Session refresh failed. Please sign in again.");
+}
 
-  return response.json() as Promise<{
-    ok: true;
-    user: AuthUser;
-    accessToken: string;
-    refreshToken: string;
-    expiresIn: number;
-  }>;
+export function refreshAdvisorToken({ endpoint, refreshToken }: RefreshOptions) {
+  const url = `${normalizeEndpoint(endpoint)}/api/auth/refresh`;
+  const key = JSON.stringify([url, refreshToken]);
+  const pending = pendingRefreshes.get(key);
+  if (pending) return pending;
+  const request = requestRefresh(url, refreshToken).finally(() => pendingRefreshes.delete(key));
+  pendingRefreshes.set(key, request);
+  return request;
 }
 
 export async function getAdvisorProfile({ endpoint, accessToken }: TokenOptions) {
@@ -490,6 +506,7 @@ export async function logoutAdvisor({ endpoint, accessToken, refreshToken }: Log
       "Content-Type": "application/json",
     },
     body: JSON.stringify({ refreshToken }),
+    redirect: "error",
   });
 
   if (!response.ok) {

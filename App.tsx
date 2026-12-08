@@ -1896,35 +1896,29 @@ function AppContent() {
 
   async function logoutFromBackend() {
     const session = authSession;
-    if (session && cloudSettings.endpoint.trim()) {
-      try {
-        let accessToken = session.accessToken;
-        let refreshToken = session.refreshToken;
-        if (session.expiresAt <= Date.now() + 15_000) {
-          const refreshed = await refreshAdvisorToken({
-            endpoint: cloudSettings.endpoint,
-            refreshToken: session.refreshToken,
-          });
-          accessToken = refreshed.accessToken;
-          refreshToken = refreshed.refreshToken;
-        }
-
-        await logoutAdvisor({
-          endpoint: cloudSettings.endpoint,
-          accessToken,
-          refreshToken,
-        });
-      } catch {
-        // Local logout still protects the app if the server is unreachable.
-      }
-    }
+    const endpoint = cloudSettings.endpoint.trim();
     clearAccountView();
+    const generation = accountGeneration.current;
     setAuthSession(null);
     setAuthPassword("");
-    await persistAuthSession(null);
     setIsSyncModalOpen(false);
     setAuthState("Not connected");
-    setSyncState(cloudSettings.endpoint.trim() ? "Cloud sync configured" : "Offline only");
+    setSyncState(endpoint ? "Cloud sync configured" : "Offline only");
+    const persisted = persistAuthSession(null);
+    if (session && endpoint) {
+      try {
+        await logoutAdvisor({
+          endpoint,
+          accessToken: session.accessToken,
+          refreshToken: session.refreshToken,
+        });
+      } catch {
+        if (generation === accountGeneration.current) {
+          setAuthState("Signed out on this device · server logout unavailable");
+        }
+      }
+    }
+    await persisted;
   }
 
   async function runAiResearch(publicResearchConfirmed: true) {

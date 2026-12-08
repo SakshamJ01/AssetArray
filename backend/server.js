@@ -146,10 +146,10 @@ const {
   newPasswordSalt,
   hashPassword: hashPasswordWith,
   verifyPasswordHash: verifyPasswordHashWith,
-  signToken,
   verifyToken,
-  isRefreshSessionUsable,
 } = require("./auth/crypto");
+const { sessionScope, isCurrentSession, createSessionFamily, signFamilyTokens,
+  revokeSessionFamily, rotateSessionFamily } = require("./auth/sessionFamilies");
 
 function hashPassword(password, salt) {
   return hashPasswordWith(password, salt, TOKEN_SECRET);
@@ -362,33 +362,22 @@ function getClientIp(req) {
 }
 
 async function buildTokens(user) {
-  const tokenVersion = crypto.randomUUID();
   const firmId = typeof user.firmId === "string" ? user.firmId.trim() : "";
-  const role = normalizeRole(user.role);
-  if (!user.id || !user.username || !firmId || !role) {
+  if (!user.id || !user.username || !firmId || !normalizeRole(user.role)) {
     throw new Error("Cannot issue session tokens without a valid user, firm, and role.");
   }
-  const accessToken = signToken(
-    { sub: user.id, username: user.username, role, firmId, type: "access", tokenVersion },
-    TOKEN_SECRET,
-    ACCESS_TOKEN_TTL_SECONDS
-  );
-  const refreshToken = signToken(
-    { sub: user.id, username: user.username, role, firmId, type: "refresh", tokenVersion },
-    REFRESH_SECRET,
-    REFRESH_TOKEN_TTL_SECONDS
-  );
+  const family = createSessionFamily({ ...user, firmId }, REFRESH_TOKEN_TTL_SECONDS, ACCESS_TOKEN_TTL_SECONDS);
+  await sessionsCol.insertOne(family);
+  return signFamilyTokens(family, TOKEN_SECRET, REFRESH_SECRET);
+}
 
-  await sessionsCol.insertOne({
-    id: tokenVersion,
-    userId: user.id,
-    firmId,
-    issuedAt: new Date().toISOString(),
-    expiresAt: new Date(Date.now() + REFRESH_TOKEN_TTL_SECONDS * 1000).toISOString(),
-    revoked: false,
-  });
+function readBearer(req) {
+  const header = req.headers.authorization;
+  return typeof header === "string" && header.startsWith("Bearer ") ? header.slice(7).trim() : null;
+}
 
-  return { accessToken, refreshToken };
+function activeSessionUser(user) {
+  return user?.active === true && (!user.status || user.status === "ACTIVE") && Boolean(normalizeRole(user.role));
 }
 
 async function rateLimiter(req, res, next) {
@@ -415,32 +404,31 @@ async function requireAuth(req, res, next) {
     req.tenant = { firmId: DEFAULT_FIRM_ID };
     return next();
   }
-  const authHeader = req.headers.authorization || "";
-  const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7) : null;
-  const payload = verifyToken(token, TOKEN_SECRET);
+  const payload = verifyToken(readBearer(req), TOKEN_SECRET);
   if (!payload || payload.type !== "access") {
     res.status(401).json({ error: "Unauthorized." });
     return;
   }
-  const firmId = typeof payload.firmId === "string" ? payload.firmId.trim() : "";
+  const scope = sessionScope(payload);
   const role = normalizeRole(payload.role);
-  if (!payload.sub || !firmId || !role || typeof payload.tokenVersion !== "string") {
-    res.status(401).json({ error: "Unauthorized: Incomplete or invalid identity claims." });
-    return;
+  if (!scope || !role) {
+    return res.status(401).json({ error: "Unauthorized: Incomplete or invalid identity claims." });
   }
   if (!isDbConnected || !sessionsCol) return res.status(503).json({ error: "Session storage unavailable." });
   try {
-    const session = await sessionsCol.findOne({
-      id: payload.tokenVersion, userId: payload.sub, firmId, revoked: false,
-    });
-    if (!session || !isRefreshSessionUsable(session, Date.now())) {
-      return res.status(401).json({ error: "Session is no longer active." });
+    const [family, user] = await Promise.all([
+      sessionsCol.findOne(scope),
+      usersCol.findOne({ id: scope.userId, firmId: scope.firmId, active: true }),
+    ]);
+    if (!isCurrentSession(family, payload.tokenVersion, Date.now()) || !activeSessionUser(user) || normalizeRole(user.role) !== role) {
+      return res.status(401).json({ error: "Session is no longer active, or account permissions changed." });
     }
+    req.user = { id: scope.userId, username: user.username, role, firmId: scope.firmId,
+      sessionId: payload.tokenVersion, sessionFamilyId: scope.id };
+    req.tenant = { firmId: scope.firmId };
   } catch {
     return res.status(503).json({ error: "Session storage unavailable." });
   }
-  req.user = { id: payload.sub, username: payload.username, role, firmId, sessionId: payload.tokenVersion };
-  req.tenant = { firmId };
   next();
 }
 
@@ -675,9 +663,9 @@ app.post("/api/auth/google/link", requireAuth, requireDb, async (req, res) => {
 
     const linked = await auditedCommit(async session => {
       const liveSession = await sessionsCol.findOne(
-        { id: req.user.sessionId, userId: id, firmId, revoked: false }, { session },
+        { id: req.user.sessionFamilyId, userId: id, firmId, revoked: false }, { session },
       );
-      if (!liveSession || !isRefreshSessionUsable(liveSession, Date.now()) || !await activeGoogleMember(user, session)) return false;
+      if (!isCurrentSession(liveSession, req.user.sessionId, Date.now()) || !await activeGoogleMember(user, session)) return false;
       const result = await usersCol.updateOne({
         id, firmId, active: true, role: user.role, passwordHash: user.passwordHash,
         username: user.username, email: user.email ?? null, googleId: { $in: [null, ""] },
@@ -697,58 +685,60 @@ app.post("/api/auth/google/link", requireAuth, requireDb, async (req, res) => {
 });
 
 app.post("/api/auth/refresh", requireDb, async (req, res) => {
+  const { refreshToken, requestId } = req.body || {};
+  if (requestId !== undefined && (typeof requestId !== "string" || !/^[a-f\d]{32,64}$/i.test(requestId))) {
+    return res.status(400).json({ error: "Invalid refresh request ID." });
+  }
+  const payload = verifyToken(refreshToken, REFRESH_SECRET);
+  const scope = payload?.type === "refresh" ? sessionScope(payload) : null;
+  if (!scope) return res.status(401).json({ error: "Invalid refresh token." });
+
   try {
-    const { refreshToken } = req.body || {};
-    const payload = verifyToken(refreshToken, REFRESH_SECRET);
-    if (!payload || payload.type !== "refresh") {
-      res.status(401).json({ error: "Invalid refresh token." });
-      return;
+    const user = await usersCol.findOne({ id: scope.userId, firmId: scope.firmId, active: true });
+    if (!activeSessionUser(user)) {
+      await revokeSessionFamily(sessionsCol, scope, "inactive_account");
+      return res.status(401).json({ error: "Refresh session not active." });
     }
-    const scope = { id: payload.tokenVersion, userId: payload.sub, firmId: payload.firmId, revoked: false };
-    const session = await sessionsCol.findOne(scope);
-    const user = await usersCol.findOne({ id: payload.sub, firmId: payload.firmId, active: true });
-    if (!session || !user) {
-      res.status(401).json({ error: "Refresh session not active." });
-      return;
+    const outcome = await rotateSessionFamily(sessionsCol, scope, payload.tokenVersion, requestId, user, ACCESS_TOKEN_TTL_SECONDS);
+    if (outcome.kind === "busy") return res.status(503).json({ error: "Refresh is busy. Retry the same request." });
+    if (outcome.kind === "reuse") {
+      await audit("auth.refresh_reuse", { firmId: scope.firmId, userId: scope.userId, sessionFamilyId: scope.id });
+      return res.status(401).json({ error: "Refresh reuse detected. Sign in again.", code: "REFRESH_REUSE" });
     }
-    if (!isRefreshSessionUsable(session, Date.now())) {
-      await sessionsCol.updateOne(
-        { id: payload.tokenVersion },
-        { $set: { revoked: true, revokedAt: new Date().toISOString() } }
-      );
-      res.status(401).json({ error: "Refresh session expired." });
-      return;
+    if (outcome.kind === "inactive") return res.status(401).json({ error: "Refresh session not active." });
+    const tokens = signFamilyTokens(outcome.family, TOKEN_SECRET, REFRESH_SECRET);
+    if (outcome.kind === "rotated") {
+      await audit("auth.refreshed", { firmId: scope.firmId, userId: scope.userId, sessionFamilyId: scope.id });
     }
-    const rotated = await sessionsCol.updateOne(
-      scope,
-      { $set: { revoked: true, revokedAt: new Date().toISOString() } }
-    );
-    if (!rotated.modifiedCount) return res.status(401).json({ error: "Refresh session not active." });
-    const tokens = await buildTokens(user);
-    await audit("auth.refreshed", { firmId: user.firmId, userId: user.id, username: user.username });
-    res.json({ ok: true, user: sanitizeUser(user), ...tokens, expiresIn: ACCESS_TOKEN_TTL_SECONDS });
-  } catch (error) {
-    res.status(500).json({ error: "Refresh failed." });
+    return res.json({ ok: true, user: sanitizeUser(user), ...tokens });
+  } catch {
+    return res.status(503).json({ error: "Refresh storage is unavailable. Retry the same request." });
   }
 });
 
-app.post("/api/auth/logout", requireAuth, requireDb, async (req, res) => {
+app.post("/api/auth/logout", requireDb, async (req, res) => {
+  const access = verifyToken(readBearer(req), TOKEN_SECRET);
+  const refresh = verifyToken(req.body?.refreshToken, REFRESH_SECRET);
+  const accessScope = access?.type === "access" ? sessionScope(access) : null;
+  const refreshScope = refresh?.type === "refresh" ? sessionScope(refresh) : null;
+  if (accessScope && refreshScope &&
+      (accessScope.id !== refreshScope.id || accessScope.userId !== refreshScope.userId || accessScope.firmId !== refreshScope.firmId)) {
+    return res.status(400).json({ error: "Logout credentials refer to different sessions." });
+  }
+  const scope = refreshScope ?? accessScope;
+  if (!scope) return res.status(401).json({ error: "Logout requires an active credential." });
   try {
-    if (req.user.sessionId) {
-      await sessionsCol.updateOne(
-        { id: req.user.sessionId, userId: req.user.id, firmId: req.user.firmId, revoked: false },
-        { $set: { revoked: true, revokedAt: new Date().toISOString() } }
-      );
+    if (await revokeSessionFamily(sessionsCol, scope, "logout")) {
+      await audit("auth.logout", { firmId: scope.firmId, userId: scope.userId, sessionFamilyId: scope.id });
     }
-    await audit("auth.logout", { firmId: req.tenant.firmId, userId: req.user.id, username: req.user.username });
-    res.json({ ok: true });
-  } catch (error) {
-    res.status(500).json({ error: "Logout failed." });
+    return res.json({ ok: true });
+  } catch {
+    return res.status(503).json({ error: "Logout failed on the server." });
   }
 });
 
 app.get("/api/auth/me", requireAuth, requireDb, async (req, res) => {
-  const user = await usersCol.findOne({ id: req.user.id });
+  const user = await usersCol.findOne({ id: req.user.id, firmId: req.tenant.firmId });
   if (!user) {
     res.status(404).json({ error: "User not found." });
     return;

@@ -122,15 +122,14 @@ describe("AUTH REGRESSION", () => {
     expect(authCrypto.isRefreshSessionUsable({ revoked: false }, Date.now())).toBe(false);
     expect(authCrypto.isRefreshSessionUsable({ revoked: false, expiresAt: future }, Date.now())).toBe(true);
     // Server refresh handler enforces usability before rotation.
-    const serverSrc = readRepo("backend/server.js");
-    expect(serverSrc).toMatch(/isRefreshSessionUsable\(session/);
+    const familySrc = readRepo("backend/auth/sessionFamilies.js");
+    expect(familySrc).toMatch(/isRefreshSessionUsable\(family, now\)/);
   });
 
   test("TEST 8: logout invalidates the refresh session", () => {
     const serverSrc = readRepo("backend/server.js");
     const logoutBlock = serverSrc.slice(serverSrc.indexOf('app.post("/api/auth/logout"'));
-    expect(logoutBlock).toMatch(/revoked: true/);
-    expect(logoutBlock).toMatch(/revokedAt/);
+    expect(logoutBlock).toContain('revokeSessionFamily(sessionsCol, scope, "logout")');
     // A revoked session can no longer mint tokens.
     expect(
       authCrypto.isRefreshSessionUsable(

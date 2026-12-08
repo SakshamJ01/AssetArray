@@ -26,3 +26,9 @@ Use an administrator and an analyst in firm A, and an administrator in firm B. I
 16. Confirm the hosted Google audience and approved redirect origins. Check for duplicate existing Google subject IDs before installing the unique index. With a staging advisor account, verify email-only login is denied, linking requires the account password, a verified matching Google email links once, and a second firm cannot bind the same subject. Restart and verify the linked account still signs in. Suspend the staging firm and verify Google sign-in is denied.
 
 Record actual results and any remaining defects in the repair tracker before approving production deployment.
+
+## Session refresh and rollout
+
+Drain earlier backend instances before serving requests from the new version. Older instances cannot validate tokens issued by the new session model. A rollback to the earlier backend requires affected users to sign in again.
+
+In staging, send the same refresh request with the same random request ID to two instances, simulating a lost response after the first request commits. Within 30 seconds, verify both responses contain the same successor tokens. Repeat with a backend restart between requests. Verify that independent reuse of the prior token invalidates its sign-in session and leaves a separately signed-in session active. Confirm logout works with an expired access token and a usable refresh token. Verify that a role change invalidates old access and that disabling the account denies refresh.

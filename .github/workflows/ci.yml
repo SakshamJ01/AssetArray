@@ -34,8 +34,16 @@ jobs:
       - name: TypeScript Typecheck
         run: npm run typecheck
 
-      - name: Build Web Production Bundle
+      - name: Build Isolated Staging Web Bundle
         run: npm run build:web
+        env:
+          EXPO_PUBLIC_ASSETARRAY_STAGING_WEB: https://assetarray-ci-web.example.invalid
+          EXPO_PUBLIC_ASSETARRAY_STAGING_API: https://assetarray-ci-api.example.invalid
+
+      - name: Build Web Production Bundle
+        run: |
+          npm run build:web
+          node -e "const fs = require('node:fs'); const { web } = require('./dist/release.json'); if (web.stagingGateway || web.entryScripts.some(entry => fs.readFileSync('dist' + entry.url).includes('assetarray-ci-api.example.invalid'))) throw new Error('Production web assets contain staging configuration.');"
         env:
           EXPO_PUBLIC_FINNHUB_API_KEY: synthetic-financial-provider-canary
           EXPO_PUBLIC_OPENROUTER_API_KEY: synthetic-openrouter-provider-canary

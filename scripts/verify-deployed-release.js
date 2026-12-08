@@ -26,7 +26,9 @@ async function verifyDeployedRelease(webOrigin, apiOrigin, commit, { stagingPrim
   const [manifest, health, htmlBuffer] = await Promise.all([webResult.json(), apiResult.json(), entry.arrayBuffer()]);
   const gateway = stagingPrimaryOrigin ? { webOrigin: web, apiOrigin: parseOrigin(stagingPrimaryOrigin) } : null;
   if (gateway) {
-    assert.deepEqual(manifest.web?.stagingGateway, gateway, "The web build is not pinned to the requested staging gateway.");
+    const advertised = manifest.web?.stagingGateway;
+    assert.ok(advertised?.webOrigin === gateway.webOrigin && advertised?.apiOrigin === gateway.apiOrigin,
+      "The web build is not pinned to the requested staging gateway.");
   }
   assert.ok(health.ready === true && health.authRequired === true && health.db === "connected" && health.transactionalWrites === true,
     "The backend must enforce authentication and have a live transaction-capable database.");

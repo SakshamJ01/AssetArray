@@ -27,8 +27,8 @@ export interface SettingsScreenProps {
   themeMode?: "light" | "dark" | "terminal";
   onSetThemeMode?: (val: "light" | "dark" | "terminal") => void;
   setIsSyncModalOpen: (val: boolean) => void;
-  syncToCloud: () => Promise<void>;
-  restoreFromCloud: () => Promise<void>;
+  syncToCloud: (passphrase: string) => Promise<void>;
+  restoreFromCloud: (previous: boolean, passphrase: string) => Promise<void>;
   clearAllLocalData: () => Promise<void>;
   requestConfirm: (confirm: {
     title: string;
@@ -141,6 +141,13 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   const [firmProfile, setFirmProfile] = useState<FirmProfile>(defaultFirmProfile);
   const [isFirmProfileSaved, setIsFirmProfileSaved] = useState(false);
   const [showSampleData, setShowSampleData] = useState<boolean>(true);
+  const [backupPassphrase, setBackupPassphrase] = useState("");
+
+  function useBackupPassphrase(action: (passphrase: string) => Promise<void>) {
+    const passphrase = backupPassphrase;
+    setBackupPassphrase("");
+    void action(passphrase);
+  }
 
   useEffect(() => {
     void getShowSampleDataSetting().then((val) => setShowSampleData(val));
@@ -415,19 +422,32 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
 
       {/* 5. SYNC & CLOUD VAULT */}
       <View style={localStyles.sectionPanel}>
-        <Text style={localStyles.sectionTitle}>Zero-Knowledge Cloud Backup</Text>
+        <Text style={localStyles.sectionTitle}>Encrypted Cloud Backup</Text>
         <Text style={localStyles.sectionSubtitle}>
-          Backend stores client data as encrypted ciphertext. Status: {syncState}
+          Use a separate backup passphrase of at least 16 characters. Leave it blank only when restoring a backup created with your old PIN. Status: {syncState}
         </Text>
+        <TextInput
+          accessibilityLabel="Backup passphrase"
+          placeholder="Backup passphrase"
+          autoCapitalize="none"
+          autoCorrect={false}
+          secureTextEntry
+          value={backupPassphrase}
+          onChangeText={setBackupPassphrase}
+          style={localStyles.input}
+        />
         <View style={localStyles.buttonRow}>
           <Pressable style={localStyles.btnSecondary} onPress={() => setIsSyncModalOpen(true)}>
             <Text style={localStyles.btnSecondaryText}>Configure Keys</Text>
           </Pressable>
-          <Pressable style={localStyles.btnOutline} onPress={() => void syncToCloud()}>
+          <Pressable style={localStyles.btnOutline} onPress={() => useBackupPassphrase(syncToCloud)}>
             <Text style={localStyles.btnOutlineText}>Push Encrypted Backup</Text>
           </Pressable>
-          <Pressable style={localStyles.btnOutline} onPress={() => void restoreFromCloud()}>
-            <Text style={localStyles.btnOutlineText}>Restore from Cloud</Text>
+          <Pressable style={localStyles.btnOutline} onPress={() => useBackupPassphrase((passphrase) => restoreFromCloud(false, passphrase))}>
+            <Text style={localStyles.btnOutlineText}>Preview Latest Backup</Text>
+          </Pressable>
+          <Pressable style={localStyles.btnOutline} onPress={() => useBackupPassphrase((passphrase) => restoreFromCloud(true, passphrase))}>
+            <Text style={localStyles.btnOutlineText}>Preview Previous Backup</Text>
           </Pressable>
         </View>
       </View>

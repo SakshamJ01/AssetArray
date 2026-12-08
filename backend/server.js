@@ -559,26 +559,6 @@ async function initMongo() {
       }
     }
 
-    const ownerEmail = "jainsaksham8b@gmail.com";
-    const existingOwner = await usersCol.findOne({
-      $or: [{ email: ownerEmail }, { username: "saksham" }],
-    });
-    if (!existingOwner) {
-      await usersCol.insertOne({
-        id: "advisor-owner-saksham",
-        firmId: DEFAULT_FIRM_ID,
-        username: "saksham",
-        fullName: "Saksham Jain",
-        email: ownerEmail,
-        role: "ADMIN",
-        active: true,
-        status: "ACTIVE",
-        createdAt: new Date().toISOString(),
-        authProvider: "GOOGLE",
-      });
-      console.log(`[Auth] Registered owner email ${ownerEmail} as authorized admin advisor.`);
-    }
-
     isDbConnected = true;
     console.log(`[MongoDB] Connected successfully to database: ${MONGO_DB_NAME}`);
   } catch (err) {
@@ -1299,6 +1279,9 @@ app.post("/api/sync", requireAuth, requirePermission(PERMISSIONS.SYNC_MANAGE), r
   if (typeof ciphertext !== "string" || !ciphertext.trim()) {
     return res.status(400).json({ error: "Encrypted backup ciphertext is required." });
   }
+  if (Buffer.byteLength(ciphertext, "utf8") > 4 * 1024 * 1024) {
+    return res.status(413).json({ error: "The encrypted backup exceeds the 4 MiB limit." });
+  }
   if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0 || expectedRevision >= Number.MAX_SAFE_INTEGER) {
     return res.status(428).json({ error: "A valid expected backup revision is required." });
   }
@@ -1317,7 +1300,11 @@ app.get("/api/sync/:ownerId", requireAuth, requirePermission(PERMISSIONS.SYNC_MA
   if (req.params.ownerId !== req.user.id) {
     return res.status(403).json({ error: "Only the signed-in owner can read this backup." });
   }
-  const record = await syncCol.findOne({ ownerId: req.params.ownerId, firmId: req.tenant.firmId });
+  if (req.query.version !== undefined && req.query.version !== "previous") {
+    return res.status(400).json({ error: "Invalid backup version." });
+  }
+  const latest = await syncCol.findOne({ ownerId: req.params.ownerId, firmId: req.tenant.firmId });
+  const record = req.query.version === "previous" ? latest?.previous : latest;
   if (!record) {
     res.status(404).json({ error: "Encrypted backup not found." });
     return;
@@ -1350,7 +1337,10 @@ app.get("/api/sync/:ownerId", requireAuth, requirePermission(PERMISSIONS.SYNC_MA
   }
 
   await audit("sync.read", { ownerId: req.params.ownerId, firmId: req.tenant.firmId, userId: req.user.id, by: req.user.username });
-  res.json({ ciphertext: record.ciphertext, updatedAt: record.updatedAt, revision: record.revision || 1 });
+  res.json({
+    ciphertext: record.ciphertext, updatedAt: record.updatedAt, revision: record.revision || 1,
+    headRevision: latest.revision || 1,
+  });
 });
 
 app.post("/api/broadcast", requireAuth, requireDb, async (req, res) => {

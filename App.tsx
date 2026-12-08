@@ -1,3 +1,5 @@
+import { recoverInterruptedRestore, saveWithRestoreJournal } from "./src/services/restoreJournal";
+import { createBackupManifest, readBackupManifest } from "./src/services/backupManifest";
 import { accountCacheScope, OFFLINE_CACHE_SCOPE, scopedCacheKey } from "./src/services/accountCache";
 import "react-native-get-random-values";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -243,6 +245,12 @@ import {
   buildHoldingFromDraft,
   buildHoldingDraftFromHolding,
 } from "./src/services/wealthHelpers";
+
+const BACKUP_REVISION_KEY = "asset_array_backup_revision";
+const RESTORE_JOURNAL_KEY = "asset_array_restore_journal";
+const workspaceRestoreKeys = (scope: string) => [
+  CLIENTS_KEY, MARKET_MESSAGE_KEY, GOALS_KEY, ADVISOR_MESSAGES_KEY, VAULT_DOCUMENTS_KEY, BACKUP_REVISION_KEY,
+].map((key) => scopedCacheKey(key, scope));
 
 async function persistClients(clients: Client[], scope: string) {
   // Synthetic aggregates must never be written into the roster store.
@@ -585,6 +593,7 @@ function AppContent() {
 
   async function loadAccountCache(scope: string) {
     const generation = ++accountGeneration.current;
+    await recoverInterruptedRestore(AsyncStorage, scopedCacheKey(RESTORE_JOURNAL_KEY, scope), workspaceRestoreKeys(scope));
     const [roster, goalsRaw, messagesRaw, documentsRaw, marketRaw] = await Promise.all([
       loadAndMigrateClients(scope),
       AsyncStorage.getItem(scopedCacheKey(GOALS_KEY, scope)),
@@ -759,37 +768,37 @@ function AppContent() {
   // Debounced persistence: local state updates immediately, storage writes
   // fire after state settles (800ms), avoiding a write per keystroke/tick.
   useEffect(() => {
-    if (!isReady || !isUnlocked) return;
+    if (!isReady || !isUnlocked || isSyncing) return;
     const t = setTimeout(() => {
       void persistClients(clients, cacheScope);
       void AsyncStorage.setItem(scopedCacheKey(MARKET_MESSAGE_KEY, cacheScope), marketMessage);
     }, 800);
     return () => clearTimeout(t);
-  }, [clients, isReady, isUnlocked, marketMessage, cacheScope]);
+  }, [clients, isReady, isUnlocked, marketMessage, cacheScope, isSyncing]);
 
   useEffect(() => {
-    if (!isReady || !isUnlocked) return;
+    if (!isReady || !isUnlocked || isSyncing) return;
     const t = setTimeout(() => {
       void persistGoals(goals, cacheScope);
     }, 800);
     return () => clearTimeout(t);
-  }, [goals, isReady, isUnlocked, cacheScope]);
+  }, [goals, isReady, isUnlocked, cacheScope, isSyncing]);
 
   useEffect(() => {
-    if (!isReady || !isUnlocked) return;
+    if (!isReady || !isUnlocked || isSyncing) return;
     const t = setTimeout(() => {
       void persistAdvisorMessages(advisorMessages, cacheScope);
     }, 800);
     return () => clearTimeout(t);
-  }, [advisorMessages, isReady, isUnlocked, cacheScope]);
+  }, [advisorMessages, isReady, isUnlocked, cacheScope, isSyncing]);
 
   useEffect(() => {
-    if (!isReady || !isUnlocked) return;
+    if (!isReady || !isUnlocked || isSyncing) return;
     const t = setTimeout(() => {
       void persistVaultDocuments(vaultDocuments, cacheScope);
     }, 800);
     return () => clearTimeout(t);
-  }, [vaultDocuments, isReady, isUnlocked, cacheScope]);
+  }, [vaultDocuments, isReady, isUnlocked, cacheScope, isSyncing]);
 
   useEffect(() => {
     setSelectedClientIds((current) =>
@@ -2207,8 +2216,13 @@ function AppContent() {
     setVaultDocumentDraft(emptyVaultDocumentDraft);
   }
 
-  async function syncToCloud() {
-    if (!storedPin || !authSession || isSyncing) {
+  async function syncToCloud(passphrase: string) {
+    if (!authSession || isSyncing) {
+      return;
+    }
+
+    if (passphrase.trim().length < 16 || passphrase.length > 256) {
+      setSyncState("Choose a backup passphrase of 16 to 256 characters.");
       return;
     }
 
@@ -2224,7 +2238,7 @@ function AppContent() {
     }
 
     const generation = accountGeneration.current;
-    const revisionKey = scopedCacheKey("asset_array_backup_revision", cacheScope);
+    const revisionKey = scopedCacheKey(BACKUP_REVISION_KEY, cacheScope);
     try {
       if (accountCacheScope(cloudSettings.endpoint, authSession.user) !== cacheScope) {
         throw new Error("Sign in to this backend before saving a backup.");
@@ -2237,19 +2251,10 @@ function AppContent() {
         Alert.alert("Backend login required", "Sign in before pushing encrypted backup.");
         return;
       }
-      const encryptedPayload = encryptPayload(
-        {
-          app: "Asset Array",
-          schemaVersion: 1,
-          ownerId: authSession.user.id,
-          firmId: authSession.user.firmId,
-          ownerName: cloudSettings.ownerName.trim(),
-          exportedAt: new Date().toISOString(),
-          clients,
-          marketMessage,
-        },
-        storedPin
-      );
+      const owner = { ownerId: authSession.user.id, firmId: authSession.user.firmId! };
+      const encryptedPayload = encryptPayload(createBackupManifest(owner, {
+        clients: filterSyntheticClients(clients), marketMessage, goals, advisorMessages, vaultDocuments,
+      }), passphrase);
 
       const expectedRevision = parseStoredJson(await AsyncStorage.getItem(revisionKey), 0);
       if (generation !== accountGeneration.current) return;
@@ -2277,21 +2282,11 @@ function AppContent() {
     }
   }
 
-  async function restoreFromCloud() {
-    if (!storedPin || !authSession || isSyncing) return;
-    const generation = accountGeneration.current;
-    requestConfirm({
-      title: "Restore cloud backup",
-      message: "Replace this device’s client roster and market message with the cloud backup?",
-      confirmLabel: "Replace",
-      action: () => {
-        if (generation === accountGeneration.current) void restoreConfirmedBackup();
-      },
-    });
-  }
+  const restoreSourceRef = useRef({ clients, marketMessage, goals, advisorMessages, vaultDocuments });
+  restoreSourceRef.current = { clients, marketMessage, goals, advisorMessages, vaultDocuments };
 
-  async function restoreConfirmedBackup() {
-    if (!storedPin || !authSession || isSyncing) {
+  async function restoreFromCloud(previous: boolean, passphrase: string) {
+    if (!authSession || isSyncing) {
       return;
     }
 
@@ -2322,33 +2317,20 @@ function AppContent() {
       const payload = await pullPayload({
         endpoint: cloudSettings.endpoint,
         ownerId: authSession.user.id,
+        previous,
         accessToken,
         onUnauthorized: refreshAccessTokenIfNeeded,
       });
       if (generation !== accountGeneration.current) return;
 
-      const decoded = decryptPayload<{
-        app?: string;
-        schemaVersion?: number;
-        ownerId?: string;
-        firmId?: string;
-        clients?: Array<
-          Client & {
-            portfolio?: PortfolioHolding[];
-            watchlist?: string[];
-            updateHistory?: string[];
-          }
-        >;
-        marketMessage?: string;
-      }>(payload.ciphertext, storedPin);
-
-      if (decoded?.app !== "Asset Array" || !Array.isArray(decoded.clients) ||
-          decoded.clients.some((client) => !client || typeof client.id !== "string") ||
-          (decoded.schemaVersion !== undefined &&
-            (decoded.schemaVersion !== 1 || decoded.ownerId !== authSession.user.id ||
-              decoded.firmId !== authSession.user.firmId)) ||
-          !Number.isSafeInteger(payload.revision) || payload.revision < 0) {
-        throw new Error("This backup is invalid or belongs to another account.");
+      const restoreSecret = passphrase || storedPin;
+      if (!restoreSecret) throw new Error("Enter the passphrase used to create this backup.");
+      const decoded = readBackupManifest(decryptPayload<unknown>(payload.ciphertext, restoreSecret), {
+        ownerId: authSession.user.id, firmId: authSession.user.firmId!,
+      });
+      if (!Number.isSafeInteger(payload.revision) || payload.revision < 1 ||
+          !Number.isSafeInteger(payload.headRevision) || payload.headRevision < payload.revision) {
+        throw new Error("The backup revision is invalid.");
       }
 
       const safeClients = filterSyntheticClients(
@@ -2364,21 +2346,61 @@ function AppContent() {
           : []
       );
 
-      const revisionKey = scopedCacheKey("asset_array_backup_revision", cacheScope);
-      // Invalidate the prior write baseline until the restored roster is saved.
-      await AsyncStorage.removeItem(revisionKey);
-      if (generation !== accountGeneration.current) return;
-      await persistClients(safeClients, cacheScope);
+      const previewSource = restoreSourceRef.current;
+      const localIds = new Set(previewSource.clients.map((client) => client.id));
+      const backupIds = new Set(safeClients.map((client) => client.id));
+      const added = [...backupIds].filter((id) => !localIds.has(id)).length;
+      const removed = [...localIds].filter((id) => !backupIds.has(id)).length;
       const restoredMessage = typeof decoded.marketMessage === "string" ? decoded.marketMessage : defaultMessage;
-      await AsyncStorage.setItem(scopedCacheKey(MARKET_MESSAGE_KEY, cacheScope), restoredMessage);
-      await AsyncStorage.setItem(revisionKey, JSON.stringify(payload.revision));
-      if (generation !== accountGeneration.current) return;
-      setClients(safeClients);
-      setMarketMessage(restoredMessage);
-      setBroadcastMessage(restoredMessage);
-      setSelectedClientId(safeClients.length > 0 ? safeClients[0].id : null);
-      setSyncState("Encrypted backup restored");
-      Alert.alert("Restore complete", "Cloud backup has been restored to this device.");
+      setSyncState("Review backup before restoring");
+      requestConfirm({
+        title: `Restore backup revision ${payload.revision}`,
+        message: `This backup has ${safeClients.length} clients. It adds ${added} and removes ${removed} client records on this device. Matching records and the market message are replaced. ${decoded.goals ? "Goals, messages, and vault metadata are also replaced." : "Goals, messages, and vault records stay on this device."}`,
+        confirmLabel: "Restore",
+        action: () => {
+          void (async () => {
+            if (generation !== accountGeneration.current) return;
+            if (restoreSourceRef.current.clients !== previewSource.clients ||
+                restoreSourceRef.current.marketMessage !== previewSource.marketMessage ||
+                restoreSourceRef.current.goals !== previewSource.goals ||
+                restoreSourceRef.current.advisorMessages !== previewSource.advisorMessages ||
+                restoreSourceRef.current.vaultDocuments !== previewSource.vaultDocuments) {
+              setSyncState("Workspace changed. Preview the backup again.");
+              return;
+            }
+            const revisionKey = scopedCacheKey(BACKUP_REVISION_KEY, cacheScope);
+            const messageKey = scopedCacheKey(MARKET_MESSAGE_KEY, cacheScope);
+            try {
+              setIsSyncing(true);
+              await saveWithRestoreJournal(
+                AsyncStorage, scopedCacheKey(RESTORE_JOURNAL_KEY, cacheScope), workspaceRestoreKeys(cacheScope),
+                async () => {
+                  if (generation !== accountGeneration.current) throw new Error("Account changed during restore.");
+                  await persistClients(safeClients, cacheScope);
+                  await AsyncStorage.setItem(messageKey, restoredMessage);
+                  if (decoded.goals) await persistGoals(decoded.goals, cacheScope);
+                  if (decoded.advisorMessages) await persistAdvisorMessages(decoded.advisorMessages, cacheScope);
+                  if (decoded.vaultDocuments) await persistVaultDocuments(decoded.vaultDocuments, cacheScope);
+                  await AsyncStorage.setItem(revisionKey, JSON.stringify(payload.headRevision));
+                },
+              );
+              if (generation !== accountGeneration.current) return;
+              setClients(safeClients);
+              if (decoded.goals) setGoals(decoded.goals);
+              if (decoded.advisorMessages) setAdvisorMessages(decoded.advisorMessages);
+              if (decoded.vaultDocuments) setVaultDocuments(decoded.vaultDocuments);
+              setMarketMessage(restoredMessage);
+              setBroadcastMessage(restoredMessage);
+              setSelectedClientId(safeClients[0]?.id ?? null);
+              setSyncState(`Backup revision ${payload.revision} restored`);
+            } catch {
+              if (generation === accountGeneration.current) setSyncState("Restore could not be saved");
+            } finally {
+              if (generation === accountGeneration.current) setIsSyncing(false);
+            }
+          })();
+        },
+      });
     } catch (error) {
       setSyncState("Restore failed");
       Alert.alert(

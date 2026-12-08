@@ -7,12 +7,30 @@ async function saveBackup(collection, { user, ciphertext, expectedRevision, envi
     ? { ...scope, $or: [{ revision: 1 }, { revision: 0 }, { revision: { $exists: false } }] }
     : { ...scope, revision: expectedRevision };
   try {
-    const result = await collection.updateOne(selector, {
+    const result = await collection.updateOne(selector, [{
       $set: {
-        ...scope, revision, ciphertext, updatedAt, environment,
-        updatedById: user.id, provenance: "client-encrypted-sync",
+        previous: {
+          $cond: [
+            { $eq: [{ $type: "$ciphertext" }, "string"] },
+            {
+              ciphertext: "$ciphertext",
+              revision: { $cond: [{ $gt: ["$revision", 0] }, "$revision", 1] },
+              updatedAt: { $ifNull: ["$updatedAt", null] },
+              environment: { $ifNull: ["$environment", null] },
+            },
+            "$$REMOVE",
+          ],
+        },
+        ownerId: { $literal: scope.ownerId },
+        firmId: { $literal: scope.firmId },
+        revision,
+        ciphertext: { $literal: ciphertext },
+        updatedAt,
+        environment: { $literal: environment },
+        updatedById: { $literal: user.id },
+        provenance: "client-encrypted-sync",
       },
-    }, { upsert: expectedRevision === 0 });
+    }], { upsert: expectedRevision === 0 });
     if (!result.matchedCount && !result.upsertedCount) return null;
     return { ownerId: user.id, revision, updatedAt };
   } catch (error) {

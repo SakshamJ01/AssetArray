@@ -160,6 +160,7 @@ describe("AUTH REGRESSION", () => {
     const serverSrc = readRepo("backend/server.js");
     // Firm membership must exist before federated login; runtime env cannot open auto-provisioning.
     expect(serverSrc).not.toMatch(/ALLOW_GOOGLE_AUTO_PROVISION/);
+    expect(serverSrc).not.toMatch(/advisor-owner-|const ownerEmail/);
     expect(serverSrc).not.toMatch(/auth.google_user_provisioned/);
     expect(serverSrc).toMatch(/is not registered with an authorized firm/);
     expect(serverSrc).toMatch(/unregistered: true/);

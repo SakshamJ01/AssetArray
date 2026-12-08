@@ -12,6 +12,7 @@ type PushOptions = {
 type PullOptions = {
   endpoint: string;
   ownerId: string;
+  previous?: boolean;
   accessToken?: string | null;
   onUnauthorized?: () => Promise<string | null>;
 };
@@ -181,18 +182,19 @@ export async function pushPayload({
 export async function pullPayload({
   endpoint,
   ownerId,
+  previous,
   accessToken,
   onUnauthorized,
 }: PullOptions) {
   const response = await authorizedFetch(
-    `${normalizeEndpoint(endpoint)}/api/sync/${encodeURIComponent(ownerId)}`,
+    `${normalizeEndpoint(endpoint)}/api/sync/${encodeURIComponent(ownerId)}${previous ? "?version=previous" : ""}`,
     { method: "GET" },
     accessToken,
     onUnauthorized
   );
 
   if (response.status === 404) {
-    throw new Error("No encrypted backup was found for this owner.");
+    throw new Error(previous ? "No previous cloud backup is available." : "No encrypted backup was found for this owner.");
   }
 
   if (response.status === 401) {
@@ -212,7 +214,9 @@ export async function pullPayload({
     throw new Error("Cloud restore request failed.");
   }
 
-  return response.json() as Promise<{ ciphertext: string; updatedAt: string; revision: number }>;
+  return response.json() as Promise<{
+    ciphertext: string; updatedAt: string | null; revision: number; headRevision: number;
+  }>;
 }
 
 export async function sendBroadcastCampaign({

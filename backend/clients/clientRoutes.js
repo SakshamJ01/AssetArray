@@ -43,6 +43,19 @@ function createClientRouter(dbManager, commit, access) {
     return { updates };
   }
 
+  router.get("/review/identities", requirePermission(PERMISSIONS.CLIENT_READ), async (req, res) => {
+    res.set("Cache-Control", "no-store");
+    try {
+      const clients = await dbManager.getCollection("clients").find(
+        enforceTenantScope(req, clientAccessFilter(req)),
+        { projection: { _id: 0, id: 1, name: 1, email: 1, phone: 1 } },
+      ).toArray();
+      res.json({ clients });
+    } catch {
+      res.status(503).json({ error: "Server client identities are unavailable." });
+    }
+  });
+
   // GET /api/v4/clients — List clients in current firm
   router.get("/", requirePermission(PERMISSIONS.CLIENT_READ), async (req, res) => {
     try {

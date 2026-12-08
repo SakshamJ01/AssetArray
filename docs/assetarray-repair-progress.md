@@ -107,4 +107,10 @@ The browser Document Vault stores actual PDF bytes and metadata together under t
 
 The active account roster, holdings, goals, advisor messages, market message, document references, and saved session use device encryption. The app opens the account workspace after desk unlock and verifies writes when migrating valid legacy records. Restore rolls back those fields to encrypted values. Passive disk inspection of the covered fields yields ciphertext. Same-origin browser code can still use the IndexedDB key. Unreadable and unscoped historical records remain available for review and may still be plaintext.
 
+### Canonical client identity dry run (AA-23)
+
+The Clients screen compares the unlocked device roster with identities the signed-in user can read in their firm. It reports exact-ID matches, field differences, duplicate or invalid IDs, and identities visible on only one side. Same-name entries with different IDs stay separate. An ID match is a review result and confers no permissions. The request reads only the server's client ID, name, email, and phone, and sends no device client records or holdings.
+
+The local Chromium and MongoDB verification exercised the comparison on the production web build. It checked a conflicting client identity, advisor assignment scope, another firm's record, omitted private fields, and unchanged server records after the review. The approved ID mapping, versioned backfill, holdings authority, and cutover remain open.
+
 The Android JavaScript bundle now exports successfully after replacing a Node-only ingestion hash import with the app's portable SHA-256 implementation. The compatibility test checks historical UTF-8 fingerprints. CI also runs the Android bundle export. SecureStore and phone interactions still need device testing.

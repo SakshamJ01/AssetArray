@@ -35,8 +35,9 @@ function mockCollection(initial: any[] = []) {
 async function invoke(router: any, method: string, routePath: string, req: any) {
   const layer = router.stack.find((entry: any) => entry.route?.path === routePath && entry.route.methods[method]);
   if (!layer) throw new Error(`Missing ${method.toUpperCase()} ${routePath}`);
-  const result: { status: number; body?: any } = { status: 200 };
+  const result: { status: number; body?: any; headers?: Record<string, string> } = { status: 200 };
   const res = {
+    set(name: string, value: string) { (result.headers ??= {})[name] = value; return this; },
     status(code: number) { result.status = code; return this; },
     json(body: any) { result.body = body; return this; },
   };
@@ -63,6 +64,26 @@ const request = (body: any = {}, params: any = {}) => ({
 });
 
 describe("Backend domain route validation and optimistic concurrency", () => {
+  test("identity review projects only identity fields from the advisor's assigned clients in the current firm", async () => {
+    const projection = { _id: 0, id: 1, name: 1, email: 1, phone: 1 };
+    const find = jest.fn((query, options) => {
+      expect(query).toEqual({ firmId: "firm_test", assignedUserIds: "advisor_test" });
+      expect(options).toEqual({ projection });
+      return { toArray: async () => [{ id: "client_test", name: "Client" }] };
+    });
+    const router = createClientRouter({ getCollection: () => ({ find }) }, commit);
+    const result = await invoke(router, "get", "/review/identities", request());
+    expect(result).toEqual({
+      status: 200, headers: { "Cache-Control": "no-store" },
+      body: { clients: [{ id: "client_test", name: "Client" }] },
+    });
+    const denied = await invoke(router, "get", "/review/identities", {
+      ...request(), user: { ...request().user, role: "INVESTOR" },
+    });
+    expect(denied.status).toBe(403);
+    expect(find).toHaveBeenCalledTimes(1);
+  });
+
   test("client updates reject unknown fields and stale versions", async () => {
     const clients = mockCollection([{
       id: "client_test", firmId: "firm_test", name: "Before", email: null, phone: null,

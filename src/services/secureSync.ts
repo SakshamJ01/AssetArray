@@ -3,6 +3,7 @@ import { normalizeBackendEndpoint } from "./backendEndpoint";
 import { newPinSalt } from "./pinCrypto";
 import type { HistoricalPricePoint } from "./market/types";
 import type { ImportDiscrepancy, ImportHistory, ImportPreview, ImportTarget, StatementRow } from "./statementImport";
+import type { ClientIdentity } from "./clientIdentityReview";
 
 export type FinnhubQuote = {
   symbol: string;
@@ -149,6 +150,24 @@ export function createBackendMarketClient({ endpoint, accessToken, onUnauthorize
       return await get("history", { symbol, days: String(days) }) ?? [];
     },
   };
+}
+
+export async function loadServerClientIdentities({ endpoint, accessToken, signal }: TokenOptions & {
+  signal: AbortSignal;
+}): Promise<ClientIdentity[]> {
+  const response = await authorizedFetch(
+    normalizeEndpoint(endpoint) + "/api/v4/clients/review/identities",
+    { method: "GET", redirect: "error", signal },
+    accessToken,
+  );
+  if (!response.ok) throw new Error("Server client identities are unavailable.");
+  const { clients } = await response.json();
+  if (!Array.isArray(clients) || !clients.every(client => client &&
+      typeof client.id === "string" && typeof client.name === "string" &&
+      [client.email, client.phone].every(field => field == null || typeof field === "string"))) {
+    throw new Error("The server returned an invalid client identity list.");
+  }
+  return clients;
 }
 
 export function createStatementImportClient({ endpoint, accessToken, onUnauthorized }: TokenOptions & {

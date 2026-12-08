@@ -81,6 +81,7 @@ import {
   getAdvisorProfile,
   createBackendMarketClient,
   createStatementImportClient,
+  loadServerClientIdentities,
   createLegacyBackupClient,
   getAiProviderStatus,
   loginAdvisor,
@@ -3460,6 +3461,16 @@ function AppContent() {
             clearSelectedClients={clearSelectedClients}
             setIsBroadcastModalOpen={setIsBroadcastModalOpen}
             filteredClients={filteredClients}
+            identityReview={authSession && !rosterIssue ? {
+              scope: cacheScope,
+              clients,
+              load: async (signal) => {
+                const generation = accountGeneration.current;
+                const token = await refreshAccessTokenIfNeeded();
+                if (!token || signal.aborted || generation !== accountGeneration.current) throw new Error("Session unavailable.");
+                return loadServerClientIdentities({ endpoint: cloudSettings.endpoint, accessToken: token, signal });
+              },
+            } : undefined}
             selectedClientId={selectedClientId}
             setSelectedClientId={setSelectedClientId}
             toggleSelectedClient={toggleSelectedClient}
@@ -3479,7 +3490,7 @@ function AppContent() {
             selectedClientInsights={selectedClientInsights}
             selectedClientMessageDraft={selectedClientMessageDraft}
             selectedClientReportDraft={selectedClientReportDraft}
-              statementImportGateway={statementImportGateway}
+            statementImportGateway={statementImportGateway}
             goals={goals}
             onNavigateTab={(tab, params) => {
               setActiveTab(tab as AppTab);

@@ -23,6 +23,8 @@ import { AccountAggregatorModal } from "../components/modals/AccountAggregatorMo
 import { ClientPortalModal } from "../components/modals/ClientPortalModal";
 import type { createStatementImportClient } from "../services/secureSync";
 import { Client360Workspace, MobileExecutiveBriefCard } from "../components/client360";
+import { ClientIdentityReview } from "../components/ClientIdentityReview";
+import type { loadServerClientIdentities } from "../services/secureSync";
 
 export interface ClientsScreenProps {
   theme: AppTheme;
@@ -38,6 +40,11 @@ export interface ClientsScreenProps {
   clearSelectedClients: () => void;
   setIsBroadcastModalOpen: (open: boolean) => void;
   filteredClients: Client[];
+  identityReview?: {
+    scope: string;
+    clients: Client[];
+    load: (signal: AbortSignal) => ReturnType<typeof loadServerClientIdentities>;
+  };
   selectedClientId: string | null;
   setSelectedClientId: (id: string | null) => void;
   toggleSelectedClient: (id: string) => void;
@@ -212,6 +219,7 @@ export const ClientsScreen: React.FC<ClientsScreenProps> = React.memo(({
   clearSelectedClients,
   setIsBroadcastModalOpen,
   filteredClients,
+  identityReview,
   selectedClientId,
   setSelectedClientId,
   toggleSelectedClient,
@@ -525,6 +533,11 @@ export const ClientsScreen: React.FC<ClientsScreenProps> = React.memo(({
           </View>
         </View>
       )}
+
+      {identityReview ? (
+        <ClientIdentityReview key={identityReview.scope} clients={identityReview.clients}
+          load={identityReview.load} theme={theme} styles={styles} />
+      ) : null}
 
       {/* Main Dual Column: Roster & Details */}
       <View style={[styles.dualColumn, isDesktop && { flexDirection: "row", alignItems: "flex-start" }]}>

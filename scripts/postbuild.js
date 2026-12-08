@@ -2,6 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const { releaseMetadata } = require('../backend/releaseMetadata');
 const { buildWebManifest } = require('./releaseAssets');
+const { readStagingGateway } = require('../src/services/publicWebOrigins');
 
 const distDir = path.join(__dirname, '..', 'dist');
 const indexPath = path.join(distDir, 'index.html');
@@ -115,4 +116,5 @@ if (fs.existsSync(indexPath)) {
 
 const release = releaseMetadata();
 if (release.version !== require('../package.json').version) throw new Error('Frontend and backend package versions differ.');
-fs.writeFileSync(releasePath, JSON.stringify(buildWebManifest(distDir, release), null, 2) + '\n', 'utf8');
+const stagingGateway = readStagingGateway(process.env.EXPO_PUBLIC_ASSETARRAY_STAGING_WEB, process.env.EXPO_PUBLIC_ASSETARRAY_STAGING_API);
+fs.writeFileSync(releasePath, JSON.stringify(buildWebManifest(distDir, release, stagingGateway), null, 2) + '\n', 'utf8');

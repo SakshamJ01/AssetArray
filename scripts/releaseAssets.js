@@ -9,15 +9,20 @@ function entryScripts(html) {
     .map(match => match[1]))].sort();
 }
 
-function buildWebManifest(dist, release) {
+function buildWebManifest(dist, release, stagingGateway) {
   const html = fs.readFileSync(path.join(dist, "index.html"));
   const scripts = entryScripts(html.toString("utf8"));
   if (!scripts.length) throw new Error("No built web entry scripts were found.");
+  const entries = scripts.map(url => ({ url, content: fs.readFileSync(path.join(dist, url.slice(1))) }));
+  if (stagingGateway && !Object.values(stagingGateway).every(origin => entries.some(entry => entry.content.includes(origin)))) {
+    throw new Error("The staging origins are missing from the compiled web build.");
+  }
   return {
     ...release,
     web: {
       entryHtmlSha256: sha256(html),
-      entryScripts: scripts.map(url => ({ url, sha256: sha256(fs.readFileSync(path.join(dist, url.slice(1)))) })),
+      entryScripts: entries.map(({ url, content }) => ({ url, sha256: sha256(content) })),
+      ...(stagingGateway ? { stagingGateway } : {}),
     },
   };
 }

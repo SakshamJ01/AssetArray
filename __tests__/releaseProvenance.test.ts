@@ -18,10 +18,14 @@ test("release metadata rejects invalid and mismatched provider revisions", () =>
   expect(releaseMetadata({ ASSETARRAY_RELEASE_COMMIT: "not-a-sha" }, () => null).commit).toBeNull();
 });
 
-function fakeRelease(options: { script?: string; html?: string; backendCommit?: string; ready?: boolean } = {}) {
+function fakeRelease(options: {
+  script?: string; advertisedScript?: string; html?: string; backendCommit?: string; ready?: boolean;
+  stagingGateway?: { webOrigin: string; apiOrigin: string };
+} = {}) {
   const release = releaseMetadata({ ASSETARRAY_RELEASE_COMMIT: commit }, () => null);
   const manifest = { ...release, web: {
-    entryHtmlSha256: sha256(html), entryScripts: [{ url: assetUrl, sha256: sha256(js) }],
+    entryHtmlSha256: sha256(html), entryScripts: [{ url: assetUrl, sha256: sha256(options.advertisedScript ?? js) }],
+    stagingGateway: options.stagingGateway,
   } };
   const docs = new Map<string, Response>([
     [web + "/", new Response(options.html ?? html)],
@@ -50,4 +54,16 @@ test("deployed verification checks revisions, actual served bytes, and database 
   await expect(verifyDeployedRelease(web, api, commit)).rejects.toThrow("Served entry script does not match");
   fakeRelease({ ready: false });
   await expect(verifyDeployedRelease(web, api, commit)).rejects.toThrow("transaction-capable database");
+});
+
+test("hosted staging verification requires the intended gateway in both the manifest and the compiled entry", async () => {
+  const expected = { stagingPrimaryOrigin: api };
+  fakeRelease();
+  await expect(verifyDeployedRelease(web, api, commit, expected)).rejects.toThrow(/not pinned/);
+  const stagingGateway = { webOrigin: web, apiOrigin: api };
+  fakeRelease({ stagingGateway });
+  await expect(verifyDeployedRelease(web, api, commit, expected)).rejects.toThrow(/missing from the served entry scripts/);
+  const stagedEntry = JSON.stringify(stagingGateway);
+  fakeRelease({ stagingGateway, script: stagedEntry, advertisedScript: stagedEntry });
+  await expect(verifyDeployedRelease(web, api, commit, expected)).resolves.toMatchObject({ commit });
 });

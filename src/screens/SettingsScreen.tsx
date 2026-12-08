@@ -302,7 +302,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                     value={googleLinkPassword} onChangeText={setGoogleLinkPassword} editable={!googleLinkBusy}
                     placeholder="Current AssetArray password" placeholderTextColor={theme.colors.textMuted}
                     style={{ color: theme.colors.textPrimary, borderColor: theme.colors.border, borderWidth: 1, borderRadius: 8, padding: 10 }} />
-                  <GoogleSignInButton manualOnly disabled={!googleLinkPassword || googleLinkBusy}
+                  <GoogleSignInButton disabled={!googleLinkPassword || googleLinkBusy}
                     onSuccess={idToken => void confirmGoogleLink(idToken)} onError={setGoogleLinkError} />
                   {googleLinkError ? <Text accessibilityRole="alert" style={{ color: theme.colors.danger }}>{googleLinkError}</Text> : null}
                   <Pressable accessibilityRole="button" disabled={googleLinkBusy} onPress={() => {

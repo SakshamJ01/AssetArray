@@ -1915,12 +1915,6 @@ function AppContent() {
     setAuthErrorMessage(null);
     const endpoint = cloudSettings.endpoint.trim() || DEFAULT_BACKEND_ENDPOINT;
     if (!cloudSettings.authUsername.trim() || !authPassword.trim()) {
-      // If user has not typed credentials, automatically sign in via connected Google account
-      if (Platform.OS === "web" && typeof window !== "undefined" && typeof (window as any).triggerGoogleSignIn === "function") {
-        setAuthState("Connecting via Google account...");
-        (window as any).triggerGoogleSignIn();
-        return;
-      }
       setAuthErrorMessage("Please enter both your advisor identifier and security password, or choose Google Sign-In.");
       return;
     }
@@ -2769,7 +2763,6 @@ function AppContent() {
           {Platform.OS === "web" && (
             <View style={{ width: "100%", alignItems: "center", marginBottom: 16 }}>
               <GoogleSignInButton
-                clientId={process.env.EXPO_PUBLIC_GOOGLE_CLIENT_ID || "902530205082-pn6q621bbjfsdvofpp6svsuljss9ekk7.apps.googleusercontent.com"}
                 onSuccess={(idToken) => void handleGoogleLogin(idToken)}
                 onError={(err) => {
                   setAuthState("Google Sign-In failed");
@@ -2900,7 +2893,7 @@ function AppContent() {
                   }
                 >
                   <Text style={{ color: "#E0A84C", fontSize: 11, textDecorationLine: "underline" }}>
-                    ✦ Reset to Production Gateway ({DEFAULT_BACKEND_ENDPOINT})
+                    Reset to configured gateway ({DEFAULT_BACKEND_ENDPOINT})
                   </Text>
                 </Pressable>
               </View>

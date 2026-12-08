@@ -73,7 +73,9 @@ async function verifyAuth(config, env) {
   check(new Set([ops.username, analyst.username, other.username]).size === 3, "The verification accounts must be distinct.");
   const taskPath = "/api/v4/tasks/" + encodeURIComponent(taskId);
   await Promise.all([confirmStaging(config.first, config), confirmStaging(config.second, config)]);
-  await Promise.all([config.first, config.second].map(api => verifyDeployedRelease(config.web, api, config.commit)));
+  const hosted = [config.web, config.first, config.second].some(origin => origin.startsWith("https:"));
+  const verifierOptions = hosted ? { stagingPrimaryOrigin: config.first } : undefined;
+  await Promise.all([config.first, config.second].map(api => verifyDeployedRelease(config.web, api, config.commit, verifierOptions)));
 
   for (const api of [config.first, config.second]) {
     const known = await expectStatus(send(api, "/api/auth/login", { method: "OPTIONS", headers: {

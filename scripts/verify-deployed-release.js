@@ -12,7 +12,7 @@ function parseOrigin(input) {
   return url.origin;
 }
 
-async function verifyDeployedRelease(webOrigin, apiOrigin, commit) {
+async function verifyDeployedRelease(webOrigin, apiOrigin, commit, { stagingPrimaryOrigin } = {}) {
   const expected = normalizeCommit(commit);
   assert.ok(expected, "Expected a complete Git commit SHA.");
   const web = parseOrigin(webOrigin);
@@ -24,6 +24,10 @@ async function verifyDeployedRelease(webOrigin, apiOrigin, commit) {
   }
   const [webResult, apiResult, entry] = await Promise.all([read(web, "/release.json"), read(api, "/api/ready"), read(web, "/")]);
   const [manifest, health, htmlBuffer] = await Promise.all([webResult.json(), apiResult.json(), entry.arrayBuffer()]);
+  const gateway = stagingPrimaryOrigin ? { webOrigin: web, apiOrigin: parseOrigin(stagingPrimaryOrigin) } : null;
+  if (gateway) {
+    assert.deepEqual(manifest.web?.stagingGateway, gateway, "The web build is not pinned to the requested staging gateway.");
+  }
   assert.ok(health.ready === true && health.authRequired === true && health.db === "connected" && health.transactionalWrites === true,
     "The backend must enforce authentication and have a live transaction-capable database.");
   const contract = releaseMetadata({}, () => null);
@@ -42,10 +46,15 @@ async function verifyDeployedRelease(webOrigin, apiOrigin, commit) {
   const scripts = entryScripts(html.toString("utf8"));
   assert.ok(scripts.length, "The served HTML has no local entry script.");
   assert.deepEqual(scripts, Array.from(manifest.web.entryScripts, asset => asset.url), "Entry script paths differ from the manifest.");
-  await Promise.all(manifest.web.entryScripts.map(async asset => {
+  const servedEntries = await Promise.all(manifest.web.entryScripts.map(async asset => {
     const bytes = Buffer.from(await (await read(web, asset.url)).arrayBuffer());
     assert.equal(sha256(bytes), asset.sha256, `Served entry script does not match: ${asset.url}`);
+    return bytes;
   }));
+  if (gateway) {
+    assert.ok(Object.values(gateway).every(origin => servedEntries.some(entry => entry.includes(origin))),
+      "The requested staging origins are missing from the served entry scripts.");
+  }
   return { commit: expected, version: health.release.version, entryScripts: scripts.length };
 }
 

@@ -47,7 +47,7 @@ export class OllamaProvider implements AiProvider {
     const envModel = env ? env.OLLAMA_MODEL || env.EXPO_PUBLIC_OLLAMA_MODEL : undefined;
     if (envModel) {
       this.resolvedModel = envModel;
-      return this.resolvedModel;
+      return envModel;
     }
     try {
       const res = await fetch(`${this.localBaseUrl}/api/tags`);

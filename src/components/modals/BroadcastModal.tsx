@@ -1,5 +1,6 @@
-import React from "react";
+import React, { useRef, useState } from "react";
 import {
+  Linking,
   Modal,
   View,
   Text,
@@ -10,6 +11,9 @@ import {
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { AppTheme } from "../../theme";
+import { buildOutreachDraft, recipientContact, type OutreachCampaign } from "../../services/broadcastOutreach";
+import { createBroadcastClient } from "../../services/secureSync";
+import { newPinSalt } from "../../services/pinCrypto";
 import {
   Client,
   BroadcastChannel,
@@ -23,7 +27,6 @@ export interface BroadcastModalProps {
   isDesktop: boolean;
   insetsBottom: number;
   onClose: () => void;
-  onSend: () => void;
   broadcastChannel: BroadcastChannel;
   setBroadcastChannel: (channel: BroadcastChannel) => void;
   broadcastMessage: string;
@@ -32,20 +35,24 @@ export interface BroadcastModalProps {
   selectedClientIds: string[];
   setSelectedClientIds: (ids: string[]) => void;
   toggleSelectedClient: (id: string) => void;
-  broadcastPreview: { eligible: Client[]; skipped: Array<{ name: string; reason: string }> };
-  broadcastTargets: Client[];
-  resolveBroadcastContact: (client: Client, channel: BroadcastChannel) => string;
   authSession: AuthSession | null;
   cloudSettings: CloudSettings;
   theme: AppTheme;
 }
 
-export const BroadcastModal: React.FC<BroadcastModalProps> = ({
+export function BroadcastModal(props: BroadcastModalProps) {
+  if (!props.visible) return null;
+  const identity = props.authSession?.user;
+  return <BroadcastContent key={JSON.stringify([props.cloudSettings.endpoint, identity])} {...props} />;
+}
+
+type PreparedDraft = ReturnType<typeof buildOutreachDraft> & { name: string };
+
+function BroadcastContent({
   visible,
   isDesktop,
   insetsBottom,
   onClose,
-  onSend,
   broadcastChannel,
   setBroadcastChannel,
   broadcastMessage,
@@ -54,16 +61,48 @@ export const BroadcastModal: React.FC<BroadcastModalProps> = ({
   selectedClientIds,
   setSelectedClientIds,
   toggleSelectedClient,
-  broadcastPreview,
-  broadcastTargets,
-  resolveBroadcastContact,
   authSession,
   cloudSettings,
   theme,
-}) => {
-  if (!visible) return null;
+}: BroadcastModalProps) {
+  const targets = clients.filter(client => selectedClientIds.includes(client.id));
+  const readyCount = targets.filter(client => recipientContact(client, broadcastChannel).address).length;
+  const [prepared, setPrepared] = useState<{ campaign: OutreachCampaign; drafts: PreparedDraft[] } | null>(null);
+  const [status, setStatus] = useState("");
+  const [busy, setBusy] = useState(false);
+  const inFlight = useRef(false);
+  const pending = useRef<{ signature: string; requestId: string } | null>(null);
+  const opened = useRef(new Set<string>());
+  const gateway = createBroadcastClient({ endpoint: cloudSettings.endpoint ?? "", accessToken: authSession?.accessToken });
+
+  async function run(action: () => Promise<void>) {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setBusy(true);
+    setStatus("");
+    try {
+      await action();
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Could not complete outreach.");
+    } finally {
+      inFlight.current = false;
+      setBusy(false);
+    }
+  }
+
+  function prepare() {
+    const drafts = targets.map(client => ({
+      ...buildOutreachDraft(client, broadcastChannel, broadcastMessage), name: client.name,
+    }));
+    const signature = JSON.stringify([broadcastChannel, drafts]);
+    if (pending.current?.signature !== signature) pending.current = { signature, requestId: newPinSalt() };
+    return gateway.prepare(pending.current.requestId, broadcastChannel,
+      drafts.map(({ clientId, channel, ready }) => ({ clientId, channel, ready })))
+      .then(campaign => setPrepared({ campaign, drafts }));
+  }
+
   return (
-    <Modal visible={visible} transparent animationType={isDesktop ? "fade" : "slide"}>
+    <Modal visible={visible} transparent animationType={isDesktop ? "fade" : "slide"} onRequestClose={() => { if (!busy) onClose(); }}>
       <View style={[styles.modalBackdrop, isDesktop && styles.modalBackdropCenter]}>
         <View
           style={[
@@ -76,10 +115,10 @@ export const BroadcastModal: React.FC<BroadcastModalProps> = ({
             <View style={{ flex: 1, paddingRight: 8 }}>
               <Text style={styles.modalTitle}>Broadcast Center</Text>
               <Text style={styles.panelSubtitle}>
-                One-tap mass outreach to selected high-net-worth clients.
+                Prepare a campaign, then open a separate draft for each recipient.
               </Text>
             </View>
-            <Pressable onPress={onClose} style={{ padding: 4 }}>
+            <Pressable accessibilityRole="button" accessibilityLabel="Close broadcast" onPress={onClose} disabled={busy} style={{ padding: 4 }}>
               <Ionicons name="close-circle" size={26} color={theme.colors.textMuted} />
             </Pressable>
           </View>
@@ -90,210 +129,194 @@ export const BroadcastModal: React.FC<BroadcastModalProps> = ({
             contentContainerStyle={{ gap: 12, paddingBottom: 20 }}
             keyboardShouldPersistTaps="handled"
           >
-            <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-              <Text style={styles.inputLabel}>Dispatch Channel</Text>
-              <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
-                <View
-                  style={{
-                    width: 8,
-                    height: 8,
-                    borderRadius: 4,
-                    backgroundColor:
-                      authSession && cloudSettings.endpoint.trim() ? theme.colors.accent : theme.colors.brand,
-                  }}
-                />
-                <Text
-                  style={{
-                    fontSize: 11,
-                    fontWeight: "700",
-                    color:
-                      authSession && cloudSettings.endpoint.trim() ? theme.colors.accent : theme.colors.brand,
-                  }}
-                >
-                  {authSession && cloudSettings.endpoint.trim() ? "Cloud Sync Active" : "Direct Device Dispatch"}
-                </Text>
-              </View>
-            </View>
-
-            <View style={styles.optionRow}>
-              {BROADCAST_CHANNEL_OPTIONS.map((option) => {
-                const active = broadcastChannel === option;
-                return (
-                  <Pressable
-                    key={option}
-                    style={[styles.optionChip, active ? styles.optionChipActive : null]}
-                    onPress={() => setBroadcastChannel(option)}
-                  >
-                    <Text style={[styles.optionChipText, active ? styles.optionChipTextActive : null]}>
-                      {option === "WhatsApp"
-                        ? "💬 WhatsApp"
-                        : option === "SMS"
-                          ? "📱 SMS"
-                          : option === "Email"
-                            ? "✉️ Email"
-                            : "✦ Preferred"}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </View>
-
-            <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
-              <Text style={styles.inputLabel}>Advisory Brief</Text>
-              <Text style={{ fontSize: 10, color: theme.colors.textMuted }}>Smart Tokens: {"{ClientName}, {NetWorth}, {PortalLink}"}</Text>
-            </View>
-
-            {/* Quick Outreach Presets */}
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 6 }}>
-              <View style={{ flexDirection: "row", gap: 6 }}>
-                <Pressable
-                  onPress={() =>
-                    setBroadcastMessage(
-                      "Dear {ClientName},\n\nHere is your monthly wealth performance snapshot from Asset Array:\n• Portfolio Net Worth: {NetWorth}\n• Return: {MonthlyReturn}\n• Equity Exposure: {EquityAllocation}\n\nReview your private dashboard:\n{PortalLink}\n\nWarm regards,\nAsset Array Wealth Desk"
-                    )
-                  }
-                  style={styles.presetChip}
-                >
-                  <Text style={styles.presetChipText}>📊 Monthly Review</Text>
-                </Pressable>
-
-                <Pressable
-                  onPress={() =>
-                    setBroadcastMessage(
-                      "Dear {ClientName},\n\nQuarterly portfolio rebalancing recommendations have been generated for your review. Please review the proposal on your private portal: {PortalLink}\n\nAsset Array Advisory Desk"
-                    )
-                  }
-                  style={styles.presetChip}
-                >
-                  <Text style={styles.presetChipText}>⚖️ Rebalance Proposal</Text>
-                </Pressable>
-
-                <Pressable
-                  onPress={() =>
-                    setBroadcastMessage(
-                      "Dear {ClientName},\n\nMarket briefing: Our tactical positioning remains fully aligned with your risk mandate. Access your live portfolio statement at: {PortalLink}"
-                    )
-                  }
-                  style={styles.presetChip}
-                >
-                  <Text style={styles.presetChipText}>⚡ Market Briefing</Text>
-                </Pressable>
-              </View>
-            </ScrollView>
-
-            <TextInput
-              value={broadcastMessage}
-              onChangeText={setBroadcastMessage}
-              placeholder="Enter advisory brief for selected clients..."
-              placeholderTextColor="#7f90a8"
-              multiline
-              style={[styles.input, styles.messageInput]}
-            />
-
-            <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
-              <Text style={styles.detailBlock}>
-                Ready: {broadcastPreview.eligible.length} | Skipped: {broadcastPreview.skipped.length}
-              </Text>
-              {clients.length > 0 ? (
-                <Pressable
-                  onPress={() => {
-                    if (selectedClientIds.length === clients.length) {
-                      setSelectedClientIds([]);
-                    } else {
-                      setSelectedClientIds(clients.map((c) => c.id));
-                    }
-                  }}
-                  style={styles.selectToggleBtn}
-                >
-                  <Text style={{ color: theme.colors.brand, fontSize: 11, fontWeight: "700" }}>
-                    {selectedClientIds.length === clients.length ? "Deselect All" : "Select All"}
-                  </Text>
-                </Pressable>
-              ) : null}
-            </View>
-
-            <Text style={styles.sectionLabel}>
-              Targeted Clients ({broadcastTargets.length}/{clients.length})
-            </Text>
-
-            {clients.length === 0 ? (
-              <Text style={styles.detailBlock}>No clients found. Add clients in the Clients tab.</Text>
-            ) : (
-              <View style={{ gap: 8 }}>
-                {clients.map((client) => {
-                  const isSelected = selectedClientIds.includes(client.id);
-                  const contact = resolveBroadcastContact(client, broadcastChannel);
+            {prepared ? (
+              <>
+                <Text accessibilityRole="header" style={styles.sectionLabel}>Campaign prepared</Text>
+                <Text style={styles.detailBlock}>Open each draft and review it in your messaging app before sending.</Text>
+                {prepared.campaign.deliveries.map(delivery => {
+                  const draft = prepared.drafts.find(item => item.clientId === delivery.clientId);
+                  if (!draft) return null;
+                  const completed = delivery.status === "handoff_requested";
+                  const skipped = delivery.status === "skipped" || !draft.url;
+                  const needsRecord = opened.current.has(delivery.deliveryId);
                   return (
-                    <Pressable
-                      key={client.id}
-                      onPress={() => toggleSelectedClient(client.id)}
-                      style={[
-                        styles.historyItem,
-                        {
-                          backgroundColor: isSelected ? "rgba(224, 168, 76, 0.08)" : "rgba(255, 255, 255, 0.02)",
-                          borderColor: isSelected ? theme.colors.brand : theme.colors.border,
-                        },
-                      ]}
-                    >
-                      <View style={{ flexDirection: "row", alignItems: "center", gap: 10, flex: 1 }}>
-                        <Ionicons
-                          name={isSelected ? "checkbox" : "square-outline"}
-                          size={20}
-                          color={isSelected ? theme.colors.brand : theme.colors.textMuted}
-                        />
-                        <View style={{ flex: 1 }}>
-                          <Text style={{ color: theme.colors.textPrimary, fontWeight: "700", fontSize: 14 }}>
-                            {client.name}
-                          </Text>
-                          <Text style={{ color: theme.colors.textMuted, fontSize: 11, marginTop: 2 }}>
-                            {client.category} • Preferred: {client.preferredChannel}
-                          </Text>
-                        </View>
-                      </View>
-                      <View style={{ alignItems: "flex-end" }}>
-                        <Text
-                          style={{
-                            color: contact ? theme.colors.textSecondary : theme.colors.danger,
-                            fontSize: 12,
-                            fontWeight: contact ? "500" : "700",
-                          }}
-                        >
-                          {contact || "Missing contact"}
-                        </Text>
-                        {isSelected && contact ? (
-                          <View style={{ flexDirection: "row", alignItems: "center", gap: 3, marginTop: 2 }}>
-                            <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: theme.colors.accent }} />
-                            <Text style={{ color: theme.colors.accent, fontSize: 10, fontWeight: "700" }}>Ready</Text>
-                          </View>
-                        ) : null}
-                      </View>
-                    </Pressable>
+                    <View key={delivery.deliveryId} style={styles.historyItem}>
+                      <Text style={styles.detailBlock}>{draft.name} · {draft.channel}</Text>
+                      {completed || skipped ? <Text style={styles.detailBlock}>
+                        {skipped ? "Skipped · check contact details" : "Handoff requested · delivery unverified"}
+                      </Text> : (
+                        <Pressable accessibilityRole="button" style={styles.presetChip} disabled={busy} onPress={() => void run(async () => {
+                          if (!needsRecord) {
+                            await Linking.openURL(draft.url);
+                            opened.current.add(delivery.deliveryId);
+                          }
+                          try {
+                            await gateway.recordHandoff(prepared.campaign.campaignId, delivery.deliveryId);
+                          } catch {
+                            throw new Error("Draft opening was requested. Retry saving the handoff record.");
+                          }
+                          setPrepared(current => current && ({
+                            ...current, campaign: { ...current.campaign, deliveries: current.campaign.deliveries.map(item =>
+                              item.deliveryId === delivery.deliveryId ? { ...item, status: "handoff_requested" } : item) },
+                          }));
+                        })}>
+                          <Text style={styles.presetChipText}>{needsRecord ? "Save handoff record" : "Open " + draft.channel + " draft"}</Text>
+                        </Pressable>
+                      )}
+                    </View>
                   );
                 })}
-              </View>
-            )}
-
-            {broadcastPreview.skipped.length > 0 ? (
-              <>
-                <Text style={styles.sectionLabel}>Needs attention</Text>
-                {broadcastPreview.skipped.map((skipItem, idx) => (
-                  <Text key={`skip-${idx}`} style={styles.analyticsAlert}>
-                    {skipItem.name}: {skipItem.reason}
-                  </Text>
-                ))}
               </>
-            ) : null}
+            ) : (
+              <>
+                <Text style={styles.inputLabel}>Message channel</Text>
+                <View style={styles.optionRow}>
+                  {BROADCAST_CHANNEL_OPTIONS.map((option) => {
+                    const active = broadcastChannel === option;
+                    return (
+                      <Pressable
+                        key={option}
+                        disabled={busy}
+                        style={[styles.optionChip, active ? styles.optionChipActive : null]}
+                        onPress={() => setBroadcastChannel(option)}
+                      >
+                        <Text style={[styles.optionChipText, active ? styles.optionChipTextActive : null]}>
+                          {option === "WhatsApp"
+                            ? "💬 WhatsApp"
+                            : option === "SMS"
+                              ? "📱 SMS"
+                              : option === "Email"
+                                ? "✉️ Email"
+                                : "✦ Preferred"}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+
+                <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
+                  <Text style={styles.inputLabel}>Advisory Brief</Text>
+                  <Text style={{ fontSize: 10, color: theme.colors.textMuted }}>{"{ClientName}"}</Text>
+                </View>
+
+                <TextInput
+                  accessibilityLabel="Outreach message"
+                  editable={!busy}
+                  maxLength={3000}
+                  value={broadcastMessage}
+                  onChangeText={setBroadcastMessage}
+                  placeholder="Enter advisory brief for selected clients..."
+                  placeholderTextColor="#7f90a8"
+                  multiline
+                  style={[styles.input, styles.messageInput]}
+                />
+
+                <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
+                  <Text style={styles.detailBlock}>
+                    Ready: {readyCount} · Skipped: {targets.length - readyCount}
+                  </Text>
+                  {clients.length > 0 ? (
+                    <Pressable
+                      disabled={busy}
+                      onPress={() => {
+                        if (selectedClientIds.length === clients.length) {
+                          setSelectedClientIds([]);
+                        } else {
+                          setSelectedClientIds(clients.map((c) => c.id));
+                        }
+                      }}
+                      style={styles.selectToggleBtn}
+                    >
+                      <Text style={{ color: theme.colors.brand, fontSize: 11, fontWeight: "700" }}>
+                        {selectedClientIds.length === clients.length ? "Deselect All" : "Select All"}
+                      </Text>
+                    </Pressable>
+                  ) : null}
+                </View>
+
+                <Text style={styles.sectionLabel}>
+                  Targeted Clients ({targets.length}/{clients.length})
+                </Text>
+
+                {clients.length === 0 ? (
+                  <Text style={styles.detailBlock}>No clients found. Add clients in the Clients tab.</Text>
+                ) : (
+                  <View style={{ gap: 8 }}>
+                    {clients.map((client) => {
+                      const isSelected = selectedClientIds.includes(client.id);
+                      const { address: contact } = recipientContact(client, broadcastChannel);
+                      return (
+                        <Pressable
+                          key={client.id}
+                          accessibilityRole="checkbox"
+                          accessibilityState={{ checked: isSelected }}
+                          disabled={busy}
+                          onPress={() => toggleSelectedClient(client.id)}
+                          style={[
+                            styles.historyItem,
+                            {
+                              backgroundColor: isSelected ? "rgba(224, 168, 76, 0.08)" : "rgba(255, 255, 255, 0.02)",
+                              borderColor: isSelected ? theme.colors.brand : theme.colors.border,
+                            },
+                          ]}
+                        >
+                          <View style={{ flexDirection: "row", alignItems: "center", gap: 10, flex: 1 }}>
+                            <Ionicons
+                              name={isSelected ? "checkbox" : "square-outline"}
+                              size={20}
+                              color={isSelected ? theme.colors.brand : theme.colors.textMuted}
+                            />
+                            <View style={{ flex: 1 }}>
+                              <Text style={{ color: theme.colors.textPrimary, fontWeight: "700", fontSize: 14 }}>
+                                {client.name}
+                              </Text>
+                              <Text style={{ color: theme.colors.textMuted, fontSize: 11, marginTop: 2 }}>
+                                {client.category} • Preferred: {client.preferredChannel}
+                              </Text>
+                            </View>
+                          </View>
+                          <View style={{ alignItems: "flex-end" }}>
+                            <Text
+                              style={{
+                                color: contact ? theme.colors.textSecondary : theme.colors.danger,
+                                fontSize: 12,
+                                fontWeight: contact ? "500" : "700",
+                              }}
+                            >
+                              {contact || "Missing contact"}
+                            </Text>
+                            {isSelected && contact ? (
+                              <View style={{ flexDirection: "row", alignItems: "center", gap: 3, marginTop: 2 }}>
+                                <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: theme.colors.accent }} />
+                                <Text style={{ color: theme.colors.accent, fontSize: 10, fontWeight: "700" }}>Ready</Text>
+                              </View>
+                            ) : null}
+                          </View>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                )}
+
+                {!authSession ? <Text style={styles.detailBlock}>Sign in to save an outreach campaign.</Text> : null}
+              </>
+            )}
+            {status ? <Text accessibilityRole="alert" style={styles.analyticsAlert}>{status}</Text> : null}
           </ScrollView>
 
           <View style={[styles.modalActions, { borderTopWidth: 1, borderTopColor: theme.colors.border }]}>
-            <Pressable style={styles.modalSecondary} onPress={onClose}>
-              <Text style={styles.modalSecondaryText}>Cancel</Text>
+            <Pressable accessibilityRole="button" style={styles.modalSecondary} onPress={onClose} disabled={busy}>
+              <Text style={styles.modalSecondaryText}>Close</Text>
             </Pressable>
-            <Pressable style={[styles.primaryButton, { flex: 2, backgroundColor: theme.colors.brand }]} onPress={onSend}>
-              <Text style={[styles.primaryButtonText, { color: "#030712" }]}>
-                {authSession && cloudSettings.endpoint.trim() ? "🚀 Dispatch Campaign" : "📱 Send via App"}
-              </Text>
-            </Pressable>
+            {!prepared ? (
+              <Pressable accessibilityRole="button"
+                style={[styles.primaryButton, { flex: 2, backgroundColor: theme.colors.brand,
+                  opacity: busy || !authSession || !readyCount || !broadcastMessage.trim() ? 0.5 : 1 }]}
+                disabled={busy || !authSession || !readyCount || !broadcastMessage.trim()}
+                onPress={() => void run(async () => { await prepare(); })}>
+                <Text style={[styles.primaryButtonText, { color: "#030712" }]}>Prepare campaign</Text>
+              </Pressable>
+            ) : null}
           </View>
         </View>
       </View>

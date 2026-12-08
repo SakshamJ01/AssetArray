@@ -85,7 +85,6 @@ import {
   pushPayload,
   requestAiResearch,
   refreshAdvisorToken,
-  sendBroadcastCampaign,
 } from "./src/services/secureSync";
 import {
   isPinLocked,
@@ -169,7 +168,6 @@ import {
   emptyHoldingDraft,
   defaultMessage,
 } from "./src/types/wealth";
-import { formatBroadcastTemplate } from "./src/services/batchReporting";
 import {
   CLIENTS_QUARANTINE_KEY,
   loadAndMigrateClients,
@@ -235,7 +233,6 @@ import {
   compactText,
   parseStoredJson,
   personalizedClientMessage,
-  resolveBroadcastContact,
   clientInsightList,
   buildClientFromDraft,
   buildDraftFromClient,
@@ -434,7 +431,6 @@ function AppContent() {
   const [broadcastMessage, setBroadcastMessage] = useState(defaultMessage);
   const [broadcastChannel, setBroadcastChannel] =
     useState<BroadcastChannel>("Preferred");
-  const [broadcastState, setBroadcastState] = useState("No campaign sent yet");
   const [cashFlowAmount, setCashFlowAmount] = useState("");
   const [cashFlowRate, setCashFlowRate] = useState("");
   const [cashFlowYears, setCashFlowYears] = useState("1");
@@ -506,9 +502,6 @@ function AppContent() {
         // Do not force tab to Clients; allow Command Palette listener to open palette anywhere
       } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "b") {
         e.preventDefault();
-        if (selectedClientIds.length === 0 && clients.length > 0) {
-          setSelectedClientIds(clients.map((c) => c.id));
-        }
         setIsBroadcastModalOpen(true);
       } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "d") {
         e.preventDefault();
@@ -532,7 +525,7 @@ function AppContent() {
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [clients, selectedClientIds]);
+  }, []);
 
   async function loadAccountCache(scope: string) {
     const generation = ++accountGeneration.current;
@@ -841,33 +834,6 @@ function AppContent() {
     () => clients.filter((client) => client.priority === "High"),
     [clients]
   );
-
-  const broadcastTargets = useMemo(
-    () => clients.filter((client) => selectedClientIds.includes(client.id)),
-    [clients, selectedClientIds]
-  );
-  const broadcastPreview = useMemo(() => {
-    const eligible = broadcastTargets.filter((client) =>
-      Boolean(resolveBroadcastContact(client, broadcastChannel))
-    );
-    const skipped = broadcastTargets
-      .filter((client) => !resolveBroadcastContact(client, broadcastChannel))
-      .map((client) => ({
-        id: client.id,
-        name: client.name,
-        reason:
-          broadcastChannel === "Email"
-            ? "Missing email"
-            : broadcastChannel === "SMS" || broadcastChannel === "WhatsApp"
-              ? "Missing phone"
-              : `Missing ${client.preferredChannel === "Email" ? "email" : "phone"}`,
-      }));
-
-    return {
-      eligible,
-      skipped,
-    };
-  }, [broadcastChannel, broadcastTargets]);
 
   const portfolioStats = useMemo(() => {
   if (!selectedClient || !Array.isArray(selectedClient.portfolio)) {
@@ -2475,154 +2441,6 @@ function AppContent() {
     });
   }
 
-  async function runBroadcastCampaign() {
-    const effectiveTargets = broadcastTargets.length > 0 ? broadcastTargets : clients;
-    if (!effectiveTargets.length) {
-      Alert.alert(
-        "No clients found",
-        "Add at least one client before sending a bulk notification campaign."
-      );
-      return;
-    }
-
-    const messageToSend =
-      broadcastMessage.trim() ||
-      marketMessage.trim() ||
-      "Asset Array Fiduciary Briefing: Your multi-asset private portfolio has been reviewed with active risk controls in place.";
-
-    const validTargets =
-      broadcastPreview.eligible.length > 0
-        ? broadcastPreview.eligible
-        : effectiveTargets.filter((c) => Boolean(resolveBroadcastContact(c, broadcastChannel)));
-
-    if (!validTargets.length) {
-      Alert.alert(
-        "No valid recipients",
-        `The selected clients do not have contact details required for ${broadcastChannel}.`
-      );
-      return;
-    }
-
-    // 1. If cloud sync is configured AND authenticated, attempt cloud API dispatch
-    if (cloudSettings.endpoint.trim() && authSession) {
-      try {
-        setBroadcastState("Sending campaign...");
-        const accessToken = await refreshAccessTokenIfNeeded();
-        if (accessToken) {
-          const response = await sendBroadcastCampaign({
-            endpoint: cloudSettings.endpoint,
-            ownerName: cloudSettings.ownerName || "Asset Array Owner",
-            channel: broadcastChannel,
-            message: messageToSend,
-            accessToken,
-            onUnauthorized: refreshAccessTokenIfNeeded,
-            clients: validTargets.map((client) => ({
-              id: client.id,
-              name: client.name,
-              phone: client.phone,
-              email: client.email,
-              preferredChannel: client.preferredChannel,
-            })),
-          });
-
-          const stamp = formatDate();
-          setClients((current) =>
-            current.map((client) =>
-              validTargets.some((target) => target.id === client.id)
-                ? {
-                    ...client,
-                    lastContact: stamp,
-                    updateHistory: [
-                      `${stamp}: Cloud broadcast (${broadcastChannel}) - ${messageToSend}`,
-                      ...client.updateHistory,
-                    ].slice(0, 10),
-                  }
-                : client
-            )
-          );
-
-          setBroadcastState(
-            `${response.queuedCount} queued${response.skippedCount ? `, ${response.skippedCount} skipped` : ""}`
-          );
-          setIsBroadcastModalOpen(false);
-          Alert.alert(
-            "Campaign Dispatched",
-            `Cloud broadcast queued for ${response.totalClients} clients via ${broadcastChannel}. Audit trail logged.`
-          );
-          return;
-        }
-      } catch (cloudError) {
-        console.warn("Cloud broadcast error, falling back to direct device dispatch:", cloudError);
-      }
-    }
-
-    // 2. Direct Device Native Dispatch (WhatsApp / SMS / Email) - works 100% anytime
-    try {
-      setBroadcastState("Opening device app...");
-      const stamp = formatDate();
-      const primaryClient = validTargets[0];
-      const messageToDispatch = primaryClient ? formatBroadcastTemplate(messageToSend, primaryClient) : messageToSend;
-      const encodedMessage = encodeURIComponent(messageToDispatch);
-      let dispatchUrl = "";
-
-      if (
-        broadcastChannel === "WhatsApp" ||
-        (broadcastChannel === "Preferred" && validTargets.some((c) => c.preferredChannel === "WhatsApp"))
-      ) {
-        const firstPhone = validTargets.find((c) => c.phone)?.phone.replace(/[^\d]/g, "") || "";
-        dispatchUrl = firstPhone
-          ? `whatsapp://send?phone=${firstPhone}&text=${encodedMessage}`
-          : `whatsapp://send?text=${encodedMessage}`;
-      } else if (
-        broadcastChannel === "Email" ||
-        (broadcastChannel === "Preferred" && validTargets.some((c) => c.preferredChannel === "Email"))
-      ) {
-        const emails = validTargets.map((c) => c.email).filter(Boolean).join(",");
-        dispatchUrl = `mailto:${emails}?subject=${encodeURIComponent("Asset Array Portfolio Briefing")}&body=${encodedMessage}`;
-      } else {
-        const phones = validTargets.map((c) => c.phone).filter(Boolean).join(",");
-        dispatchUrl = `sms:${phones}?body=${encodedMessage}`;
-      }
-
-      const canOpen = await Linking.canOpenURL(dispatchUrl);
-      if (canOpen) {
-        await Linking.openURL(dispatchUrl);
-      } else {
-        if (dispatchUrl.startsWith("whatsapp://")) {
-          await Linking.openURL(`https://api.whatsapp.com/send?text=${encodedMessage}`);
-        }
-      }
-
-      setClients((current) =>
-        current.map((client) =>
-          validTargets.some((target) => target.id === client.id)
-            ? {
-                ...client,
-                lastContact: stamp,
-                updateHistory: [
-                  `${stamp}: Direct broadcast (${broadcastChannel}) - ${messageToSend}`,
-                  ...client.updateHistory,
-                ].slice(0, 10),
-              }
-            : client
-        )
-      );
-
-      setBroadcastState(`${validTargets.length} dispatched`);
-      setIsBroadcastModalOpen(false);
-      Alert.alert(
-        "Broadcast Dispatched",
-        `Direct outreach initiated for ${validTargets.length} clients via ${broadcastChannel}. Client interaction history updated.`
-      );
-    } catch (deviceError) {
-      setBroadcastState("Broadcast failed");
-      Alert.alert(
-        "Dispatch Failed",
-        deviceError instanceof Error ? deviceError.message : "Unable to open messaging app."
-      );
-    }
-  }
-
   async function resetLock() {
     if (!authSession || cacheScope === OFFLINE_CACHE_SCOPE) return;
     resetDeskLockScope.current = cacheScope;
@@ -3113,9 +2931,6 @@ function AppContent() {
         onOpenProModal={() => setIsPaywallVisible(true)}
         onQuickAddClient={openAddModal}
         onQuickBroadcast={() => {
-          if (selectedClientIds.length === 0 && clients.length > 0) {
-            setSelectedClientIds(clients.map((client) => client.id));
-          }
           setIsBroadcastModalOpen(true);
         }}
         onQuickImportStatement={() => setIsOnboardingWizardOpen(true)}
@@ -3176,9 +2991,6 @@ function AppContent() {
             }
           }}
           onBroadcastOutreach={() => {
-            if (selectedClientIds.length === 0 && clients.length > 0) {
-              setSelectedClientIds(clients.map((client) => client.id));
-            }
             setIsBroadcastModalOpen(true);
           }}
           onOpenAiCopilot={() => setIsAiCopilotOpen(true)}
@@ -3514,7 +3326,6 @@ function AppContent() {
             clearAllLocalData={clearAllLocalData}
             requestConfirm={requestConfirm}
             setIsBroadcastModalOpen={setIsBroadcastModalOpen}
-            broadcastState={broadcastState}
             appVersion={APP_VERSION}
             openPrivacyPolicy={openPrivacyPolicy}
             openTermsAndConditions={openTermsAndConditions}
@@ -3604,7 +3415,6 @@ function AppContent() {
         saveCloudSettingsAction={saveCloudSettingsAction}
         isBroadcastModalOpen={isBroadcastModalOpen}
         setIsBroadcastModalOpen={setIsBroadcastModalOpen}
-        runBroadcastCampaign={runBroadcastCampaign}
         broadcastChannel={broadcastChannel}
         setBroadcastChannel={setBroadcastChannel}
         broadcastMessage={broadcastMessage}
@@ -3613,9 +3423,6 @@ function AppContent() {
         selectedClientIds={selectedClientIds}
         setSelectedClientIds={setSelectedClientIds}
         toggleSelectedClient={toggleSelectedClient}
-        broadcastPreview={broadcastPreview}
-        broadcastTargets={broadcastTargets}
-        resolveBroadcastContact={resolveBroadcastContact}
         aboutSheet={aboutSheet}
         setAboutSheet={setAboutSheet}
         isPaywallVisible={isPaywallVisible}

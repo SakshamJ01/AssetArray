@@ -69,7 +69,6 @@ export interface AppModalsHostProps {
   // Broadcast Modal
   isBroadcastModalOpen: boolean;
   setIsBroadcastModalOpen: (open: boolean) => void;
-  runBroadcastCampaign: () => Promise<void>;
   broadcastChannel: BroadcastChannel;
   setBroadcastChannel: (channel: BroadcastChannel) => void;
   broadcastMessage: string;
@@ -78,9 +77,6 @@ export interface AppModalsHostProps {
   selectedClientIds: string[];
   setSelectedClientIds: (ids: string[]) => void;
   toggleSelectedClient: (id: string) => void;
-  broadcastPreview: { eligible: Client[]; skipped: Array<{ name: string; reason: string }> };
-  broadcastTargets: Client[];
-  resolveBroadcastContact: (client: Client, channel: BroadcastChannel) => string;
 
   // About Legal Modal
   aboutSheet: AboutSheet | null;
@@ -130,7 +126,6 @@ export const AppModalsHost: React.FC<AppModalsHostProps> = ({
   saveCloudSettingsAction,
   isBroadcastModalOpen,
   setIsBroadcastModalOpen,
-  runBroadcastCampaign,
   broadcastChannel,
   setBroadcastChannel,
   broadcastMessage,
@@ -139,9 +134,6 @@ export const AppModalsHost: React.FC<AppModalsHostProps> = ({
   selectedClientIds,
   setSelectedClientIds,
   toggleSelectedClient,
-  broadcastPreview,
-  broadcastTargets,
-  resolveBroadcastContact,
   aboutSheet,
   setAboutSheet,
   isPaywallVisible,
@@ -222,7 +214,6 @@ export const AppModalsHost: React.FC<AppModalsHostProps> = ({
         isDesktop={isDesktop}
         insetsBottom={insetsBottom}
         onClose={() => setIsBroadcastModalOpen(false)}
-        onSend={() => void runBroadcastCampaign()}
         broadcastChannel={broadcastChannel}
         setBroadcastChannel={setBroadcastChannel}
         broadcastMessage={broadcastMessage}
@@ -231,9 +222,6 @@ export const AppModalsHost: React.FC<AppModalsHostProps> = ({
         selectedClientIds={selectedClientIds}
         setSelectedClientIds={setSelectedClientIds}
         toggleSelectedClient={toggleSelectedClient}
-        broadcastPreview={broadcastPreview}
-        broadcastTargets={broadcastTargets}
-        resolveBroadcastContact={resolveBroadcastContact}
         authSession={authSession}
         cloudSettings={cloudSettings}
         theme={theme}

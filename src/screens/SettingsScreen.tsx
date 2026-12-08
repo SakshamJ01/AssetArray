@@ -37,7 +37,6 @@ export interface SettingsScreenProps {
     action: () => void;
   }) => void;
   setIsBroadcastModalOpen: (val: boolean) => void;
-  broadcastState: string;
   appVersion: string;
   openPrivacyPolicy: () => void;
   openTermsAndConditions: () => void;
@@ -128,7 +127,6 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   clearAllLocalData,
   requestConfirm,
   setIsBroadcastModalOpen,
-  broadcastState,
   appVersion,
   openPrivacyPolicy,
   openTermsAndConditions,
@@ -458,7 +456,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
         <Pressable style={localStyles.actionRowItem} onPress={() => setIsBroadcastModalOpen(true)}>
           <View style={{ flex: 1 }}>
             <Text style={localStyles.rowTitle}>Automated Client Broadcasts</Text>
-            <Text style={localStyles.rowSubtitle}>Dispatch market briefings or tax harvest notices. Status: {broadcastState}</Text>
+            <Text style={localStyles.rowSubtitle}>Prepare individual message drafts for selected clients.</Text>
           </View>
           <View style={localStyles.actionBadge}>
             <Text style={localStyles.actionBadgeText}>Launch Hub</Text>

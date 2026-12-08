@@ -347,26 +347,6 @@ function resolveBroadcastDestination(client, deliveryChannel) {
   return phone || email;
 }
 
-function buildBroadcastDeliveries(clients, campaignChannel) {
-  return clients.map((client) => {
-    const deliveryChannel = resolveBroadcastChannel(client, campaignChannel);
-    const destination = resolveBroadcastDestination(client, deliveryChannel);
-    const valid = Boolean(destination);
-
-    return {
-      deliveryId: crypto.randomUUID(),
-      clientId: client.id || "",
-      clientName: client.name || "Unknown client",
-      preferredChannel: client.preferredChannel || "Preferred",
-      channel: deliveryChannel,
-      destination,
-      status: valid ? "queued" : "skipped",
-      reason: valid ? null : `Missing contact details for ${deliveryChannel}.`,
-      processedAt: new Date().toISOString(),
-    };
-  });
-}
-
 async function audit(action, meta) {
   if (!auditCol) return;
   try {
@@ -1363,52 +1343,100 @@ app.get("/api/sync/:ownerId", requireAuth, requirePermission(PERMISSIONS.SYNC_MA
   });
 });
 
+const broadcastChannels = new Set(["Email", "SMS", "WhatsApp"]);
+const broadcastCampaignChannels = new Set(["Preferred", ...broadcastChannels]);
+
+function broadcastPayload(campaign) {
+  const { campaignId, totalClients, preparedCount, skippedCount, deliveries } = campaign;
+  return { ok: true, campaignId, totalClients, preparedCount, skippedCount, deliveries, sentCount: null, deliveredCount: null,
+    status: preparedCount ? "prepared" : "skipped" };
+}
+
 app.post("/api/broadcast", requireAuth, requirePermission(PERMISSIONS.BROADCAST_WRITE), requireDb, async (req, res) => {
-  const { ownerName, channel, message, clients, createdAt } = req.body || {};
-  if (!message || !Array.isArray(clients) || clients.length === 0) {
-    res.status(400).json({ error: "message and at least one client are required." });
-    return;
+  const { recipients, clients, channel = "Preferred", message, ownerName, requestId } = req.body || {};
+  if (!broadcastCampaignChannels.has(channel) ||
+      (requestId !== undefined && (typeof requestId !== "string" || !/^[a-zA-Z0-9_-]{20,90}$/.test(requestId)))) {
+    return res.status(400).json({ error: "Invalid campaign channel or request ID." });
   }
-  const deliveries = buildBroadcastDeliveries(clients, channel || "Preferred");
-  const queuedCount = deliveries.filter((item) => item.status === "queued").length;
-  const skippedCount = deliveries.filter((item) => item.status === "skipped").length;
+  const legacy = recipients === undefined;
+  const entries = legacy ? clients : recipients;
+  if (!Array.isArray(entries) || !entries.length || entries.length > 200 ||
+      (legacy && (typeof message !== "string" || !message.trim() || message.length > 8000))) {
+    return res.status(400).json({ error: "Select 1 to 200 recipients." });
+  }
+
+  const items = entries.map(entry => {
+    const preferred = legacy ? resolveBroadcastChannel(entry, channel) : entry?.channel;
+    const deliveryChannel = legacy && !broadcastCampaignChannels.has(preferred) ? "Preferred" : preferred;
+    const ready = legacy ? Boolean(resolveBroadcastDestination(entry, deliveryChannel)) && broadcastChannels.has(deliveryChannel) : entry?.ready;
+    return { clientId: legacy ? entry?.id : entry?.clientId, channel: deliveryChannel, ready };
+  });
+  if (items.some(item => typeof item.clientId !== "string" || !item.clientId.trim() || item.clientId.length > 200 ||
+      !broadcastCampaignChannels.has(item.channel) || typeof item.ready !== "boolean" ||
+      (item.ready && !broadcastChannels.has(item.channel)) || (channel !== "Preferred" && item.channel !== channel)) ||
+      new Set(items.map(item => item.clientId)).size !== items.length) {
+    return res.status(400).json({ error: "The recipient list is invalid." });
+  }
+
+  const { firmId, id: createdById } = req.user;
+  const requestHash = crypto.createHash("sha256").update(JSON.stringify([channel, items, legacy ? message : null])).digest("hex");
+  const preparedCount = items.filter(item => item.ready).length;
+  const deliveries = items.map(({ clientId, channel, ready }) => ({
+    clientId, channel, status: ready ? "prepared" : "skipped", deliveryId: crypto.randomUUID(),
+  }));
   const campaign = {
-    campaignId: crypto.randomUUID(),
-    firmId: req.tenant.firmId,
-    ownerName: ownerName || "Asset Array Owner",
-    channel: channel || "Preferred",
-    message,
-    clients,
-    deliveries,
-    createdAt: createdAt || new Date().toISOString(),
-    totalClients: clients.length,
-    queuedCount,
-    skippedCount,
-    status: queuedCount > 0 ? (skippedCount > 0 ? "partial" : "queued") : "skipped",
-    createdBy: req.user.username,
-    createdById: req.user.id,
+    firmId, campaignId: crypto.randomUUID(), createdById,
+    ...(requestId ? { requestId, requestHash } : {}),
+    ownerName: typeof ownerName === "string" ? ownerName.slice(0, 160) : req.user.username,
+    ...(legacy ? { message: message.trim() } : {}),
+    channel, deliveries, createdAt: new Date().toISOString(),
+    totalClients: items.length, preparedCount, skippedCount: items.length - preparedCount,
+    status: preparedCount ? "prepared" : "skipped",
   };
-  await broadcastsCol.insertOne(campaign);
-  await audit("broadcast.sent", {
-    firmId: campaign.firmId,
-    campaignId: campaign.campaignId,
-    totalClients: campaign.totalClients,
-    queuedCount,
-    skippedCount,
-    channel: campaign.channel,
-    userId: req.user.id,
-    by: req.user.username,
-  });
-  res.json({
-    ok: true,
-    campaignId: campaign.campaignId,
-    totalClients: campaign.totalClients,
-    queuedCount,
-    skippedCount,
-    status: campaign.status,
-    deliveries: deliveries.slice(0, 20),
-  });
+  try {
+    await auditedCommit(async session => {
+      await broadcastsCol.insertOne(campaign, { session });
+      return campaign;
+    }, () => ({ firmId, actorId: createdById, action: "BROADCAST_PREPARED",
+      entityType: "BROADCAST", entityId: campaign.campaignId, metadata: { preparedCount } }));
+    return res.json(broadcastPayload(campaign));
+  } catch (error) {
+    if (requestId && error.code === 11000 && error.keyPattern?.requestId) {
+      const existing = await broadcastsCol.findOne({ firmId, createdById, requestId }).catch(() => null);
+      if (existing) {
+        return existing.requestHash === requestHash ? res.json(broadcastPayload(existing)) :
+          res.status(409).json({ error: "The request ID was already used for a different campaign." });
+      }
+    }
+    return res.status(error.status || 503).json({ error: "The prepared campaign could not be saved." });
+  }
 });
+
+app.post("/api/broadcast/:campaignId/recipients/:deliveryId/handoff", requireAuth,
+  requirePermission(PERMISSIONS.BROADCAST_WRITE), requireDb, async (req, res) => {
+    const { campaignId, deliveryId } = req.params;
+    const { firmId, id: createdById } = req.user;
+    const scope = { firmId, createdById, campaignId };
+    try {
+      const handedOff = await auditedCommit(async session => {
+        const result = await broadcastsCol.updateOne(
+          { ...scope, deliveries: { $elemMatch: { deliveryId, status: "prepared" } } },
+          { $set: { "deliveries.$.status": "handoff_requested", "deliveries.$.handoffRequestedAt": new Date().toISOString() } },
+          { session },
+        );
+        return result.modifiedCount === 1;
+      }, () => ({ firmId, actorId: createdById, action: "BROADCAST_HANDOFF_REQUESTED",
+        entityType: "BROADCAST", entityId: campaignId, metadata: { deliveryId } }));
+      if (handedOff || await broadcastsCol.findOne({
+        ...scope, deliveries: { $elemMatch: { deliveryId, status: "handoff_requested" } },
+      }, { projection: { _id: 1 } })) {
+        return res.json({ status: "handoff_requested" });
+      }
+      return res.status(404).json({ error: "Prepared recipient not found." });
+    } catch (error) {
+      return res.status(error.status || 503).json({ error: "The handoff could not be recorded." });
+    }
+  });
 
 app.get("/api/broadcast/history", requireAuth, requirePermission(PERMISSIONS.BROADCAST_READ), requireDb, async (req, res) => {
   const requestedLimit = req.query.limit ?? "10";
@@ -1430,6 +1458,8 @@ app.get("/api/broadcast/history", requireAuth, requirePermission(PERMISSIONS.BRO
       createdAt: 1,
       totalClients: 1,
       queuedCount: 1,
+      preparedCount: 1,
+      deliveries: 1,
       skippedCount: 1,
       status: 1,
     })
@@ -1441,7 +1471,13 @@ app.get("/api/broadcast/history", requireAuth, requirePermission(PERMISSIONS.BRO
     userId: req.user.id,
     by: req.user.username,
   });
-  res.json({ ok: true, campaigns });
+  res.json({ ok: true, campaigns: campaigns.map(({ queuedCount, deliveries, ...item }) => {
+    const handoffRequestedCount = Array.isArray(deliveries)
+      ? deliveries.filter(row => row?.status === "handoff_requested").length : 0;
+    const preparedCount = item.preparedCount ?? queuedCount ?? 0;
+    const status = handoffRequestedCount ? "handoff_requested" : preparedCount ? "prepared" : "skipped";
+    return { ...item, status, preparedCount, handoffRequestedCount, sentCount: null, deliveredCount: null };
+  }) });
 });
 
 // --- AssetArray Institutional Portfolio Analytical Endpoints ---

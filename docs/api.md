@@ -217,6 +217,8 @@ Acquisition date is optional in `YYYY-MM-DD` form. Rows with unmapped fields, du
 
 ## Broadcast campaign records
 
-`POST /api/broadcast` requires `broadcast:write`. The server assigns the authenticated firm's ID to the campaign. `GET /api/broadcast/history` requires `broadcast:read` and returns recent campaigns from that firm, with a default limit of 10 and a maximum of 25. Administrators, advisors, and operations staff have these permissions. Older records without a verified firm assignment stay out of campaign history.
+`POST /api/broadcast` requires `broadcast:write`. The desktop sends a `requestId`, a campaign `channel`, and `recipients` with `clientId`, `channel`, and `ready`. The server assigns the authenticated firm's ID and records prepared or skipped recipients. Reusing a request ID with the same recipients returns the saved campaign. Reusing it with different input returns HTTP 409. The desktop keeps contact addresses and draft text on the device.
 
-The legacy `queued` status reflects a stored campaign with contact details available. It provides no evidence of provider handoff or delivery.
+After the application requests that a messaging app open a draft, it records the request with `POST /api/broadcast/:campaignId/recipients/:deliveryId/handoff`. Only the campaign creator in the authenticated firm can record the request. A retry returns the same state. Preparation and handoff records commit with audit events and require a transaction-capable database.
+
+`GET /api/broadcast/history` requires `broadcast:read` and returns recent campaigns from the authenticated firm, with a default limit of 10 and a maximum of 25. The response counts recipients prepared and recipients with a handoff request. Administrators, advisors, and operations staff have broadcast permissions. Older records without a verified firm assignment stay out of history. Legacy `queued` records map to prepared counts. The `sentCount` and `deliveredCount` fields are `null` because the app has no provider confirmation.

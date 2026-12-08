@@ -1,3 +1,4 @@
+import type { OutreachCampaign, OutreachRecipient } from "./broadcastOutreach";
 import { normalizeBackendEndpoint } from "./backendEndpoint";
 import type { HistoricalPricePoint } from "./market/types";
 import type { ImportDiscrepancy, ImportHistory, ImportPreview, ImportTarget, StatementRow } from "./statementImport";
@@ -25,36 +26,6 @@ type PullOptions = {
   previous?: boolean;
   accessToken?: string | null;
   onUnauthorized?: () => Promise<string | null>;
-};
-
-type BroadcastClient = {
-  id: string;
-  name: string;
-  phone: string;
-  email: string;
-  preferredChannel: string;
-};
-
-type BroadcastOptions = {
-  endpoint: string;
-  ownerName: string;
-  channel: string;
-  message: string;
-  clients: BroadcastClient[];
-  accessToken?: string | null;
-  onUnauthorized?: () => Promise<string | null>;
-};
-
-export type BroadcastDelivery = {
-  deliveryId: string;
-  clientId: string;
-  clientName: string;
-  preferredChannel: string;
-  channel: string;
-  destination: string;
-  status: "queued" | "skipped";
-  reason: string | null;
-  processedAt: string;
 };
 
 export type AiResearchResult = {
@@ -321,50 +292,39 @@ export async function pullPayload({
   }>;
 }
 
-export async function sendBroadcastCampaign({
-  endpoint,
-  ownerName,
-  channel,
-  message,
-  clients,
-  accessToken,
-  onUnauthorized,
-}: BroadcastOptions) {
-  const response = await authorizedFetch(
-    `${normalizeEndpoint(endpoint)}/api/broadcast`,
-    {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        ownerName,
-        channel,
-        message,
-        clients,
-        createdAt: new Date().toISOString(),
-      }),
-    },
-    accessToken,
-    onUnauthorized
-  );
-
-  if (!response.ok) {
-    if (response.status === 401) {
-      throw new Error("Session expired. Please login again.");
+export function createBroadcastClient({ endpoint, accessToken }: Omit<TokenOptions, "accessToken"> & { accessToken?: string }) {
+  async function post<T>(path: string, body: unknown): Promise<T> {
+    if (!accessToken) throw new Error("Sign in to prepare outreach.");
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 15_000);
+    try {
+      const response = await authorizedFetch(normalizeEndpoint(endpoint) + "/api/broadcast" + path, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+        redirect: "error",
+        signal: controller.signal,
+      }, accessToken);
+      if (!response.ok) throw new Error(await readErrorMessage(response, "The outreach record could not be saved."));
+      return await response.json();
+    } catch (error) {
+      if (controller.signal.aborted) throw new Error("The outreach request timed out. Retry to confirm the record.");
+      throw error;
+    } finally {
+      clearTimeout(timeout);
     }
-    throw new Error(await readErrorMessage(response, "Bulk notification campaign failed on the server."));
   }
-
-  return response.json() as Promise<{
-    ok: true;
-    totalClients: number;
-    queuedCount: number;
-    skippedCount: number;
-    campaignId: string;
-    status: string;
-    deliveries: BroadcastDelivery[];
-  }>;
+  return {
+    prepare(requestId: string, channel: string, recipients: OutreachRecipient[]) {
+      return post<OutreachCampaign>("", { requestId, channel, recipients });
+    },
+    recordHandoff(campaignId: string, deliveryId: string) {
+      return post<{ status: "handoff_requested" }>(
+        "/" + encodeURIComponent(campaignId) + "/recipients/" + encodeURIComponent(deliveryId) + "/handoff",
+        {},
+      );
+    },
+  };
 }
 
 export async function requestAiResearch({

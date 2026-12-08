@@ -33,6 +33,18 @@ Use an administrator and an analyst in firm A, and an administrator in firm B. I
 
 Record actual results and any remaining defects in the repair tracker before approving production deployment.
 
+## Executable staging checks
+
+Use two separately addressable backend instances from the same release. They must share the isolated staging database, signing keys, and trusted proxy configuration. Set the same random, 32-byte lowercase hexadecimal `ASSETARRAY_STAGING_PROBE_KEY` as a server secret on both instances and in the verifier's environment. Omit this setting on production. The staging route returns 404 without the key and does not disclose client addresses. Its quota uses the same client identity extraction and shared storage as regular request limiting.
+
+Set `ASSETARRAY_STAGING_WEB`, `ASSETARRAY_STAGING_API_A`, `ASSETARRAY_STAGING_API_B`, and `ASSETARRAY_STAGING_COMMIT`. For the auth check, provide `ASSETARRAY_STAGING_{ADMIN,ANALYST,OTHER}_{USERNAME,PASSWORD,FIRM}` in the verifier environment using synthetic accounts. The administrator and analyst must belong to the same firm. Use a different firm's administrator for `OTHER`. Set `ASSETARRAY_STAGING_TASK_ID` to an existing synthetic task for a client assigned to the analyst.
+
+- Run `node scripts/verify-staging.js auth`. It checks release provenance on both backends, CORS, role and firm isolation, session rotation, cross-instance replay, stale token reuse, and logout. It reads an existing task and tests a denied mutation with an invalid title. Session probes log only check names and the release ID.
+- From the first client network, run `node scripts/verify-staging.js proxy-first`. It consumes two requests across the two backend addresses, then requires an HTTP 429 even with a client-supplied forwarding address.
+- From a second network with different public egress, run `node scripts/verify-staging.js proxy-second <runId> <windowEnd>` using the first command's output during the same window. A second client behind the same public egress is insufficient. Repeat both phases after the next window or after a controlled restart if recording that additional evidence.
+
+CI exercises the commands' verification logic with two backend processes, a local reverse proxy, synthetic client addresses, and isolated MongoDB. Record hosted results separately. These checks cover password sessions and the proxy quota. Google's authorized origin and live Google sign-in still require the browser and OAuth setup described below.
+
 ## Session refresh and rollout
 
 Drain earlier backend instances before serving requests from the new version. Older instances cannot validate tokens issued by the new session model. A rollback to the earlier backend requires affected users to sign in again.

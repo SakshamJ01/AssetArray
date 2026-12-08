@@ -2,12 +2,13 @@ const assert = require("node:assert/strict");
 const { spawn, spawnSync } = require("node:child_process");
 const { randomBytes, randomUUID } = require("node:crypto");
 const fs = require("node:fs");
-const { createServer } = require("node:http");
+const { createServer, request: proxyHttpRequest } = require("node:http");
 const path = require("node:path");
 const { setTimeout: delay } = require("node:timers/promises");
 const { MongoClient } = require("../backend/node_modules/mongodb");
 const { normalizeCommit } = require("../backend/releaseMetadata");
 const { verifyDeployedRelease } = require("./verify-deployed-release");
+const { verifyAuth, verifyProxyFirst, verifyProxySecond } = require("./verify-staging");
 
 const expected = normalizeCommit(process.argv[2]);
 const address = process.env.ASSETARRAY_TEST_MONGO || "127.0.0.1:27017";
@@ -48,6 +49,8 @@ async function main() {
   const direct = new MongoClient(`mongodb://${address}/?directConnection=true`, { serverSelectionTimeoutMS: 1000 });
   let mongo;
   let backend;
+  let secondBackend;
+  const proxies = [];
   const portReservation = createServer();
   const web = createServer((req, res) => {
     const url = req.url === "/" ? "/index.html" : req.url;
@@ -79,11 +82,13 @@ async function main() {
     const frontend = `http://127.0.0.1:${await openServer(web)}`;
     const secret = () => randomBytes(32).toString("hex");
     const password = secret();
+    const stagingKey = secret();
     const env = {
       ...process.env, NODE_ENV: "production", AUTH_REQUIRED: "true", PORT: String(backendPort),
       MONGO_URI: mongoUri, MONGO_DB_NAME: temporaryDb, CORS_ORIGIN: frontend,
       ADMIN_USERNAME: "qa_release_advisor", ADMIN_PASSWORD: password, TOKEN_SECRET: secret(), REFRESH_SECRET: secret(),
       ASSETARRAY_RELEASE_COMMIT: expected, OPENROUTER_API_KEY: "", GEMINI_API_KEY: "", FINNHUB_API_KEY: "",
+      ASSETARRAY_STAGING_PROBE_KEY: stagingKey, TRUSTED_PROXY_CIDRS: "127.0.0.1",
     };
     const backendFile = path.resolve(__dirname, "../backend/server.js");
     const disabledAuth = spawnSync(process.execPath, [backendFile], {
@@ -95,11 +100,17 @@ async function main() {
       method, headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
       body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(4000),
     });
-    async function start() {
-      backend = spawn(process.execPath, [backendFile], { env, stdio: "inherit", windowsHide: true });
-      await waitFor("backend readiness", async () => (await request("/api/ready")).ok);
+    async function start(port = backendPort) {
+      const instance = spawn(process.execPath, [backendFile], { env: { ...env, PORT: String(port) }, stdio: "inherit", windowsHide: true });
+      try {
+        await waitFor("backend readiness", async () => (await fetch(`http://127.0.0.1:${port}/api/ready`)).ok);
+        return instance;
+      } catch (error) {
+        await stop(instance);
+        throw error;
+      }
     }
-    await start();
+    backend = await start();
     await verifyDeployedRelease(frontend, api, expected);
     if (verifyMismatches) {
       const otherCommit = expected === "0".repeat(40) ? "1".repeat(40) : "0".repeat(40);
@@ -205,8 +216,47 @@ async function main() {
     assert.equal(taskResponse.status, 201);
     const { taskId } = await taskResponse.json();
     assert.equal(await testDb.collection("audit_events").countDocuments({ firmId: user.firmId, action: "TASK_CREATED", entityId: taskId }), 1);
+    const secondPort = await openServer(portReservation);
+    await closeServer(portReservation);
+    secondBackend = await start(secondPort);
+    const adminFixture = await testDb.collection("users").findOne({ id: user.id });
+    const { _id, ...fixture } = adminFixture;
+    const analyst = { ...fixture, id: "staging-analyst", role: "ANALYST", username: "qa_staging_analyst" };
+    const otherAdmin = { ...fixture, id: "staging-other-admin", firmId: "staging-other-firm", username: "qa_staging_other" };
+    await testDb.collection("users").insertMany([analyst, otherAdmin]);
+    await testDb.collection("clients").updateOne({ firmId: user.firmId, id: clientId }, { $addToSet: { assignedUserIds: analyst.id } });
+    async function openProxy(port, simulatedClientIp) {
+      const proxy = createServer((req, res) => {
+        const forwarded = [req.headers["x-forwarded-for"], simulatedClientIp].filter(Boolean).join(", ");
+        const upstream = proxyHttpRequest({
+          host: "127.0.0.1", port, method: req.method, path: req.url, headers: { ...req.headers, "x-forwarded-for": forwarded },
+        }, incoming => {
+          res.writeHead(incoming.statusCode, incoming.headers);
+          incoming.pipe(res);
+        });
+        upstream.on("error", () => res.writeHead(502).end());
+        req.pipe(upstream);
+      });
+      proxies.push(proxy);
+      return "http://127.0.0.1:" + await openServer(proxy);
+    }
+    const [first, second, independent] = await Promise.all([
+      openProxy(backendPort, "198.51.100.4"), openProxy(secondPort, "198.51.100.4"), openProxy(secondPort, "203.0.113.7"),
+    ]);
+    const staging = { first, second, web: frontend, commit: expected, key: stagingKey };
+    assert.equal((await fetch(first + "/api/staging/verification")).status, 404);
+    await verifyAuth(staging, {
+      ASSETARRAY_STAGING_ADMIN_USERNAME: env.ADMIN_USERNAME, ASSETARRAY_STAGING_ADMIN_PASSWORD: password, ASSETARRAY_STAGING_ADMIN_FIRM: user.firmId,
+      ASSETARRAY_STAGING_ANALYST_USERNAME: analyst.username, ASSETARRAY_STAGING_ANALYST_PASSWORD: password, ASSETARRAY_STAGING_ANALYST_FIRM: user.firmId,
+      ASSETARRAY_STAGING_OTHER_USERNAME: otherAdmin.username, ASSETARRAY_STAGING_OTHER_PASSWORD: password, ASSETARRAY_STAGING_OTHER_FIRM: otherAdmin.firmId,
+      ASSETARRAY_STAGING_TASK_ID: taskId,
+    });
+    const probe = await verifyProxyFirst(staging);
+    await verifyProxySecond({ ...staging, second: independent }, probe);
+    await assert.rejects(verifyProxySecond(staging, probe), /HTTP 429/);
+    console.log("Staging verifier passed via two local backend instances and a proxy fixture for two client networks.");
     await stop(backend);
-    await start();
+    backend = await start();
     const after = await request(`/api/v4/tasks/${taskId}`, "GET", undefined, accessToken);
     assert.equal(after.status, 200);
     assert.equal((await after.json()).clientId, clientId);
@@ -254,6 +304,8 @@ async function main() {
     console.log("Release smoke passed: web hashes, matching revision, readiness, authentication, audited task, identity migration, portfolio dates, checkpoint, and restart persistence.");
   } finally {
     await stop(backend);
+    await stop(secondBackend);
+    await Promise.all(proxies.map(closeServer));
     await closeServer(web);
     await closeServer(portReservation);
     if (mongo) {

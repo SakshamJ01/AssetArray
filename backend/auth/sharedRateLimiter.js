@@ -24,7 +24,7 @@ function createSharedRateLimiter({ getCollection, secret, clock = Date.now }) {
       bucket = await collection.findOneAndUpdate({ _id: id }, update, options);
     }
     if (!bucket) throw new Error("Rate limit bucket is unavailable.");
-    return { allowed: bucket.count <= limit, retryAfter: Math.max(1, Math.ceil((windowEnd - now) / 1000)) };
+    return { allowed: bucket.count <= limit, windowEnd, retryAfter: Math.max(1, Math.ceil((windowEnd - now) / 1000)) };
   };
 }
 

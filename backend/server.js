@@ -573,6 +573,15 @@ app.get("/api/ready", async (_req, res) => {
 });
 
 app.use(rateLimiter);
+
+const stagingProbeKey = process.env.ASSETARRAY_STAGING_PROBE_KEY;
+if (stagingProbeKey) {
+  const { createStagingVerificationRouter, probeKeyPattern } = require("./staging/verificationRoutes");
+  if (!AUTH_REQUIRED || !probeKeyPattern.test(stagingProbeKey)) throw new Error("The staging probe requires authentication and a 32-byte hexadecimal key.");
+  app.use("/api/staging", createStagingVerificationRouter({
+    key: stagingProbeKey, release, getClientIp, consumeSharedRate,
+  }));
+}
 app.use("/api/market", requireAuth, requirePermission(PERMISSIONS.FINANCIAL_READ), createFinnhubRouter({
   key: (process.env.FINNHUB_API_KEY || "").trim(),
   takeBudget: () => consumeSharedRate({ namespace: "provider", key: "finnhub", windowMs: 60_000, limit: 30 }),

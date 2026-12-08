@@ -16,7 +16,7 @@ test("shared rate buckets use the same hashed key for replicas and a new key aft
   const setup = { getCollection: () => ({ findOneAndUpdate }), secret: "synthetic", clock: () => now };
   const input = { namespace: "requests", key: "127.0.0.1", windowMs: 1000, limit: 1 };
   expect((await createSharedRateLimiter(setup)(input)).allowed).toBe(true);
-  expect(await createSharedRateLimiter(setup)(input)).toEqual({ allowed: false, retryAfter: 1 });
+  expect(await createSharedRateLimiter(setup)(input)).toMatchObject({ allowed: false, retryAfter: 1 });
   expect(findOneAndUpdate.mock.calls[1][0]).toEqual(findOneAndUpdate.mock.calls[0][0]);
   expect(JSON.stringify(findOneAndUpdate.mock.calls[0][0])).not.toContain(input.key);
   now += 1000;

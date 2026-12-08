@@ -10,6 +10,7 @@ const { requirePermission, enforceTenantScope } = require("../auth/middleware");
 const { hasPermission, PERMISSIONS } = require("../auth/rbac");
 const { clientAccessFilter, validResourceId } = require("../auth/clientAccess");
 const { createEventProjectionRouter } = require("../portfolios/eventProjectionRoutes");
+const { cancelLinkedReminders } = require("../portfolios/portfolioReminders");
 
 function createClientRouter(dbManager, commit, access) {
   const router = express.Router();
@@ -192,15 +193,18 @@ function createClientRouter(dbManager, commit, access) {
       await commit(async session => {
         const result = await dbManager.getCollection("clientIdentityLinks").deleteOne(query, { session });
         if (result.deletedCount !== 1) return false;
+        const now = new Date().toISOString();
         const cancelled = await dbManager.getCollection("portfolioEventProjections").updateMany(
           { firmId: query.firmId, userId: query.userId, linkId: id, status: "CONFIRMED" },
-          { $set: { status: "CANCELLED", occurredAt: new Date().toISOString() }, $inc: { sourceRevision: 1 } },
+          { $set: { status: "CANCELLED", occurredAt: now }, $inc: { sourceRevision: 1 } },
           { session },
         );
-        return { cancelled: cancelled.modifiedCount };
-      }, ({ cancelled }) => ({
+        const reminders = await cancelLinkedReminders(dbManager.getCollection("workflowTasks"), query.firmId, id, now, session);
+        return { cancelled: cancelled.modifiedCount, reminders: reminders.modifiedCount };
+      }, ({ cancelled, reminders }) => ({
         firmId: query.firmId, actorId: query.userId, action: "CLIENT_IDENTITY_LINK_REMOVED",
-        entityType: "CLIENT_IDENTITY_LINK", entityId: id, metadata: { cancelledPortfolioEvents: cancelled },
+        entityType: "CLIENT_IDENTITY_LINK", entityId: id,
+        metadata: { cancelledPortfolioEvents: cancelled, cancelledPortfolioReminders: reminders },
       }));
       return res.status(204).end();
     } catch {

@@ -16,13 +16,29 @@ export type SharedPortfolioEvent = PortfolioEventDate & {
   status: "CONFIRMED" | "CANCELLED";
   sourceRevision: number;
   occurredAt: string;
+  reminderOffsets: number[];
 };
 
-export type EventSharingSnapshot = { events: SharedPortfolioEvent[]; canPublish: boolean };
+export const portfolioReminderOptions = [0, 1, 3, 7, 14, 30] as const;
+export type PortfolioReminder = {
+  taskId: string;
+  sourceEntityId: string;
+  dueAt: string;
+  status: "OPEN" | "IN_PROGRESS" | "SNOOZED" | "BLOCKED" | "DONE" | "CANCELLED";
+  reminderOffsetDays: number;
+  canComplete: boolean;
+};
+export type EventSharingSnapshot = {
+  events: SharedPortfolioEvent[];
+  reminders: PortfolioReminder[];
+  canPublish: boolean;
+  canManageReminders: boolean;
+};
 export type EventSharingChange = (
-  (PortfolioEventDate & { status: "CONFIRMED" }) |
+  (PortfolioEventDate & { status: "CONFIRMED"; reminderOffsets?: number[] }) |
   { sourceEventId: string; status: "CANCELLED" }
 ) & { expectedRevision: number; sharingConfirmed: true };
+export type PortfolioDateCommand = EventSharingChange | { completeTaskId: string };
 
 export function previewPortfolioDates(linkId: string, holdings: readonly PortfolioHolding[]) {
   const uniqueIds = new Set<string>();

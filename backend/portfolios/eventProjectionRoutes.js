@@ -1,8 +1,9 @@
 const express = require("express");
 const crypto = require("crypto");
 const { requirePermission, enforceTenantScope } = require("../auth/middleware");
-const { PERMISSIONS, hasPermission } = require("../auth/rbac");
+const { PERMISSIONS, ROLES, hasPermission, normalizeRole } = require("../auth/rbac");
 const { normalizeFixedIncomeTerms } = require("./fixedIncomeTerms");
+const { normalizeReminderOffsets, syncPortfolioReminders, SOURCE } = require("./portfolioReminders");
 
 const opaqueId = /^[a-f0-9]{64}$/;
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
@@ -17,6 +18,7 @@ function parseCommand(body) {
   const { status, expectedRevision, sharingConfirmed, sourceEventId } = body;
   const expectedFields = status === "CANCELLED" ? ["sourceEventId"] : financialFields;
   const fields = [...expectedFields, "status", "expectedRevision", "sharingConfirmed"];
+  if (status === "CONFIRMED" && Object.hasOwn(body, "reminderOffsets")) fields.push("reminderOffsets");
   if (!["CONFIRMED", "CANCELLED"].includes(status) || sharingConfirmed !== true ||
       !Number.isSafeInteger(expectedRevision) || expectedRevision < 0 ||
       typeof sourceEventId !== "string" || !opaqueId.test(sourceEventId) ||
@@ -48,6 +50,7 @@ function publicEvent(event) {
     kind: event.kind, eventDate: event.eventDate, dateTimezone: event.dateTimezone,
     sourceVerifiedOn: event.sourceVerifiedOn, status: event.status, occurredAt: event.occurredAt,
     provenance: event.provenance,
+    reminderOffsets: event.reminderOffsets ?? [],
   };
 }
 
@@ -75,8 +78,22 @@ function createEventProjectionRouter(dbManager, commit, clientAccess) {
     res.set("Cache-Control", "no-store");
     try {
       const query = await scope(req);
-      const events = await dbManager.getCollection("portfolioEventProjections").find(query).sort({ eventDate: 1 }).toArray();
-      res.json({ events: events.map(publicEvent), canPublish: hasPermission(req.user.role, PERMISSIONS.PORTFOLIO_WRITE) });
+      const [events, reminders] = await Promise.all([
+        dbManager.getCollection("portfolioEventProjections").find(query).sort({ eventDate: 1 }).toArray(),
+        dbManager.getCollection("workflowTasks").find(
+          { tenantId: query.firmId, clientId: query.wealthClientId, source: SOURCE, reminderLinkId: query.linkId },
+          { projection: { _id: 0, taskId: 1, sourceEntityId: 1, dueAt: 1, status: 1, reminderOffsetDays: 1, ownerUserId: 1 } },
+        ).sort({ dueAt: 1 }).toArray(),
+      ]);
+      res.json({
+        events: events.map(publicEvent),
+        reminders: reminders.map(({ ownerUserId, ...task }) => ({
+          ...task, canComplete: hasPermission(req.user.role, PERMISSIONS.TASKS_WRITE) &&
+            (ownerUserId === req.user.id || normalizeRole(req.user.role) === ROLES.ADMIN) && ["OPEN", "IN_PROGRESS"].includes(task.status),
+        })),
+        canPublish: hasPermission(req.user.role, PERMISSIONS.PORTFOLIO_WRITE),
+        canManageReminders: hasPermission(req.user.role, PERMISSIONS.TASKS_WRITE),
+      });
     } catch (error) {
       sendError(res, error);
     }
@@ -88,6 +105,8 @@ function createEventProjectionRouter(dbManager, commit, clientAccess) {
       const command = parseCommand(req.body || {});
       const { sourceEventId, status } = command;
       const { expectedRevision } = req.body;
+      const offsets = Object.hasOwn(req.body, "reminderOffsets") ? normalizeReminderOffsets(req.body.reminderOffsets) : undefined;
+      if (offsets !== undefined && !hasPermission(req.user.role, PERMISSIONS.TASKS_WRITE)) fail(403, "Task write access is required to set reminders.");
       const collection = dbManager.getCollection("portfolioEventProjections");
       const newId = crypto.randomUUID();
       let result;
@@ -95,7 +114,9 @@ function createEventProjectionRouter(dbManager, commit, clientAccess) {
         const link = await scope(req, session);
         const query = { ...link, sourceEventId };
         const current = await collection.findOne(query, { session });
-        if (current && Object.entries(command).every(([field, value]) => current[field] === value)) {
+        const reminderOffsets = offsets ?? current?.reminderOffsets ?? [];
+        if (current && Object.entries(command).every(([field, value]) => current[field] === value) &&
+            JSON.stringify(current.reminderOffsets ?? []) === JSON.stringify(reminderOffsets)) {
           result = current;
           return false;
         }
@@ -105,7 +126,7 @@ function createEventProjectionRouter(dbManager, commit, clientAccess) {
         }
         if (!current && status === "CANCELLED") fail(404, "Shared date not found.");
         const change = {
-          ...command, sourceRevision: expectedRevision + 1, occurredAt: new Date().toISOString(),
+          ...command, reminderOffsets, sourceRevision: expectedRevision + 1, occurredAt: new Date().toISOString(),
         };
         result = { ...current, ...change };
         if (current) {
@@ -119,11 +140,14 @@ function createEventProjectionRouter(dbManager, commit, clientAccess) {
           };
           await collection.insertOne({ ...result }, { session });
         }
+        if (reminderOffsets.length || current?.reminderOffsets?.length) {
+          await syncPortfolioReminders(dbManager.getCollection("workflowTasks"), result, session);
+        }
         return result;
       }, event => ({
         firmId: event.firmId, actorId: event.userId, entityType: "PORTFOLIO_EVENT", entityId: event.eventId,
         action: event.status === "CANCELLED" ? "PORTFOLIO_EVENT_CANCELLED" : "PORTFOLIO_EVENT_PUBLISHED",
-        metadata: { clientId: event.wealthClientId, kind: event.kind, revision: event.sourceRevision },
+        metadata: { clientId: event.wealthClientId, kind: event.kind, revision: event.sourceRevision, reminderOffsets: event.reminderOffsets },
       }));
       const changed = await publish().catch(error => {
         if (error.code === 11000) return publish();

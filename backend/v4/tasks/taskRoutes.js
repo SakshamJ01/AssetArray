@@ -12,10 +12,15 @@ const { randomUUID } = require("node:crypto");
 const { enforceTenantScope, requirePermission } = require("../../auth/middleware");
 const { auditLogger } = require("../../audit/auditLogger");
 const { normalizeRole, ROLES } = require("../../auth/rbac");
+const { SOURCE: PORTFOLIO_DATE_SOURCE, generatedPrefix } = require("../../portfolios/portfolioReminders");
 
 // In-memory adapter for isolated route tests. The server injects MongoDB.
 const tasksStore = new Map();
 const taskKey = (firmId, taskId) => JSON.stringify([firmId, taskId]);
+
+function publicTask({ revision, reminderLinkId, reminderSourceCancelled, ...task }) {
+  return task;
+}
 
 function getStore() {
   return tasksStore;
@@ -110,7 +115,12 @@ function createTaskRouter(repository = memoryTaskRepository, access) {
       if (typeof taskId !== "string" || !taskId.trim() || taskId.length > 200) {
         return res.status(400).json({ error: "Invalid task ID" });
       }
-      if (taskId.startsWith("task_fu_")) return res.status(400).json({ error: "Reserved task ID" });
+      if (taskId.startsWith("task_fu_") || taskId.startsWith(generatedPrefix)) {
+        return res.status(400).json({ error: "Reserved task ID" });
+      }
+      if (typeof source !== "string" || source === PORTFOLIO_DATE_SOURCE) {
+        return res.status(400).json({ error: "Invalid or reserved task source" });
+      }
       const now = new Date().toISOString();
 
       const task = {
@@ -163,7 +173,7 @@ function createTaskRouter(repository = memoryTaskRepository, access) {
       }
       await access?.checkExisting(req, task);
 
-      return res.status(200).json(task);
+      return res.status(200).json(publicTask(task));
     } catch (err) {
       return res.status(err.status || 500).json({ error: err.message });
     }
@@ -200,6 +210,12 @@ function createTaskRouter(repository = memoryTaskRepository, access) {
       const auditEvents = [];
 
       if (status && status !== task.status) {
+        if (status === "OPEN" && task.source === PORTFOLIO_DATE_SOURCE && task.reminderSourceCancelled) {
+          return res.status(400).json({ error: "Re-enable the reminder through its shared portfolio date." });
+        }
+        if (status === "OPEN" && task.source === PORTFOLIO_DATE_SOURCE && task.status === "DONE") {
+          return res.status(400).json({ error: "A completed portfolio reminder stays in task history." });
+        }
         // State machine check
         const validTransitions = {
           OPEN: ["IN_PROGRESS", "SNOOZED", "BLOCKED", "CANCELLED", "DONE"],
@@ -279,13 +295,13 @@ function createTaskRouter(repository = memoryTaskRepository, access) {
           details: { clientId: task.clientId, editedFields },
         });
       }
-      if (!auditEvents.length) return res.status(200).json(task);
+      if (!auditEvents.length) return res.status(200).json(publicTask(task));
       task.updatedAt = now;
 
       if (!await repository.replace(task, revision, auditEvents)) {
         return res.status(409).json({ error: "Task changed. Reload it and retry." });
       }
-      return res.status(200).json(task);
+      return res.status(200).json(publicTask(task));
     } catch (err) {
       return res.status(err.status || 500).json({ error: err.message });
     }

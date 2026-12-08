@@ -2,11 +2,11 @@ import React, { useEffect, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import type { AppTheme } from "../theme";
 import type { PortfolioHolding } from "../types/wealth";
-import { previewPortfolioDates } from "../services/portfolioEventProjection";
-import type { EventSharingChange, EventSharingSnapshot } from "../services/portfolioEventProjection";
+import { portfolioReminderOptions, previewPortfolioDates } from "../services/portfolioEventProjection";
+import type { PortfolioDateCommand, EventSharingSnapshot } from "../services/portfolioEventProjection";
 
 export type PortfolioDateRequest = (
-  signal: AbortSignal, linkId: string, change?: EventSharingChange,
+  signal: AbortSignal, linkId: string, change?: PortfolioDateCommand,
 ) => Promise<EventSharingSnapshot | void>;
 
 function dateLabel(kind: "MATURITY" | "COUPON_DUE") {
@@ -25,13 +25,14 @@ export function PortfolioDateSharing({ linkId, holdings, request, theme, styles 
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [cancelId, setCancelId] = useState<string>();
+  const [reminderDraft, setReminderDraft] = useState<{ eventId: string; offsets: number[] }>();
   const active = useRef<AbortController | null>(null);
   useEffect(() => () => {
     active.current?.abort();
     active.current = null;
   }, []);
 
-  async function refresh(change?: EventSharingChange) {
+  async function refresh(change?: PortfolioDateCommand) {
     if (active.current) return;
     const controller = new AbortController();
     active.current = controller;
@@ -39,12 +40,16 @@ export function PortfolioDateSharing({ linkId, holdings, request, theme, styles 
     setPending(true);
     setError("");
     setNotice("");
+    if (!change) setReminderDraft(undefined);
     try {
       if (change) {
         await request(controller.signal, linkId, change);
         if (controller.signal.aborted) return;
-        setNotice(change.status === "CANCELLED" ? "Date sharing stopped." : "Verified date shared.");
+        setNotice("completeTaskId" in change ? "Reminder marked complete." :
+          change.status === "CANCELLED" ? "Date sharing stopped." :
+          change.reminderOffsets !== undefined ? "Reminder settings saved." : "Verified date shared.");
         setCancelId(undefined);
+        setReminderDraft(undefined);
       }
       const next = await request(controller.signal, linkId);
       if (!controller.signal.aborted && next) setSnapshot(next);
@@ -65,6 +70,7 @@ export function PortfolioDateSharing({ linkId, holdings, request, theme, styles 
   const candidates = snapshot ? previewPortfolioDates(linkId, holdings) : [];
   const published = new Map(snapshot?.events.map(event => [event.sourceEventId, event]));
   const labels = new Map(candidates.map(candidate => [candidate.event.sourceEventId, candidate.label]));
+  const sourceEvents = new Map(snapshot?.events.map(event => [event.eventId, event]));
   const muted = { color: theme.colors.textMuted, fontSize: 13 };
   const primary = { color: theme.colors.textPrimary };
 
@@ -104,6 +110,44 @@ export function PortfolioDateSharing({ linkId, holdings, request, theme, styles 
               <Text style={muted}>{event.dateTimezone} · Verified on {event.sourceVerifiedOn}</Text>
               <Text style={muted}>Last shared {event.occurredAt.slice(0, 10)} UTC</Text>
               <Text style={muted}>{labels.get(event.sourceEventId) ?? "The verified date is no longer available on this device."}</Text>
+              {snapshot.canPublish && snapshot.canManageReminders ? (
+                reminderDraft?.eventId === event.eventId ? (
+                  <View style={{ gap: 4, paddingVertical: 6 }}>
+                    <Text style={muted}>Choose when follow-up tasks are due in the event’s calendar time zone.</Text>
+                    {portfolioReminderOptions.map(offset => {
+                      const checked = reminderDraft.offsets.includes(offset);
+                      const label = offset === 0 ? "On the event date" : `${offset} day${offset === 1 ? "" : "s"} before`;
+                      return (
+                        <Pressable key={offset} accessibilityRole="checkbox" accessibilityState={{ checked, disabled: pending }}
+                          accessibilityLabel={label} disabled={pending} style={styles.linkButton} onPress={() => setReminderDraft({
+                            eventId: event.eventId,
+                            offsets: checked ? reminderDraft.offsets.filter(value => value !== offset) : [...reminderDraft.offsets, offset],
+                          })}>
+                          <Text style={styles.linkButtonText}>{checked ? "☑ " : "☐ "}{label}</Text>
+                        </Pressable>
+                      );
+                    })}
+                    <Pressable accessibilityRole="button" disabled={pending} style={styles.linkButton}
+                      onPress={() => void refresh({
+                        sourceEventId: event.sourceEventId, instrumentRef: event.instrumentRef, kind: event.kind,
+                        eventDate: event.eventDate, dateTimezone: event.dateTimezone, sourceVerifiedOn: event.sourceVerifiedOn,
+                        status: "CONFIRMED", expectedRevision: event.sourceRevision, sharingConfirmed: true,
+                        reminderOffsets: reminderDraft.offsets,
+                      })}>
+                      <Text style={styles.linkButtonText}>Save reminder settings</Text>
+                    </Pressable>
+                    <Pressable accessibilityRole="button" disabled={pending} style={styles.linkButton}
+                      onPress={() => setReminderDraft(undefined)}>
+                      <Text style={styles.linkButtonText}>Cancel reminder edits</Text>
+                    </Pressable>
+                  </View>
+                ) : (
+                  <Pressable accessibilityRole="button" disabled={pending} style={styles.linkButton}
+                    onPress={() => setReminderDraft({ eventId: event.eventId, offsets: event.reminderOffsets })}>
+                    <Text style={styles.linkButtonText}>Set reminders for {event.eventDate}</Text>
+                  </Pressable>
+                )
+              ) : null}
               {snapshot.canPublish ? (
                 <Pressable accessibilityRole="button" disabled={pending} style={styles.linkButton}
                   onPress={() => cancelId === event.sourceEventId ? void refresh({
@@ -115,6 +159,22 @@ export function PortfolioDateSharing({ linkId, holdings, request, theme, styles 
               ) : null}
             </View>
           ))}
+          {snapshot.reminders.length ? <Text style={primary}>Portfolio reminders</Text> : null}
+          {snapshot.reminders.map(task => {
+            const event = sourceEvents.get(task.sourceEntityId);
+            return (
+              <View key={task.taskId} style={{ gap: 4 }}>
+                <Text style={primary}>{event ? dateLabel(event.kind) : "Portfolio follow-up"} · Due {task.dueAt}</Text>
+                <Text style={muted}>{task.status === "DONE" ? "Completed" : task.status.replace("_", " ").toLowerCase()}</Text>
+                {task.canComplete ? (
+                  <Pressable accessibilityRole="button" disabled={pending} style={styles.linkButton}
+                    onPress={() => void refresh({ completeTaskId: task.taskId })}>
+                    <Text style={styles.linkButtonText}>Complete reminder due {task.dueAt}</Text>
+                  </Pressable>
+                ) : null}
+              </View>
+            );
+          })}
         </>
       ) : null}
     </View>

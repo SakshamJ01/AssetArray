@@ -6,7 +6,7 @@ function createTaskRepository(getCollection, commit) {
     sortField: "createdAt",
     versionField: "revision",
     initialVersion: 0,
-    listProjection: { _id: 0, revision: 0 },
+    listProjection: { _id: 0, revision: 0, reminderLinkId: 0, reminderSourceCancelled: 0 },
     commit,
   });
 }

@@ -37,7 +37,7 @@ describe("Backend endpoint credential boundary", () => {
       expect(fetchMock).not.toHaveBeenCalled();
     } finally {
       global.fetch = originalFetch;
-      if (previousNodeEnv === undefined) delete process.env.NODE_ENV;
+      if (previousNodeEnv === undefined) Reflect.deleteProperty(process.env, "NODE_ENV");
       else process.env.NODE_ENV = previousNodeEnv;
     }
   });

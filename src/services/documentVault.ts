@@ -1,8 +1,8 @@
 import { Buffer } from "buffer";
-import { storageService } from "../platform/storage";
+import { vaultRecordStorage } from "../platform/storage/vaultRecordStorage";
 import { openQuarantine, sealQuarantine } from "../platform/storage/quarantineCipher";
 import type { DocumentCategory, FiduciaryDocument } from "../types/wealth";
-import { scopedCacheKey } from "./accountCache";
+import { OFFLINE_CACHE_SCOPE, scopedCacheKey } from "./accountCache";
 import { newPinSalt } from "./pinCrypto";
 
 export const MAX_VAULT_PDF_BYTES = 1024 * 1024;
@@ -11,7 +11,9 @@ const prefix = "AV1.";
 const fileCategories = new Set<DocumentCategory>(["statement", "tax", "legal", "ips", "general"]);
 
 export function documentVaultKey(scope: string, clientId: string) {
-  if (!scope.trim() || !clientId.trim()) throw new Error("Sign in and select a client to open the vault.");
+  if (!scope.trim() || scope === OFFLINE_CACHE_SCOPE || !clientId.trim()) {
+    throw new Error("Sign in and select a client to open the vault.");
+  }
   return `${scopedCacheKey("asset_array_document_vault", scope)}:client:${encodeURIComponent(clientId)}`;
 }
 
@@ -31,7 +33,7 @@ export function vaultPdfBytes(record: FiduciaryDocument): Uint8Array<ArrayBuffer
 }
 
 async function readVault(key: string, clientId: string) {
-  const source = await storageService.getItem(key);
+  const source = await vaultRecordStorage.getItem(key);
   if (source === null) return { source, documents: [] as FiduciaryDocument[] };
   if (!source.startsWith(prefix)) throw new Error("The saved vault requires recovery.");
   const documents: unknown = JSON.parse(await openQuarantine(key, source.slice(prefix.length)));
@@ -56,9 +58,9 @@ async function updateVault(scope: string, clientId: string, change: (documents: 
     const serialized = JSON.stringify(updated);
     const sealed = prefix + await sealQuarantine(key, serialized);
     if (sealed.length > MAX_VAULT_RECORD_BYTES) throw new Error("This client vault is full. Download and remove a file before adding another.");
-    if (await storageService.getItem(key) !== source) throw new Error("The vault changed in another window. Retry the operation.");
-    await storageService.setItem(key, sealed);
-    if (await storageService.getItem(key) !== sealed) throw new Error("Local storage did not confirm the vault change.");
+    if (await vaultRecordStorage.getItem(key) !== source) throw new Error("The vault changed in another window. Retry the operation.");
+    await vaultRecordStorage.setItem(key, sealed);
+    if (await vaultRecordStorage.getItem(key) !== sealed) throw new Error("Local storage did not confirm the vault change.");
     return updated;
   }
   if (typeof navigator !== "undefined" && navigator.locks) return navigator.locks.request(key, write);

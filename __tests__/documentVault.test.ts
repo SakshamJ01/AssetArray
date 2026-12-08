@@ -56,6 +56,7 @@ test("vault stores encrypted PDF bytes by account and client, with no legacy bor
 });
 
 test("invalid, unsupported, and failed uploads do not produce stored records", async () => {
+  await expect(saveVaultPdf({ ...record, scope: "offline-v2" })).rejects.toThrow(/Sign in/);
   await expect(saveVaultPdf({ ...record, bytes: Buffer.from("<html>not a PDF</html>") })).rejects.toThrow("valid PDF");
   await expect(saveVaultPdf({ ...record, category: "kyc" })).rejects.toThrow("available document category");
   jest.mocked(AsyncStorage.setItem).mockRejectedValueOnce(new Error("Quota exceeded"));

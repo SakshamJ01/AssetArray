@@ -1,9 +1,11 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import type { AppTheme } from "../../theme";
 import type { Client, DocumentCategory, FiduciaryDocument } from "../../types/wealth";
 import { useDocumentVault } from "../../hooks/useDocumentVault";
 import { MAX_VAULT_PDF_BYTES, removeVaultPdf, saveVaultPdf, vaultPdfBytes } from "../../services/documentVault";
+import { exportVaultPdf, pickNativeVaultPdf } from "../../platform/storage/vaultFileTransfer";
+import type { VaultPdfSelection } from "../../platform/storage/vaultFileTransfer";
 import { ConfirmModal } from "./ConfirmModal";
 
 type VaultProps = {
@@ -30,7 +32,7 @@ export function DocumentVaultModal(props: VaultProps) {
 function VaultContent({ onClose, theme, client, clients, scope, canWrite, onSelectClient, onOpenStatementImport, isDesktop }: VaultProps) {
   const { documents, showingSamples, loading, error, setStored, reload } = useDocumentVault(scope, client?.id);
   const [openForm, setOpenForm] = useState(false);
-  const [file, setFile] = useState<File | null>(null);
+  const [file, setFile] = useState<VaultPdfSelection | null>(null);
   const [title, setTitle] = useState("");
   const [category, setCategory] = useState<DocumentCategory>("general");
   const [notes, setNotes] = useState("");
@@ -39,9 +41,21 @@ function VaultContent({ onClose, theme, client, clients, scope, canWrite, onSele
   const [feedback, setFeedback] = useState("");
   const [busy, setBusy] = useState(false);
   const [removing, setRemoving] = useState<FiduciaryDocument | null>(null);
+  const [exporting, setExporting] = useState<FiduciaryDocument | null>(null);
+  const lifetime = useRef<AbortController | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    lifetime.current = controller;
+    return () => {
+      controller.abort();
+      lifetime.current = null;
+    };
+  }, []);
   const filtered = useMemo(() => documents.filter(record =>
     record.name.toLowerCase().includes(filter.trim().toLowerCase())), [documents, filter]);
   const web = Platform.OS === "web";
+  const native = Platform.OS === "ios" || Platform.OS === "android";
+  const filesSupported = web || native;
   const text = { color: theme.colors.textPrimary };
   const muted = { color: theme.colors.textSecondary };
   const input = [styles.input, text, { borderColor: theme.colors.border }];
@@ -49,15 +63,19 @@ function VaultContent({ onClose, theme, client, clients, scope, canWrite, onSele
   const disabled = !!error || busy || loading;
 
   async function save() {
-    if (!client || !file || !canWrite || disabled) return;
+    const signal = lifetime.current?.signal;
+    if (!client || !file || !canWrite || disabled || !signal || signal.aborted) return;
     setBusy(true);
     setFeedback("");
     try {
       if (file.size > MAX_VAULT_PDF_BYTES) throw new Error("Choose a PDF of up to 1 MB.");
+      const bytes = await file.read();
+      if (signal.aborted) return;
       const result = await saveVaultPdf({
         scope, clientId: client.id, name: title || file.name, category, notes,
-        bytes: new Uint8Array(await file.arrayBuffer()),
+        bytes,
       });
+      if (signal.aborted) return;
       setStored(result);
       setFile(null);
       setOpenForm(false);
@@ -65,25 +83,39 @@ function VaultContent({ onClose, theme, client, clients, scope, canWrite, onSele
       setNotes("");
       setFeedback("PDF saved on this device.");
     } catch (cause) {
-      setFeedback(cause instanceof Error ? cause.message : "The PDF could not be saved.");
+      if (!signal.aborted) setFeedback(cause instanceof Error ? cause.message : "The PDF could not be saved.");
     } finally {
-      setBusy(false);
+      if (!signal.aborted) setBusy(false);
     }
   }
 
-  function download(record: FiduciaryDocument) {
+  async function pick() {
+    const signal = lifetime.current?.signal;
+    if (!client || !canWrite || disabled || !signal || signal.aborted) return;
+    setBusy(true);
+    setFeedback("");
     try {
-      const bytes = vaultPdfBytes(record);
-      const href = URL.createObjectURL(new Blob([bytes], { type: "application/pdf" }));
-      const link = document.createElement("a");
-      link.href = href;
-      link.download = record.name.replace(/[\\/:*?"<>|\u0000-\u001f]/g, "_").replace(/\.pdf$/i, "") + ".pdf";
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      setTimeout(() => URL.revokeObjectURL(href), 1000);
+      const selected = await pickNativeVaultPdf(MAX_VAULT_PDF_BYTES, signal);
+      if (selected && !signal.aborted) setFile(selected);
+    } catch (cause) {
+      if (!signal.aborted) setFeedback(cause instanceof Error ? cause.message : "The PDF could not be opened.");
+    } finally {
+      if (!signal.aborted) setBusy(false);
+    }
+  }
+
+  async function download(record: FiduciaryDocument) {
+    const signal = lifetime.current?.signal;
+    if (disabled || !client || record.clientId !== client.id || !signal || signal.aborted) return;
+    setExporting(null);
+    setBusy(true);
+    setFeedback("");
+    try {
+      await exportVaultPdf(record.name, vaultPdfBytes(record), signal);
     } catch {
-      setFeedback("The saved PDF could not be downloaded.");
+      if (!signal.aborted) setFeedback("The saved PDF could not be exported.");
+    } finally {
+      if (!signal.aborted) setBusy(false);
     }
   }
 
@@ -111,7 +143,7 @@ function VaultContent({ onClose, theme, client, clients, scope, canWrite, onSele
               </Pressable>
             </View>
             <ScrollView contentContainerStyle={styles.content}>
-              <Text style={muted}>PDFs are encrypted in this browser and stay on this device. Keep source copies in your approved document system.</Text>
+              <Text style={muted}>Vault PDFs are encrypted on this device. Keep source copies in your approved document system.</Text>
               {client ? <Text style={text}>{client.name}</Text> : null}
               {clients.length ? (
                 <>
@@ -128,8 +160,11 @@ function VaultContent({ onClose, theme, client, clients, scope, canWrite, onSele
                 </>
               ) : <Text style={muted}>Add a client before opening the vault.</Text>}
               <View style={styles.row}>
-                {web && canWrite && client ? (
-                  <Pressable accessibilityRole="button" onPress={() => setOpenForm(!openForm)} disabled={disabled} style={action}>
+                {filesSupported && canWrite && client ? (
+                  <Pressable accessibilityRole="button" onPress={() => {
+                    if (openForm) { setFile(null); setTitle(""); setNotes(""); }
+                    setOpenForm(!openForm);
+                  }} disabled={disabled} style={action}>
                     <Text style={text}>{openForm ? "Cancel PDF upload" : "Add PDF"}</Text>
                   </Pressable>
                 ) : null}
@@ -137,7 +172,7 @@ function VaultContent({ onClose, theme, client, clients, scope, canWrite, onSele
                   <Text style={text}>Open statement importer</Text>
                 </Pressable>
               </View>
-              {!web ? <Text style={muted}>Open Asset Array in a browser to add or download PDFs.</Text> : null}
+              {!filesSupported ? <Text style={muted}>This device cannot add or export PDFs.</Text> : null}
               {feedback ? <Text accessibilityRole="alert" style={text}>{feedback}</Text> : null}
               {error ? (
                 <View style={styles.row}>
@@ -145,11 +180,20 @@ function VaultContent({ onClose, theme, client, clients, scope, canWrite, onSele
                   <Pressable accessibilityRole="button" onPress={reload} style={action}><Text style={text}>Retry vault</Text></Pressable>
                 </View>
               ) : null}
-              {openForm && web ? (
+              {openForm && filesSupported ? (
                 <View style={styles.content}>
                   <Text style={muted}>PDF only, up to 1 MB. Use the approved identity-document system for KYC files.</Text>
-                  {React.createElement("input", { type: "file", accept: "application/pdf,.pdf", disabled: busy, "aria-label": "Choose PDF",
-                    onChange: (event: React.ChangeEvent<HTMLInputElement>) => setFile(event.target.files?.[0] ?? null) })}
+                  {web ? React.createElement("input", { type: "file", accept: "application/pdf,.pdf", disabled: busy, "aria-label": "Choose PDF",
+                    onChange: (event: React.ChangeEvent<HTMLInputElement>) => {
+                      const selected = event.target.files?.[0];
+                      setFile(selected ? { name: selected.name, size: selected.size,
+                        read: async () => new Uint8Array(await selected.arrayBuffer()) } : null);
+                    } }) : (
+                    <Pressable accessibilityRole="button" disabled={disabled} onPress={() => void pick()} style={action}>
+                      <Text style={text}>{file ? "Choose a different PDF" : "Choose PDF"}</Text>
+                    </Pressable>
+                  )}
+                  {file && native ? <Text style={muted}>{file.name}</Text> : null}
                   <TextInput accessibilityLabel="Document title" placeholder="Document title" placeholderTextColor={theme.colors.textSecondary}
                     maxLength={250} value={title} onChangeText={setTitle} style={input} />
                   <View style={styles.row}>
@@ -180,9 +224,11 @@ function VaultContent({ onClose, theme, client, clients, scope, canWrite, onSele
                         <Text style={muted}>{showingSamples ? "Sample reference" : record.fileSizeFormatted + " · Stored on this device"}</Text>
                         {record.notes ? <Text style={muted}>{record.notes}</Text> : null}
                       </View>
-                      {web && record.contentBase64 ? (
+                      {filesSupported && record.contentBase64 ? (
                         <>
-                          <Pressable accessibilityRole="button" onPress={() => download(record)} style={action}><Text style={text}>Download PDF</Text></Pressable>
+                          <Pressable accessibilityRole="button" disabled={busy} onPress={() => web ? void download(record) : setExporting(record)} style={action}>
+                            <Text style={text}>{web ? "Download PDF" : "Export PDF"}</Text>
+                          </Pressable>
                           {canWrite ? <Pressable accessibilityRole="button" disabled={busy} onPress={() => setRemoving(record)} style={action}>
                             <Text style={text}>Delete PDF</Text>
                           </Pressable> : null}
@@ -199,6 +245,9 @@ function VaultContent({ onClose, theme, client, clients, scope, canWrite, onSele
       <ConfirmModal visible={removing !== null} theme={theme} isDesktop={isDesktop} title="Delete this PDF?"
         message="This removes the encrypted local copy from this device." confirmLabel="Delete"
         onCancel={() => setRemoving(null)} onConfirm={confirmRemove} />
+      <ConfirmModal visible={exporting !== null} theme={theme} isDesktop={isDesktop} title="Export this PDF?"
+        message="The device export sheet opens an unencrypted copy. Choose an approved destination." confirmLabel="Open export sheet"
+        onCancel={() => setExporting(null)} onConfirm={() => { if (exporting) void download(exporting); }} />
     </>
   );
 }

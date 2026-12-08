@@ -69,10 +69,12 @@ jobs:
       - name: Start Isolated MongoDB Replica Set
         run: docker run --detach --name assetarray-ci-mongo --publish 127.0.0.1:27017:27017 mongo:8.0 --replSet assetarray-ci
 
-      - name: Verify Release Revision and Durable Writes
+      - name: Verify Release Revision, Durable Writes, and Database Recovery
         run: node scripts/smoke-release.js "$GITHUB_SHA"
         env:
           ASSETARRAY_VERIFY_NEGATIVES: '1'
+          ASSETARRAY_VERIFY_RECOVERY: '1'
+          ASSETARRAY_MONGO_TOOLS_CONTAINER: assetarray-ci-mongo
 
       - name: Upload Verified Release Manifest
         uses: actions/upload-artifact@v4

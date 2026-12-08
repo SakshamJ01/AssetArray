@@ -1,5 +1,5 @@
 const assert = require("node:assert/strict");
-const { spawn, spawnSync } = require("node:child_process");
+const { execFileSync, spawn, spawnSync } = require("node:child_process");
 const { randomBytes, randomUUID } = require("node:crypto");
 const fs = require("node:fs");
 const { createServer, request: proxyHttpRequest } = require("node:http");
@@ -9,11 +9,13 @@ const { MongoClient } = require("../backend/node_modules/mongodb");
 const { normalizeCommit } = require("../backend/releaseMetadata");
 const { verifyDeployedRelease } = require("./verify-deployed-release");
 const { verifyAuth, verifyProxyFirst, verifyProxySecond } = require("./verify-staging");
+const { restoreSmokeSnapshot } = require("./smoke-mongo-recovery");
 
 const expected = normalizeCommit(process.argv[2]);
 const address = process.env.ASSETARRAY_TEST_MONGO || "127.0.0.1:27017";
 const dist = path.resolve(__dirname, "../dist");
 const temporaryDb = "assetarray_release_" + randomUUID().replaceAll("-", "");
+const recoveryDb = temporaryDb + "_recovered";
 
 async function waitFor(description, probe) {
   for (let attempt = 0; attempt < 70; attempt++) {
@@ -42,25 +44,34 @@ async function stop(child) {
   }
 }
 
-async function main() {
-  assert.ok(expected, "Supply the complete expected release commit SHA.");
-  assert.match(address, /^127\.0\.0\.1:\d{1,5}$/, "The smoke check requires an isolated loopback MongoDB instance.");
-  const verifyMismatches = process.env.ASSETARRAY_VERIFY_NEGATIVES === "1";
-  const direct = new MongoClient(`mongodb://${address}/?directConnection=true`, { serverSelectionTimeoutMS: 1000 });
-  let mongo;
-  let backend;
-  let secondBackend;
-  const proxies = [];
-  const portReservation = createServer();
-  const web = createServer((req, res) => {
+function serveWeb(directory) {
+  return createServer((req, res) => {
     const url = req.url === "/" ? "/index.html" : req.url;
     if (url !== "/index.html" && url !== "/release.json" && !/^\/_expo\/static\/js\/web\/[A-Za-z0-9_.-]+\.js$/.test(url)) {
       return res.writeHead(404).end();
     }
     const type = url.endsWith(".json") ? "application/json" : url.endsWith(".js") ? "application/javascript" : "text/html";
     res.setHeader("content-type", type);
-    fs.createReadStream(path.join(dist, url.slice(1))).on("error", () => res.writeHead(404).end()).pipe(res);
+    fs.createReadStream(path.join(directory, url.slice(1))).on("error", () => res.writeHead(404).end()).pipe(res);
   });
+}
+
+async function main() {
+  assert.ok(expected, "Supply the complete expected release commit SHA.");
+  assert.match(address, /^127\.0\.0\.1:\d{1,5}$/, "The smoke check requires an isolated loopback MongoDB instance.");
+  const verifyMismatches = process.env.ASSETARRAY_VERIFY_NEGATIVES === "1";
+  const verifyRecovery = process.env.ASSETARRAY_VERIFY_RECOVERY === "1";
+  const rollbackCheckout = process.env.ASSETARRAY_ROLLBACK_CHECKOUT;
+  assert.ok(!rollbackCheckout || verifyRecovery, "Enable database recovery to use a rollback checkout.");
+  const direct = new MongoClient(`mongodb://${address}/?directConnection=true`, { serverSelectionTimeoutMS: 1000 });
+  let mongo;
+  let backend;
+  let secondBackend;
+  let recoveredBackend;
+  let rollbackWeb;
+  const proxies = [];
+  const portReservation = createServer();
+  const web = serveWeb(dist);
   try {
     const admin = direct.db("admin");
     await waitFor("the MongoDB socket", () => direct.connect());
@@ -100,8 +111,10 @@ async function main() {
       method, headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
       body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(4000),
     });
-    async function start(port = backendPort) {
-      const instance = spawn(process.execPath, [backendFile], { env: { ...env, PORT: String(port) }, stdio: "inherit", windowsHide: true });
+    async function start(port = backendPort, overrides = {}, file = backendFile) {
+      const instance = spawn(process.execPath, [file], {
+        env: { ...env, ...overrides, PORT: String(port) }, stdio: "inherit", windowsHide: true,
+      });
       try {
         await waitFor("backend readiness", async () => (await fetch(`http://127.0.0.1:${port}/api/ready`)).ok);
         return instance;
@@ -119,7 +132,7 @@ async function main() {
     assert.equal((await request("/api/v4/tasks")).status, 401);
     const loginResponse = await request("/api/auth/login", "POST", { username: env.ADMIN_USERNAME, password });
     assert.equal(loginResponse.status, 200);
-    const { accessToken, user } = await loginResponse.json();
+    const { accessToken, refreshToken, user } = await loginResponse.json();
     const client = await request("/api/v4/clients", "POST", { name: "Synthetic release smoke client" }, accessToken);
     assert.equal(client.status, 201);
     const { client: { id: clientId, version: clientVersion } } = await client.json();
@@ -390,14 +403,84 @@ async function main() {
     assert.equal(auditVerification.status, 200);
     assert.equal((await auditVerification.json()).status, "VERIFIED");
     await verifyDeployedRelease(frontend, api, expected);
+    if (verifyRecovery) {
+      const restored = mongo.db(recoveryDb);
+      const sourceTask = await testDb.collection("workflow_tasks").findOne({ taskId });
+      assert.ok(sourceTask, "The backup fixture task must exist in the source.");
+      const sourceAudit = await testDb.collection("audit_events").find({ firmId: user.firmId }).sort({ sequence: 1 }).toArray();
+      let subsequentTaskId;
+      await stop(secondBackend);
+      await stop(backend);
+      await restoreSmokeSnapshot({
+        source: testDb, recovered: restored, address, container: process.env.ASSETARRAY_MONGO_TOOLS_CONTAINER,
+        afterSnapshot: async () => {
+          backend = await start();
+          const after = await request("/api/v4/tasks", "POST", { title: "Synthetic task after snapshot", clientId }, accessToken);
+          assert.equal(after.status, 201);
+          subsequentTaskId = (await after.json()).taskId;
+          await stop(backend);
+        },
+      });
+      assert.ok(subsequentTaskId);
+      assert.ok(await testDb.collection("workflow_tasks").findOne({ taskId: subsequentTaskId }));
+      assert.equal(await restored.collection("workflow_tasks").findOne({ taskId: subsequentTaskId }), null);
+      assert.deepEqual(await restored.collection("workflow_tasks").findOne({ taskId }), sourceTask);
+      assert.deepEqual(await restored.collection("portfolios").findOne({ id: portfolioId }), replaced);
+      assert.deepEqual(await restored.collection("audit_events").find({ firmId: user.firmId }).sort({ sequence: 1 }).toArray(), sourceAudit);
+      assert.ok((await restored.collection("portfolios").indexes())
+        .some(index => index.unique === true && index.key.firmId === 1 && index.key.id === 1));
+
+      // A restored session record can predate revocation. Recovery uses new signing keys and requires fresh sign-in.
+      const restoredEnv = { MONGO_DB_NAME: recoveryDb, TOKEN_SECRET: secret(), REFRESH_SECRET: secret() };
+      let restoredFrontend = frontend;
+      let restoredFile = backendFile;
+      let restoredCommit = expected;
+      if (rollbackCheckout) {
+        assert.ok(path.isAbsolute(rollbackCheckout), "Use an absolute path for the rollback checkout.");
+        const git = args => execFileSync("git", ["-C", rollbackCheckout, ...args], { encoding: "utf8", timeout: 5000 }).trim();
+        restoredCommit = normalizeCommit(git(["rev-parse", "HEAD"]));
+        assert.ok(restoredCommit && restoredCommit !== expected, "Build a different verified commit for rollback.");
+        assert.equal(git(["status", "--porcelain"]), "", "The rollback checkout must be clean.");
+        restoredFile = path.join(rollbackCheckout, "backend", "server.js");
+        rollbackWeb = serveWeb(path.join(rollbackCheckout, "dist"));
+        restoredFrontend = `http://127.0.0.1:${await openServer(rollbackWeb)}`;
+      }
+      recoveredBackend = await start(backendPort, {
+        ...restoredEnv, ASSETARRAY_RELEASE_COMMIT: restoredCommit, CORS_ORIGIN: restoredFrontend,
+      }, restoredFile);
+      await verifyDeployedRelease(restoredFrontend, api, restoredCommit);
+      assert.equal((await request("/api/v4/tasks/" + taskId, "GET", undefined, accessToken)).status, 401);
+      const oldRefresh = await request("/api/auth/refresh", "POST", { refreshToken, requestId: secret() });
+      assert.equal(oldRefresh.status, 401, "A restored session must not accept the pre-recovery refresh token.");
+      const newLogin = await request("/api/auth/login", "POST", { username: env.ADMIN_USERNAME, password });
+      assert.equal(newLogin.status, 200);
+      const restoredToken = (await newLogin.json()).accessToken;
+      const readTask = await request("/api/v4/tasks/" + taskId, "GET", undefined, restoredToken);
+      assert.equal(readTask.status, 200);
+      assert.equal((await readTask.json()).title, "Synthetic release smoke task");
+      assert.equal((await request("/api/v4/tasks/" + subsequentTaskId, "GET", undefined, restoredToken)).status, 404);
+      const restoredAudit = await request("/api/v4/audit/verify", "GET", undefined, restoredToken);
+      assert.equal(restoredAudit.status, 200);
+      assert.equal((await restoredAudit.json()).status, "VERIFIED");
+      const recoveredWrite = await request("/api/v4/tasks", "POST", { title: "Synthetic recovery write", clientId }, restoredToken);
+      assert.equal(recoveredWrite.status, 201);
+      const recoveredTaskId = (await recoveredWrite.json()).taskId;
+      assert.equal(await testDb.collection("workflow_tasks").findOne({ taskId: recoveredTaskId }), null);
+      const recoveredAudit = await request("/api/v4/audit/verify", "GET", undefined, restoredToken);
+      assert.equal((await recoveredAudit.json()).status, "VERIFIED");
+      console.log(`Database recovery passed for ${restoredCommit}: archived records and indexes, isolated writes, fresh sign-in, and audit continuity.`);
+    }
     console.log("Release smoke passed: web hashes, matching revision, readiness, authentication, audited task, identity migration, portfolio dates, checkpoint, and restart persistence.");
   } finally {
     await stop(backend);
     await stop(secondBackend);
+    await stop(recoveredBackend);
     await Promise.all(proxies.map(closeServer));
     await closeServer(web);
+    if (rollbackWeb) await closeServer(rollbackWeb);
     await closeServer(portReservation);
     if (mongo) {
+      if (verifyRecovery) await mongo.db(recoveryDb).dropDatabase();
       await mongo.db(temporaryDb).dropDatabase();
       await mongo.close();
     }

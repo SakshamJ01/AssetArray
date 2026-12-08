@@ -34,6 +34,7 @@ class MockCollection {
         });
       }
       for (const key of Object.keys(query)) {
+        if (query[key] === null && doc[key] == null) continue;
         if (doc[key] !== query[key]) return false;
       }
       return true;
@@ -57,9 +58,7 @@ class MockCollection {
 
   async updateOne(filter: any, update: any) {
     const target = this.data.find((doc: any) => {
-      if (filter._id && doc._id === filter._id) return true;
-      if (filter.id && doc.id === filter.id) return true;
-      return false;
+      return Object.entries(filter).every(([key, value]) => value === null ? doc[key] == null : doc[key] === value);
     });
 
     if (target && update.$set) {
@@ -152,5 +151,22 @@ describe("V4 IDEMPOTENT DATA MIGRATION SUITE", () => {
     expect(secondReport.activitiesMigrated).toBe(0);
     expect(secondReport.decisionsMigrated).toBe(0);
     expect(secondReport.errors).toEqual([]);
+  });
+
+  test("unscoped records follow a verified owner and ambiguous records remain intact", async () => {
+    const db = new MockDb();
+    await db.collection("firms").insertOne({ id: "custom_firm" });
+    await db.collection("advisor_tasks").insertOne({ _id: "outside", userId: "usr-3", id: "second-task" });
+    await db.collection("advisor_decisions").insertOne({ _id: "unknown", userId: "missing", id: "unresolved" });
+    await db.collection("encrypted_sync_blobs").insertOne({ _id: "pin", ownerId: "legacy-pin", ciphertext: "legacy" });
+    await db.collection("encrypted_sync_blobs").insertOne({ _id: "scoped", ownerId: "usr-1", firmId: DEFAULT_FIRM_ID, ciphertext: "current" });
+    const report = await MigrationService.runMigration(db);
+    expect(report.errors).toEqual([]);
+    expect(report.recordsPendingOwnershipReview).toBe(3);
+    expect((await db.collection("advisor_tasks").findOne({ _id: "outside" })).firmId).toBe("custom_firm");
+    expect(await db.collection("advisor_decisions").findOne({ _id: "unknown" })).not.toHaveProperty("firmId");
+    expect(await db.collection("encrypted_sync_blobs").findOne({ _id: "pin" })).toEqual({ _id: "pin", ownerId: "legacy-pin", ciphertext: "legacy" });
+    expect((await db.collection("encrypted_sync_blobs").findOne({ _id: "scoped" })).ciphertext).toBe("current");
+    expect(await db.collection("encrypted_sync_blobs").findOne({ _id: "s1" })).not.toHaveProperty("firmId");
   });
 });

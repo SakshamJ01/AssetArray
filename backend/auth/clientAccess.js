@@ -31,7 +31,7 @@ function createClientAccess(dbManager) {
     const firmId = req.tenant.firmId;
     const client = await collection("clients").findOne(
       { firmId, id: clientId, ...clientAccessFilter(req) },
-      { session, projection: { id: 1, householdId: 1, assignedUserIds: 1, _id: 0 } },
+      { session, projection: { id: 1, name: 1, householdId: 1, assignedUserIds: 1, _id: 0 } },
     );
     if (!client) throw missingClient();
     if (links.householdId != null && (!validResourceId(links.householdId) ||
@@ -52,10 +52,14 @@ function createClientAccess(dbManager) {
       await check(req, filters.clientId);
       return filters;
     }
+    return { ...filters, clientId: { $in: await listClientIds(req) } };
+  }
+
+  async function listClientIds(req, session) {
     const clients = await collection("clients").find(
-      { firmId: req.tenant.firmId, ...clientAccessFilter(req) }, { projection: { id: 1, _id: 0 } },
+      { firmId: req.tenant.firmId, ...clientAccessFilter(req) }, { session, projection: { id: 1, _id: 0 } },
     ).toArray();
-    return { ...filters, clientId: { $in: clients.map(client => client.id).filter(validResourceId) } };
+    return clients.map(client => client.id).filter(validResourceId);
   }
 
   async function checkTaskAssignee(req, client, userId) {
@@ -121,7 +125,7 @@ function createClientAccess(dbManager) {
     if (matched !== members.length) throw Object.assign(new Error("Invalid household members."), { status: 400 });
   }
 
-  return { check, checkExisting, scopeFilters, checkTaskAssignee, filterHouseholds, validateHouseholdMembers };
+  return { check, checkExisting, scopeFilters, listClientIds, checkTaskAssignee, filterHouseholds, validateHouseholdMembers };
 }
 
 module.exports = { createClientAccess, clientAccessFilter, validResourceId };

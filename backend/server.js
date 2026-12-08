@@ -114,9 +114,6 @@ let syncCol;
 let broadcastsCol;
 let auditCol;
 let aiResearchCol;
-let advisorTasksCol;
-let advisorActivityCol;
-let advisorDecisionsCol;
 
 
 app.disable("x-powered-by");
@@ -458,16 +455,15 @@ async function initMongo() {
     broadcastsCol = dbManager.getCollection("broadcasts");
     auditCol = dbManager.getCollection("legacyAudit");
     aiResearchCol = dbManager.getCollection("aiResearch");
-    advisorTasksCol = dbManager.getCollection("advisorTasks");
-    advisorActivityCol = dbManager.getCollection("advisorActivity");
-    advisorDecisionsCol = dbManager.getCollection("advisorDecisions");
 
     auditLogger.setCollection(dbManager.getCollection("auditEvents"));
 
-    // Run idempotent single-firm data migration
+    // Resolve legacy ownership before exposing advisor records.
     const migrationReport = await MigrationService.runMigration(db);
-    if (migrationReport.usersMigrated > 0 || migrationReport.defaultFirmCreated) {
-      console.log(`[Migration] V4 Migration complete: ${JSON.stringify(migrationReport)}`);
+    if (migrationReport.errors.length) throw new Error("Legacy ownership migration failed.");
+    if (migrationReport.defaultFirmCreated || Object.entries(migrationReport)
+      .some(([key, value]) => (key.endsWith("Migrated") || key === "recordsPendingOwnershipReview") && value > 0)) {
+      console.log(`[Migration] V4 migration status: ${JSON.stringify(migrationReport)}`);
     }
 
     const adminUsername = process.env.ADMIN_USERNAME || "admin";
@@ -1491,204 +1487,7 @@ app.use("/api/portfolios", requireAuth, createPortfolioAnalyticsRouter());
 // ASSETARRAY V3.3 — ADVISOR OS API ENDPOINTS
 // ==========================================
 
-// 1. Advisor Summary Metrics
-app.get("/api/advisor/summary", requireAuth, requirePermission(PERMISSIONS.TASKS_READ), requireDb, async (req, res) => {
-  try {
-    const userId = req.user.id;
-    const tasks = await advisorTasksCol.find({ userId }).toArray();
-
-    const openCriticalAlerts = tasks.filter((t) => t.severity === "critical" && t.status !== "DONE").length;
-    const openHighPriorityTasks = tasks.filter((t) => t.priority === "HIGH" && t.status !== "DONE").length;
-    const clientsNeedingReview = new Set(tasks.filter((t) => t.status !== "DONE").map((t) => t.clientId)).size;
-
-    res.json({
-      ok: true,
-      asOf: new Date().toISOString(),
-      openCriticalAlerts,
-      openHighPriorityTasks,
-      clientsNeedingReview,
-      goalWarnings: tasks.filter((t) => t.type === "GOAL_WARNING" && t.status !== "DONE").length,
-      taxOpportunities: null,
-      totalActiveTasks: tasks.filter((t) => t.status !== "DONE").length,
-    });
-  } catch (err) {
-    res.status(500).json({ error: "Failed to load advisor summary." });
-  }
-});
-
-// 2. Advisor Task Management (GET / POST / PATCH)
-app.get("/api/advisor/tasks", requireAuth, requirePermission(PERMISSIONS.TASKS_READ), requireDb, async (req, res) => {
-  try {
-    const userId = req.user.id;
-    const tasks = await advisorTasksCol.find({ userId }).sort({ priorityScore: -1 }).toArray();
-    res.json({ ok: true, total: tasks.length, tasks });
-  } catch (err) {
-    res.status(500).json({ error: "Failed to load advisor tasks." });
-  }
-});
-
-app.post("/api/advisor/tasks", requireAuth, requirePermission(PERMISSIONS.TASKS_WRITE), requireDb, async (req, res) => {
-  try {
-    const userId = req.user.id;
-    const { title, clientId, clientName, type, priority, description, priorityScore, reason, evidence } = req.body || {};
-
-    if (!title || typeof title !== "string") {
-      res.status(400).json({ error: "title is required and must be a string." });
-      return;
-    }
-
-    const newTask = {
-      id: `task_${Date.now()}_${crypto.randomUUID().substring(0, 6)}`,
-      userId,
-      clientId: clientId || "unassigned",
-      clientName: clientName || "Private Client",
-      type: type || "PORTFOLIO_REVIEW",
-      priority: priority || "MEDIUM",
-      priorityScore: Number(priorityScore) || 50,
-      title: title.trim(),
-      description: description || "",
-      reason: reason || "Scheduled advisor action",
-      evidence: evidence || {},
-      status: "OPEN",
-      createdAt: new Date().toISOString(),
-      dueAt: req.body.dueAt || new Date().toISOString().split("T")[0],
-    };
-
-    await advisorTasksCol.insertOne(newTask);
-
-    await audit("advisor.task_created", { firmId: req.tenant.firmId, userId, taskId: newTask.id, title: newTask.title });
-    res.status(201).json({ ok: true, task: newTask });
-  } catch (err) {
-    res.status(500).json({ error: "Failed to create advisor task." });
-  }
-});
-
-app.patch("/api/advisor/tasks/:id", requireAuth, requirePermission(PERMISSIONS.TASKS_WRITE), requireDb, async (req, res) => {
-  try {
-    const userId = req.user.id;
-    const taskId = req.params.id;
-    const { status, notes } = req.body || {};
-
-    const validStatuses = ["OPEN", "IN_PROGRESS", "WAITING", "DONE", "CANCELLED", "SNOOZED"];
-    if (status && !validStatuses.includes(status)) {
-      res.status(400).json({ error: `Invalid status. Must be one of: ${validStatuses.join(", ")}` });
-      return;
-    }
-
-    const updateDoc = {
-      updatedAt: new Date().toISOString(),
-    };
-    if (status) updateDoc.status = status;
-    if (notes !== undefined) updateDoc.notes = notes;
-    if (status === "DONE") updateDoc.completedAt = new Date().toISOString();
-
-    const updated = await advisorTasksCol.findOneAndUpdate(
-      { id: taskId, userId },
-      { $set: updateDoc },
-      { returnDocument: "after" }
-    );
-
-    if (!updated) {
-      res.status(404).json({ error: "Task not found or access denied." });
-      return;
-    }
-
-    await audit("advisor.task_updated", { firmId: req.tenant.firmId, userId, taskId, status });
-    res.json({ ok: true, task: updated });
-  } catch (err) {
-    res.status(500).json({ error: "Failed to update advisor task." });
-  }
-});
-
-// 3. Fiduciary Activity Timeline (GET / POST)
-app.get("/api/advisor/activity", requireAuth, requirePermission(PERMISSIONS.CLIENT_READ), requireDb, async (req, res) => {
-  try {
-    const userId = req.user.id;
-    const limit = Math.min(Math.max(Number(req.query.limit || 50), 1), 100);
-
-    const activities = await advisorActivityCol.find({ userId }).sort({ timestamp: -1 }).limit(limit).toArray();
-
-    res.json({ ok: true, total: activities.length, activities });
-  } catch (err) {
-    res.status(500).json({ error: "Failed to load activity timeline." });
-  }
-});
-
-app.post("/api/advisor/activity", requireAuth, requirePermission(PERMISSIONS.CLIENT_WRITE), requireDb, async (req, res) => {
-  try {
-    const userId = req.user.id;
-    const { clientId, clientName, type, title, description, metadata } = req.body || {};
-
-    if (!title || !type) {
-      res.status(400).json({ error: "title and type are required." });
-      return;
-    }
-
-    const newActivity = {
-      id: `act_${Date.now()}_${crypto.randomUUID().substring(0, 6)}`,
-      userId,
-      clientId: clientId || null,
-      clientName: clientName || null,
-      type,
-      title: String(title).trim(),
-      description: String(description || "").trim(),
-      timestamp: new Date().toISOString(),
-      actor: "Advisor",
-      metadata: metadata || {},
-    };
-
-    await advisorActivityCol.insertOne(newActivity);
-
-    res.status(201).json({ ok: true, activity: newActivity });
-  } catch (err) {
-    res.status(500).json({ error: "Failed to record activity." });
-  }
-});
-
-// 4. Fiduciary Decision Journal (GET / POST)
-app.get("/api/advisor/decisions", requireAuth, requirePermission(PERMISSIONS.DECISIONS_READ), requireDb, async (req, res) => {
-  try {
-    const userId = req.user.id;
-    const decisions = await advisorDecisionsCol.find({ userId }).sort({ createdAt: -1 }).toArray();
-    res.json({ ok: true, total: decisions.length, decisions });
-  } catch (err) {
-    res.status(500).json({ error: "Failed to load decision journal." });
-  }
-});
-
-app.post("/api/advisor/decisions", requireAuth, requirePermission(PERMISSIONS.DECISIONS_WRITE), requireDb, async (req, res) => {
-  try {
-    const userId = req.user.id;
-    const { clientId, clientName, issue, evidence, decision, rationale, advisorFollowUp } = req.body || {};
-
-    if (!clientId || !issue || !decision) {
-      res.status(400).json({ error: "clientId, issue, and decision are required fields." });
-      return;
-    }
-
-    const newDecision = {
-      id: `dec_${Date.now()}_${crypto.randomUUID().substring(0, 6)}`,
-      userId,
-      date: new Date().toISOString().split("T")[0],
-      clientId,
-      clientName: clientName || "Client Mandate",
-      issue: String(issue).trim(),
-      evidence: String(evidence || "").trim(),
-      decision: String(decision).trim(),
-      rationale: String(rationale || "").trim(),
-      advisorFollowUp: String(advisorFollowUp || "").trim(),
-      status: "RECORDED",
-      createdAt: new Date().toISOString(),
-    };
-
-    await advisorDecisionsCol.insertOne(newDecision);
-
-    await audit("advisor.decision_logged", { firmId: req.tenant.firmId, userId, clientId, decisionId: newDecision.id });
-    res.status(201).json({ ok: true, decision: newDecision });
-  } catch (err) {
-    res.status(500).json({ error: "Failed to record advisor decision." });
-  }
-});
+const { createAdvisorRouter } = require("./advisor/advisorRoutes");
 
 app.get("/api/advisor/opportunities", requireAuth, requirePermission(PERMISSIONS.PORTFOLIO_READ), requireDb, async (req, res) => {
   try {
@@ -1710,55 +1509,7 @@ app.get("/api/advisor/data-quality", requireAuth, requirePermission(PERMISSIONS.
     return res.status(503).json({ ok: false, status: "UNAVAILABLE", error: "Portfolio data quality is unavailable." });
   }
 });
-
-// 7. Grounded AI Advisor Brief
-app.post("/api/advisor/brief", requireAuth, async (req, res) => {
-  try {
-    const {
-      openCriticalAlerts = 0,
-      openHighPriorityTasks = 0,
-      clientsNeedingReview = 0,
-      goalWarnings = 0,
-      asOfDate = new Date().toISOString(),
-    } = req.body || {};
-
-    const dateStr = asOfDate.split("T")[0];
-
-    const groundedClaims = [
-      { sourceMetric: "advisor.openCriticalAlerts", value: openCriticalAlerts, unit: "alerts", asOf: asOfDate },
-      { sourceMetric: "advisor.openHighPriorityTasks", value: openHighPriorityTasks, unit: "tasks", asOf: asOfDate },
-      { sourceMetric: "advisor.clientsNeedingReview", value: clientsNeedingReview, unit: "clients", asOf: asOfDate },
-      { sourceMetric: "advisor.goalWarnings", value: goalWarnings, unit: "goals", asOf: asOfDate },
-    ];
-
-    let headline = "Desk Operating Within Policy Boundaries";
-    if (openCriticalAlerts > 0) {
-      headline = `${openCriticalAlerts} Critical Alert${openCriticalAlerts > 1 ? "s" : ""} Require Immediate Review Today`;
-    } else if (openHighPriorityTasks > 0) {
-      headline = `${openHighPriorityTasks} High-Priority Mandates Scheduled For Action`;
-    }
-
-    const summary = `Fiduciary operational briefing for ${dateStr}. ${openCriticalAlerts} critical alerts and ${openHighPriorityTasks} high-priority actions pending on desk.`;
-
-    res.json({
-      ok: true,
-      brief: {
-        date: dateStr,
-        headline,
-        summary,
-        openCriticalAlerts,
-        openHighPriorityTasks,
-        clientsNeedingReview,
-        goalWarnings,
-        taxOpportunities: null,
-        groundedClaims,
-        methodologyVersion: "daily-advisor-brief-grounding-v3.3",
-      },
-    });
-  } catch (err) {
-    res.status(500).json({ error: "Failed to generate grounded advisor brief." });
-  }
-});
+app.use("/api/advisor", requireAuth, requireDb, createAdvisorRouter({ dbManager, access: clientAccess, commit: auditedCommit }));
 
 // ==========================================
 // ASSETARRAY V4.0 — DOMAIN MODULAR MONOLITH

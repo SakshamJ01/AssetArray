@@ -179,3 +179,36 @@ Evaluates Section 70 / Section 74 set-off hierarchy and harvestable loss shields
   "statutoryDisclaimer": "Calculations reflect Indian Finance (No. 2) Act 2024. For professional tax advisory only."
 }
 ```
+
+## V4 statement import and reconciliation
+
+These endpoints require a bearer token and scoped portfolio permissions. Writes require a transaction-capable MongoDB deployment. The portfolio and its existing holdings must have the same explicit currency.
+
+1. Send `POST /api/v4/ingestion` with a unique `Idempotency-Key` header and the current portfolio version. Use mapped holding rows as `rawInput`. File and text parsers must map their output before sending it. An accepted request saves a preview and leaves the portfolio unchanged. Repeating the same key and input returns the existing preview. Reusing the key for different input returns HTTP 409.
+2. Read the preview at `GET /api/v4/ingestion/:id`. A preview with invalid rows is `FAILED` and cannot be committed. For a valid preview, fetch conflicts with `GET /api/v4/reconciliation?jobId=<id>`.
+3. Resolve each conflict with `POST /api/v4/reconciliation/:id/resolve`, using `{"resolution":"KEEP_EXISTING","note":"Verified against the current holding"}`. This records the choice to skip the conflicting row. It does not change portfolio holdings.
+4. Confirm the import with `POST /api/v4/ingestion/:id/commit`. A commit appends new positions and records its audit event in the same transaction. If the portfolio version changed after preview, the commit returns HTTP 409. Retrying a completed commit returns the saved result.
+
+Example preview body:
+
+```json
+{
+  "sourceType": "BROKER_CSV",
+  "portfolioId": "example-portfolio",
+  "expectedVersion": 2,
+  "rawInput": [
+    {
+      "ticker": "ACME",
+      "assetName": "Example Equity",
+      "quantity": "10",
+      "currentValue": "1,23,456.70",
+      "investedValue": "100,000.00",
+      "currency": "INR",
+      "assetClass": "Stocks",
+      "acquisitionDate": "2024-02-29"
+    }
+  ]
+}
+```
+
+Acquisition date is optional in `YYYY-MM-DD` form. Rows with unmapped fields, duplicate tickers, invalid number grouping, negative values, or currencies that differ from the portfolio are rejected. This backend flow supports adding new holdings and keeping existing positions on conflicts. The local desktop statement import does not yet use these endpoints.

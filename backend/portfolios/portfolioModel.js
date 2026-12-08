@@ -37,6 +37,7 @@ class PortfolioModel {
       id: String(portfolio.id || `port_${Date.now()}`),
       firmId: resolvedFirmId,
       clientId: typeof portfolio.clientId === "string" && portfolio.clientId.trim() ? portfolio.clientId.trim() : null,
+      currency: typeof portfolio.currency === "string" && /^[A-Z]{3}$/.test(portfolio.currency) ? portfolio.currency : null,
       householdId: portfolio.householdId ? String(portfolio.householdId) : null,
       accountNumber: portfolio.accountNumber ? String(portfolio.accountNumber).trim() : null,
       custodianType: portfolio.custodianType || "DIRECT_OR_BROKER", // ZERODHA, CAMS, KFINTECH, NSDL, CDSL
@@ -69,6 +70,7 @@ class PortfolioModel {
       assetName: String(h.assetName || "Holding").trim(),
       ticker: h.ticker ? String(h.ticker).trim().toUpperCase() : "HOLDING",
       isin: h.isin ? String(h.isin).trim().toUpperCase() : null,
+      currency: typeof h.currency === "string" && /^[A-Z]{3}$/.test(h.currency) ? h.currency : null,
       assetClass: h.assetClass || "Stocks", // Stocks, Bonds, Mutual Funds, Cash, Alternatives
       category: h.category || h.assetClass || "Stocks",
       quantity,

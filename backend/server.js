@@ -1718,6 +1718,15 @@ app.post("/api/advisor/brief", requireAuth, async (req, res) => {
 
 const { createIngestionRouter } = require("./v4/ingestion/ingestionRoutes");
 const { createReconciliationRouter } = require("./v4/reconciliation/reconciliationRoutes");
+const { createImportService } = require("./v4/ingestion/importService");
+const statementImports = createImportService({
+  getDb: () => isDbConnected ? {
+    jobs: dbManager.getCollection("statementImports"),
+    discrepancies: dbManager.getCollection("statementDiscrepancies"),
+    portfolios: dbManager.getCollection("portfolios"),
+  } : null,
+  commit: auditedCommit,
+});
 const { createRebalancingRouter } = require("./v4/rebalancing/rebalancingRoutes");
 const { createTaskRepository } = require("./v4/tasks/taskRepository");
 const workflowTasks = createTaskRepository(
@@ -1751,8 +1760,8 @@ app.use("/api/v4/clients", requireAuth, resolveTenant, createClientRouter(dbMana
 app.use("/api/v4/households", requireAuth, resolveTenant, createHouseholdRouter(dbManager));
 app.use("/api/v4/portfolios", requireAuth, resolveTenant, createPortfolioRouter(dbManager));
 app.use("/api/v4/audit", requireAuth, resolveTenant, createAuditRouter());
-app.use("/api/v4/ingestion", requireAuth, resolveTenant, createIngestionRouter());
-app.use("/api/v4/reconciliation", requireAuth, resolveTenant, createReconciliationRouter());
+app.use("/api/v4/ingestion", requireAuth, resolveTenant, createIngestionRouter(statementImports));
+app.use("/api/v4/reconciliation", requireAuth, resolveTenant, createReconciliationRouter(statementImports));
 app.use("/api/v4/rebalance", requireAuth, resolveTenant, createRebalancingRouter());
 app.use("/api/v4/tasks", requireAuth, resolveTenant, createTaskRouter(workflowTasks));
 app.use("/api/v4/decisions", requireAuth, resolveTenant, createDecisionRouter(workflowDecisions));

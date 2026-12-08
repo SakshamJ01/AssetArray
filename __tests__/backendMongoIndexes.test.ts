@@ -6,7 +6,8 @@ describe("Database readiness and required indexes", () => {
     const names = [
       "firms", "users", "sessions", "clients", "households", "portfolios", "sync",
       "broadcasts", "auditEvents", "legacyAudit", "aiResearch", "advisorTasks",
-      "advisorActivity", "advisorDecisions", "workflowTasks", "workflowMeetings", "workflowDecisions", "workflowReports", "rateLimits",
+      "advisorActivity", "advisorDecisions", "workflowTasks", "workflowMeetings", "workflowDecisions", "workflowReports",
+      "statementImports", "statementDiscrepancies", "rateLimits",
     ];
     manager.db = {} as any;
     manager.collections = Object.fromEntries(names.map((name) => [name, { createIndex }])) as any;

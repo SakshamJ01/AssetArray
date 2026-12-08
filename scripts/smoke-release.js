@@ -87,6 +87,7 @@ async function main() {
     const mongoUri = `mongodb://${address}/?directConnection=true`;
     mongo = new MongoClient(mongoUri, { serverSelectionTimeoutMS: 2000 });
     const testDb = mongo.db(temporaryDb);
+    await testDb.collection("encrypted_sync_blobs").createIndex({ firmId: 1, ownerId: 1 });
     const backendPort = await openServer(portReservation);
     await closeServer(portReservation);
     const api = `http://127.0.0.1:${backendPort}`;
@@ -124,6 +125,9 @@ async function main() {
       }
     }
     backend = await start();
+    const syncIndexes = await testDb.collection("encrypted_sync_blobs").indexes();
+    assert.ok(syncIndexes.some(index => index.name === "firmId_1_ownerId_1"));
+    assert.ok(syncIndexes.some(index => index.name === "sync_unique_firm_owner" && index.unique === true));
     await verifyDeployedRelease(frontend, api, expected);
     if (verifyMismatches) {
       const otherCommit = expected === "0".repeat(40) ? "1".repeat(40) : "0".repeat(40);

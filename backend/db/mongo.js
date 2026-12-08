@@ -121,7 +121,12 @@ class DatabaseManager {
         this.collections.portfolios.createIndex({ firmId: 1, householdId: 1 }),
 
         // Sync: Partitioned by firmId and ownerId
-        this.collections.sync.createIndex({ firmId: 1, ownerId: 1 }, { unique: true }),
+        this.collections.sync.createIndex({ firmId: 1, ownerId: 1 }, { unique: true }).catch(error => {
+          if (![85, 86].includes(error.code)) throw error;
+          return this.collections.sync.createIndex(
+            { firmId: 1, ownerId: 1 }, { unique: true, name: "sync_unique_firm_owner" },
+          );
+        }),
         this.collections.sync.createIndex({ ownerId: 1 }),
 
         // Audit Events: Partitioned by firmId and indexed by timestamp

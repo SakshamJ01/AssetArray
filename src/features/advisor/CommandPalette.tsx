@@ -150,8 +150,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       {
         id: "cmd_task",
         category: "ACTION",
-        title: "Create Task",
-        subtitle: "Log fiduciary review follow-up in decision journal",
+        title: "Record Decision",
+        subtitle: "Open the decision journal and record a follow-up date",
         icon: "checkbox-outline",
         shortcut: "K",
         onSelect: () => {

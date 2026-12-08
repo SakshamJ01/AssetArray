@@ -72,6 +72,7 @@ import { setHapticsEnabled, triggerSuccessHaptic } from "./src/services/haptics"
 import { DEFAULT_BACKEND_ENDPOINT, normalizeBackendEndpoint } from "./src/services/backendEndpoint";
 import { AppModalsHost } from "./src/components/modals/AppModalsHost";
 import { ClientOnboardingWizardModal } from "./src/components/modals/ClientOnboardingWizardModal";
+import { StatementImportModal } from "./src/components/modals/StatementImportModal";
 import {
   AiResearchResult,
   AuthUser,
@@ -392,6 +393,7 @@ function AppContent() {
   const [isDocumentVaultOpen, setIsDocumentVaultOpen] = useState(false);
   const [activeCurrency, setActiveCurrency] = useState<CurrencyCode>("INR");
   const [isOnboardingWizardOpen, setIsOnboardingWizardOpen] = useState(false);
+  const [isQuickStatementImportOpen, setIsQuickStatementImportOpen] = useState(false);
   const [lockedDueToInactivity, setLockedDueToInactivity] = useState(false);
   const [portalClientId, setPortalClientId] = useState<string | null>(() => {
     if (Platform.OS !== "web" || typeof window === "undefined") return null;
@@ -3130,7 +3132,7 @@ function AppContent() {
         onQuickBroadcast={() => {
           setIsBroadcastModalOpen(true);
         }}
-        onQuickImportStatement={() => setIsOnboardingWizardOpen(true)}
+        onQuickImportStatement={() => setIsQuickStatementImportOpen(true)}
         onQuickExportRoster={exportAllClientsCsv}
         onOpenDocumentVault={() => setIsDocumentVaultOpen(true)}
         onClearSelectedClient={() => setSelectedClientId(null)}
@@ -3654,6 +3656,12 @@ function AppContent() {
         statementImportGateway={statementImportGateway}
       />
 
+      <StatementImportModal
+        visible={isQuickStatementImportOpen}
+        onClose={() => setIsQuickStatementImportOpen(false)}
+        theme={theme}
+        gateway={statementImportGateway}
+      />
       <ClientOnboardingWizardModal
         visible={isOnboardingWizardOpen}
         isDesktop={isDesktop}

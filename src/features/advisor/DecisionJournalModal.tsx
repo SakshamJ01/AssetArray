@@ -14,6 +14,7 @@ import { AdvisorDecision } from "../../types/advisor";
 import { Client } from "../../types/wealth";
 import { AppTheme } from "../../theme";
 import { getDecisions, recordDecision } from "../../services/advisor/decisionJournal";
+import { dateInTimezone } from "../../services/advisor/portfolioReminderQueue";
 
 export interface DecisionJournalModalProps {
   visible: boolean;
@@ -72,7 +73,7 @@ export const DecisionJournalModal: React.FC<DecisionJournalModalProps> = ({
     setIsSubmitting(true);
     try {
       const rec = await recordDecision({
-        date: new Date().toISOString().split("T")[0],
+        date: dateInTimezone(new Date(), "Asia/Kolkata") ?? new Date().toISOString().slice(0, 10),
         clientId: selectedClient,
         clientName,
         portfolioId: `port_${selectedClient}`,

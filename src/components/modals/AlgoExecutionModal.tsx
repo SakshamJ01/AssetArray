@@ -130,7 +130,7 @@ const AlgoExecutionModalContent: React.FC<AlgoExecutionModalProps> = ({
       setIsExecuting(false);
     } catch (err: any) {
       setIsExecuting(false);
-      Alert.alert("Execution Error", err?.message || "Algo execution failed.");
+      Alert.alert("Simulation error", err?.message || "The order simulation failed.");
     }
   };
 
@@ -147,15 +147,15 @@ const AlgoExecutionModalContent: React.FC<AlgoExecutionModalProps> = ({
             <View style={{ flex: 1 }}>
               <View style={styles.badgeRow}>
                 <View style={styles.tagBadge}>
-                  <Text style={styles.tagText}>INSTITUTIONAL EXECUTION DESK</Text>
+                  <Text style={styles.tagText}>SIMULATION</Text>
                 </View>
                 <View style={[styles.protocolBadge, { borderColor: brandColor }]}>
-                  <Text style={[styles.protocolText, { color: brandColor }]}>FIX 4.4 PROTOCOL</Text>
+                  <Text style={[styles.protocolText, { color: brandColor }]}>SAMPLE FIX 4.4</Text>
                 </View>
               </View>
-              <Text style={styles.title}>Algorithmic Order Slicer & EMS</Text>
+              <Text style={styles.title}>Algorithmic order simulator</Text>
               <Text style={styles.subtitle}>
-                Almgren-Chriss market impact mitigation, scheduled slice execution, and cryptographic audit proofs.
+                Estimate market impact and simulate order slices in this browser. Broker trading is unavailable.
               </Text>
             </View>
             <Pressable onPress={onClose} style={styles.closeBtn} disabled={isExecuting}>
@@ -333,7 +333,7 @@ const AlgoExecutionModalContent: React.FC<AlgoExecutionModalProps> = ({
               <View style={styles.progressSection}>
                 <View style={styles.progressHeader}>
                   <Text style={styles.progressTitle}>
-                    {executionCompleted ? "EXECUTION COMPLETE" : "TRANSMITTING ALGO SLICES..."}
+                    {executionCompleted ? "SIMULATION COMPLETE" : "SIMULATING ORDER SLICES…"}
                   </Text>
                   <Text style={styles.progressPctText}>{executionProgress}%</Text>
                 </View>
@@ -344,12 +344,9 @@ const AlgoExecutionModalContent: React.FC<AlgoExecutionModalProps> = ({
                 {executionCompleted && parentOrder.vwapAchieved && (
                   <View style={styles.completedBanner}>
                     <Text style={styles.completedText}>
-                      ✓ All {parentOrder.slices.length} slices filled | VWAP Achieved: ₹
+                      {parentOrder.slices.length} simulated fills · Simulated VWAP ₹
                       {parentOrder.vwapAchieved.toLocaleString()} | Slippage:{" "}
                       {parentOrder.overallSlippageBps} bps
-                    </Text>
-                    <Text style={styles.hashText}>
-                      Receipt SHA-256: {parentOrder.executionReceiptHash?.slice(0, 32)}...
                     </Text>
                   </View>
                 )}
@@ -413,7 +410,7 @@ const AlgoExecutionModalContent: React.FC<AlgoExecutionModalProps> = ({
                               : { color: "#94A3B8" },
                           ]}
                         >
-                          {slice.status}
+                          {isFilled ? "SIMULATED FILL" : isTransmitting ? "SIMULATING" : slice.status}
                         </Text>
                       </View>
                       {isFilled && slice.avgFillPrice && (
@@ -447,10 +444,10 @@ const AlgoExecutionModalContent: React.FC<AlgoExecutionModalProps> = ({
             >
               <Text style={styles.executeBtnText}>
                 {isExecuting
-                  ? "Transmitting Slices..."
+                  ? "Simulating slices…"
                   : executionCompleted
-                  ? "Re-Execute Algo Slices"
-                  : `Transmit Algo Order (FIX 4.4)`}
+                  ? "Run simulation again"
+                  : "Run simulation"}
               </Text>
             </Pressable>
           </View>
@@ -830,12 +827,6 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: "700",
     color: "#10B981",
-  },
-  hashText: {
-    fontSize: 10,
-    color: "#64748B",
-    marginTop: 2,
-    fontFamily: Platform.OS === "web" ? "monospace" : undefined,
   },
   scheduleHeaderRow: {
     flexDirection: "row",

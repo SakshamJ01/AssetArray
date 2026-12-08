@@ -15,14 +15,12 @@ import { HoldingsTableWorkstation } from "../components/holdings/HoldingsTableWo
 import { calculateHealthScore } from "../services/healthScore";
 import { buildConsolidatedTrajectory, TrajectoryByPeriod } from "../services/portfolioTrajectory";
 import { Client } from "../types/wealth";
-import { SimpleHolding } from "../services/rebalancer";
 import type { createStatementImportClient } from "../services/secureSync";
 
 export interface PortfoliosScreenProps {
   theme: AppTheme;
   isDesktop?: boolean;
   onNavigateTab?: (tab: string, params?: any) => void;
-  onImportHoldings?: (holdings: SimpleHolding[], mode: "merge" | "replace") => void;
   statementImportGateway?: ReturnType<typeof createStatementImportClient> | null;
   unifiedPortfolioAnalytics: {
     totalCurrent: number;
@@ -53,7 +51,6 @@ export interface PortfoliosScreenProps {
 export const PortfoliosScreen: React.FC<PortfoliosScreenProps> = React.memo(({
   theme,
   onNavigateTab,
-  onImportHoldings,
   statementImportGateway,
   unifiedPortfolioAnalytics,
   taxReporting,
@@ -198,7 +195,7 @@ export const PortfoliosScreen: React.FC<PortfoliosScreenProps> = React.memo(({
                 onPress={() => setIsAaSyncOpen(true)}
               >
                 <Text style={[styles.secondaryButtonText, { color: "#10B981", fontWeight: "800" }]}>
-                  🔗 Sync via AA
+                  Account Aggregator
                 </Text>
               </Pressable>
               <Pressable
@@ -362,7 +359,7 @@ export const PortfoliosScreen: React.FC<PortfoliosScreenProps> = React.memo(({
                 onPress={() => setIsAaSyncOpen(true)}
               >
                 <Text style={[styles.secondaryButtonText, { color: "#10B981", fontWeight: "800" }]}>
-                  🔗 Sync via AA
+                  Account Aggregator
                 </Text>
               </Pressable>
               <Pressable
@@ -960,9 +957,10 @@ export const PortfoliosScreen: React.FC<PortfoliosScreenProps> = React.memo(({
         visible={isAaSyncOpen}
         onClose={() => setIsAaSyncOpen(false)}
         theme={theme}
-        clientName="Unified Portfolio"
-        clientId="UNIFIED-AA-01"
-        onImportHoldings={onImportHoldings}
+        onOpenStatementImport={() => {
+          setIsAaSyncOpen(false);
+          setIsImportOpen(true);
+        }}
       />
     </>
   );

@@ -138,7 +138,6 @@ import {
   CalculatorTab,
   AppTab,
   AboutSheet,
-  AssetClass,
   GoalType,
   GoalPriority,
   Goal,
@@ -170,7 +169,6 @@ import {
   emptyHoldingDraft,
   defaultMessage,
 } from "./src/types/wealth";
-import { SimpleHolding } from "./src/services/rebalancer";
 import { formatBroadcastTemplate } from "./src/services/batchReporting";
 import {
   CLIENTS_QUARANTINE_KEY,
@@ -2477,57 +2475,6 @@ function AppContent() {
     });
   }
 
-  function handleImportClientHoldings(
-    imported: SimpleHolding[],
-    mode: "merge" | "replace"
-  ) {
-    const targetClient = selectedClient || clients[0];
-    if (!targetClient) {
-      return;
-    }
-
-    const mapped: PortfolioHolding[] = imported.map((h, i) => {
-      let mappedClass: AssetClass = "Stocks";
-      const ac = (h.assetClass || "").toLowerCase();
-      if (ac.includes("debt") || ac.includes("bond") || ac.includes("fixed")) {
-        mappedClass = "Bonds";
-      } else if (ac.includes("fund") || ac.includes("mutual")) {
-        mappedClass = "Mutual Funds";
-      } else if (ac.includes("cash") || ac.includes("liquid")) {
-        mappedClass = "Cash";
-      } else if (ac.includes("alt") || ac.includes("comm") || ac.includes("gold")) {
-        mappedClass = "Alternatives";
-      }
-
-      return {
-        id: h.id || `imp-${Date.now()}-${i}`,
-        assetName: h.assetName || h.symbol || "Holding",
-        assetClass: mappedClass,
-        ticker: h.ticker || h.symbol || "N/A",
-        quantity: String(h.quantity || 1),
-        investedValue: String(h.investedValue || h.currentValue || 0),
-        currentValue: String(h.currentValue || 0),
-        targetWeight: "0",
-        notes: "Imported via statement",
-      };
-    });
-
-    setClients((current) =>
-      current.map((client) => {
-        if (client.id !== targetClient.id) {
-          return client;
-        }
-        return {
-          ...client,
-          portfolio:
-            mode === "replace"
-              ? mapped
-              : [...mapped, ...(client.portfolio || [])],
-        };
-      })
-    );
-  }
-
   async function runBroadcastCampaign() {
     const effectiveTargets = broadcastTargets.length > 0 ? broadcastTargets : clients;
     if (!effectiveTargets.length) {
@@ -3371,7 +3318,6 @@ function AppContent() {
                 setActiveTab(tab as AppTab);
                 if (params?.query) setAiResearchQuery(params.query);
               }}
-              onImportHoldings={handleImportClientHoldings}
               statementImportGateway={statementImportGateway}
               unifiedPortfolioAnalytics={unifiedPortfolioAnalytics}
               taxReporting={taxReporting}
@@ -3526,7 +3472,6 @@ function AppContent() {
             selectedClientInsights={selectedClientInsights}
             selectedClientMessageDraft={selectedClientMessageDraft}
             selectedClientReportDraft={selectedClientReportDraft}
-            onImportHoldings={handleImportClientHoldings}
               statementImportGateway={statementImportGateway}
             goals={goals}
             onNavigateTab={(tab, params) => {

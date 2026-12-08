@@ -1,6 +1,5 @@
 import React, { useMemo, useState } from "react";
 import {
-  Alert,
   Modal,
   Pressable,
   ScrollView,
@@ -210,7 +209,7 @@ const RebalanceModalContent: React.FC<RebalanceModalProps> = ({
                           setAlgoModalVisible(true);
                         }}
                       >
-                        <Text style={styles.algoTicketBtnText}>⚡ Algo Slicer (TWAP/VWAP)</Text>
+                        <Text style={styles.algoTicketBtnText}>Simulate order slices</Text>
                       </Pressable>
                     )}
                   </View>
@@ -279,20 +278,14 @@ const RebalanceModalContent: React.FC<RebalanceModalProps> = ({
                 setAlgoModalVisible(true);
               }}
             >
-              <Text style={styles.algoDeskBtnText}>⚡ Launch Institutional Algo Execution</Text>
+              <Text style={styles.algoDeskBtnText}>Open algorithmic order simulation</Text>
             </Pressable>
 
             <Pressable
               style={[styles.doneBtn, isMobile && { width: "100%", alignItems: "center", justifyContent: "center" }]}
-              onPress={() => {
-                Alert.alert(
-                  "Rebalance Strategy Generated",
-                  `Trade tickets ready for ${clientName}. Estimated tax impact: ₹${result.potentialTaxShield.toLocaleString()}.`
-                );
-                onClose();
-              }}
+              onPress={onClose}
             >
-              <Text style={styles.doneBtnText}>Apply & Close</Text>
+              <Text style={styles.doneBtnText}>Close</Text>
             </Pressable>
           </View>
         </View>

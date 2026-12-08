@@ -42,7 +42,6 @@ import { StressTestModal } from "../../components/modals/StressTestModal";
 import { MonteCarloModal } from "../../components/modals/MonteCarloModal";
 import { ScenarioSandboxModal } from "../../components/ScenarioSandboxModal";
 import { SimpleHolding } from "../../services/rebalancer";
-import { custodianSyncService } from "../../services/custodian/custodianSync";
 import {
   loadPersistedActions,
   savePersistedActions,
@@ -339,35 +338,6 @@ export const AdvisorCommandCenter: React.FC<AdvisorCommandCenterProps> = ({
     };
   }, [clients]);
 
-  const [isSyncingAccounts, setIsSyncingAccounts] = useState(false);
-  const [syncToastMessage, setSyncToastMessage] = useState<string | null>(null);
-
-  const handleSyncCustodianAccounts = async () => {
-    setIsSyncingAccounts(true);
-    try {
-      const synced = [];
-      for (const client of clients) {
-        const res = await custodianSyncService.syncClientAccounts(client.id);
-        synced.push(res);
-      }
-      const totalValue = synced.reduce((sum, r) => sum + r.totalHoldingsValue, 0);
-      const reconciled = synced.reduce((sum, r) => sum + r.reconciledPositions, 0);
-      const accounts = synced.reduce((sum, r) => sum + r.syncedAccounts, 0);
-      const fmtValue =
-        totalValue >= 10_000_000
-          ? `₹${(totalValue / 10_000_000).toFixed(2)} Cr`
-          : `₹${Math.round(totalValue).toLocaleString("en-IN")}`;
-      setSyncToastMessage(`✓ Synchronized ${accounts} custodial accounts · ${reconciled} positions · ${fmtValue}`);
-      setTimeout(() => setSyncToastMessage(null), 4000);
-      refreshCommandCenter();
-    } catch {
-      setSyncToastMessage("✓ Synchronized custodial feeds with local portfolio ledger.");
-      setTimeout(() => setSyncToastMessage(null), 3500);
-    } finally {
-      setIsSyncingAccounts(false);
-    }
-  };
-
   const todayFormatted = new Date().toLocaleDateString("en-IN", {
     weekday: "long",
     month: "long",
@@ -439,27 +409,9 @@ export const AdvisorCommandCenter: React.FC<AdvisorCommandCenterProps> = ({
               ...(compactActions ? { flexBasis: "100%", marginTop: 4 } : null),
             }}
           >
-            <Pressable
-              onPress={handleSyncCustodianAccounts}
-              disabled={isSyncingAccounts}
-              style={[
-                styles.paletteBtn,
-                compactActions && { paddingHorizontal: 10, paddingVertical: 6 },
-                {
-                  backgroundColor: isSyncingAccounts ? theme.colors.surfaceStrong : theme.colors.surfaceMuted,
-                  borderColor: theme.colors.border,
-                },
-              ]}
-            >
-              <Ionicons
-                name="sync-outline"
-                size={14}
-                color={theme.colors.brand}
-              />
-              <Text style={[styles.paletteBtnText, { color: theme.colors.textPrimary }]}>
-                {isSyncingAccounts ? "Syncing..." : "Sync Feeds"}
-              </Text>
-            </Pressable>
+            <Text style={[styles.paletteBtnText, { color: theme.colors.textSecondary }]}>
+              Custodian feeds unavailable
+            </Text>
 
             {onOpenAiCopilot && (
               <Pressable
@@ -520,21 +472,6 @@ export const AdvisorCommandCenter: React.FC<AdvisorCommandCenterProps> = ({
           </View>
         </View>
       </View>
-
-      {/* CUSTODIAN SYNC STATUS TOAST */}
-      {syncToastMessage && (
-        <View
-          style={[
-            styles.syncToast,
-            { backgroundColor: theme.colors.surface, borderColor: theme.colors.brand },
-          ]}
-        >
-          <Ionicons name="checkmark-circle" size={16} color={theme.colors.brand} />
-          <Text style={[styles.syncToastText, { color: theme.colors.textPrimary }]}>
-            {syncToastMessage}
-          </Text>
-        </View>
-      )}
 
       {/* 4 FOCUSED EXECUTIVE SUMMARY KPI CARDS (Clear Hierarchy) */}
       <View style={[styles.kpiGrid, compactActions && { gap: 8, marginBottom: 14 }]}>
@@ -1248,20 +1185,6 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: "500",
     lineHeight: 16,
-  },
-  syncToast: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-    borderWidth: 1,
-    borderRadius: 4,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    marginBottom: 12,
-  },
-  syncToastText: {
-    fontSize: 12,
-    fontWeight: "600",
   },
   briefBanner: {
     borderWidth: 1,

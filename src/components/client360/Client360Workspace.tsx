@@ -224,7 +224,7 @@ export const Client360Workspace: React.FC<Client360WorkspaceProps> = ({
               onPress={onOpenAaSync}
             >
               <Text style={[workspaceStyles.toolButtonText, { color: "#10B981" }]}>
-                Sync via AA
+                Account Aggregator
               </Text>
             </Pressable>
           )}

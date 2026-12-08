@@ -21,7 +21,6 @@ import { AssetAllocationBar } from "../components/AssetAllocationBar";
 import { StatementImportModal } from "../components/modals/StatementImportModal";
 import { AccountAggregatorModal } from "../components/modals/AccountAggregatorModal";
 import { ClientPortalModal } from "../components/modals/ClientPortalModal";
-import { SimpleHolding } from "../services/rebalancer";
 import type { createStatementImportClient } from "../services/secureSync";
 import { Client360Workspace, MobileExecutiveBriefCard } from "../components/client360";
 
@@ -58,7 +57,6 @@ export interface ClientsScreenProps {
   selectedClientInsights: string[];
   selectedClientMessageDraft: string;
   selectedClientReportDraft: string;
-  onImportHoldings?: (holdings: SimpleHolding[], mode: "merge" | "replace") => void;
   statementImportGateway?: ReturnType<typeof createStatementImportClient> | null;
   goals?: Goal[];
   onNavigateTab?: (tab: string, params?: any) => void;
@@ -233,7 +231,6 @@ export const ClientsScreen: React.FC<ClientsScreenProps> = React.memo(({
   selectedClientInsights,
   selectedClientMessageDraft,
   selectedClientReportDraft,
-  onImportHoldings,
   statementImportGateway,
   goals = [],
   onNavigateTab,
@@ -740,7 +737,7 @@ export const ClientsScreen: React.FC<ClientsScreenProps> = React.memo(({
                     >
                       <Ionicons name="link-outline" size={14} color="#E0A84C" />
                       <Text style={{ fontSize: 11, fontWeight: "800", color: "#E0A84C" }} numberOfLines={1}>
-                        AA Sync
+                        Account Aggregator
                       </Text>
                     </Pressable>
                     <Pressable
@@ -931,9 +928,10 @@ export const ClientsScreen: React.FC<ClientsScreenProps> = React.memo(({
         visible={showAaModal}
         onClose={() => setShowAaModal(false)}
         theme={theme}
-        clientName={selectedClient ? selectedClient.name : "Client Portfolio"}
-        clientId={selectedClient ? selectedClient.id : "CLIENT-01"}
-        onImportHoldings={onImportHoldings}
+        onOpenStatementImport={() => {
+          setShowAaModal(false);
+          setShowImportModal(true);
+        }}
       />
 
       <ClientPortalModal

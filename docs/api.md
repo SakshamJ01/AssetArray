@@ -184,6 +184,8 @@ Evaluates Section 70 / Section 74 set-off hierarchy and harvestable loss shields
 
 These endpoints require a bearer token and scoped portfolio permissions. Writes require a transaction-capable MongoDB deployment. The portfolio and its existing holdings must have the same explicit currency.
 
+Use `GET /api/v4/ingestion/targets` to list up to 200 portfolios in the signed-in firm, with the current version and currency. Pass `clientId` to scope the list to a client. Use `GET /api/v4/ingestion?portfolioId=<id>` to list the most recent 20 import jobs for that portfolio and resume a saved preview.
+
 1. Send `POST /api/v4/ingestion` with a unique `Idempotency-Key` header and the current portfolio version. Use mapped holding rows as `rawInput`. File and text parsers must map their output before sending it. An accepted request saves a preview and leaves the portfolio unchanged. Repeating the same key and input returns the existing preview. Reusing the key for different input returns HTTP 409.
 2. Read the preview at `GET /api/v4/ingestion/:id`. A preview with invalid rows is `FAILED` and cannot be committed. For a valid preview, fetch conflicts with `GET /api/v4/reconciliation?jobId=<id>`.
 3. Resolve each conflict with `POST /api/v4/reconciliation/:id/resolve`, using `{"resolution":"KEEP_EXISTING","note":"Verified against the current holding"}`. This records the choice to skip the conflicting row. It does not change portfolio holdings.
@@ -211,4 +213,4 @@ Example preview body:
 }
 ```
 
-Acquisition date is optional in `YYYY-MM-DD` form. Rows with unmapped fields, duplicate tickers, invalid number grouping, negative values, or currencies that differ from the portfolio are rejected. This backend flow supports adding new holdings and keeping existing positions on conflicts. The local desktop statement import does not yet use these endpoints.
+Acquisition date is optional in `YYYY-MM-DD` form. Rows with unmapped fields, duplicate tickers, invalid number grouping, negative values, or currencies that differ from the portfolio are rejected. The desktop importer maps up to 500 rows from a CSV or TSV before sending them to the server. Users select a server portfolio, review the saved preview, resolve any conflicts by keeping existing positions, and commit the remaining new positions.

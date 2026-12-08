@@ -1,5 +1,6 @@
 import { normalizeBackendEndpoint } from "./backendEndpoint";
 import type { HistoricalPricePoint } from "./market/types";
+import type { ImportDiscrepancy, ImportHistory, ImportPreview, ImportTarget, StatementRow } from "./statementImport";
 
 export type FinnhubQuote = {
   symbol: string;
@@ -172,6 +173,72 @@ export function createBackendMarketClient({ endpoint, accessToken, onUnauthorize
     },
     async history(symbol: string, days: number): Promise<HistoricalPricePoint[]> {
       return await get("history", { symbol, days: String(days) }) ?? [];
+    },
+  };
+}
+
+export function createStatementImportClient({ endpoint, accessToken, onUnauthorized }: TokenOptions & {
+  onUnauthorized?: () => Promise<string | null>;
+}) {
+  async function request<T>(path: string, body?: unknown, idempotencyKey?: string): Promise<T> {
+    if (!accessToken) throw new Error("Sign in before importing a statement.");
+    const headers = new Headers();
+    if (body !== undefined) headers.set("Content-Type", "application/json");
+    if (idempotencyKey) headers.set("Idempotency-Key", idempotencyKey);
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 20_000);
+    try {
+      const response = await authorizedFetch(normalizeEndpoint(endpoint) + path, {
+        method: body === undefined ? "GET" : "POST",
+        headers,
+        body: body === undefined ? undefined : JSON.stringify(body),
+        redirect: "error", signal: controller.signal,
+      }, accessToken, onUnauthorized);
+      if (!response.ok) throw new Error(await readErrorMessage(response, "The statement request failed."));
+      return await response.json();
+    } catch (error) {
+      if (controller.signal.aborted) throw new Error("The request timed out. Check recent imports or retry.");
+      throw error;
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+  const ingestion = "/api/v4/ingestion";
+  const reconciliation = "/api/v4/reconciliation";
+  return {
+    async targets(clientId?: string) {
+      const path = ingestion + "/targets" + (clientId ? "?clientId=" + encodeURIComponent(clientId) : "");
+      return (await request<{ portfolios: ImportTarget[] }>(path)).portfolios;
+    },
+    async history(portfolioId: string) {
+      return (await request<{ jobs: ImportHistory[] }>(ingestion + "?portfolioId=" + encodeURIComponent(portfolioId))).jobs;
+    },
+    createPreview(key: string, target: ImportTarget, rows: StatementRow[]) {
+      return request<ImportPreview>(ingestion, {
+        portfolioId: target.id, expectedVersion: target.version, sourceType: "BROKER_CSV", rawInput: rows,
+      }, key);
+    },
+    preview(jobId: string) {
+      return request<ImportPreview>(ingestion + "/" + encodeURIComponent(jobId));
+    },
+    async discrepancies(jobId: string) {
+      return (await request<{ discrepancies: ImportDiscrepancy[] }>(
+        reconciliation + "?jobId=" + encodeURIComponent(jobId),
+      )).discrepancies;
+    },
+    keepExisting(discrepancyId: string, note: string) {
+      return request<ImportDiscrepancy>(reconciliation + "/" + encodeURIComponent(discrepancyId) + "/resolve", {
+        resolution: "KEEP_EXISTING", note,
+      });
+    },
+    commit(jobId: string) {
+      return request<ImportPreview>(ingestion + "/" + encodeURIComponent(jobId) + "/commit", {});
+    },
+    async portfolioHoldings(portfolioId: string) {
+      const response = await request<{ portfolio: { holdings: ImportPreview["records"] } }>(
+        "/api/v4/portfolios/" + encodeURIComponent(portfolioId),
+      );
+      return response.portfolio.holdings;
     },
   };
 }

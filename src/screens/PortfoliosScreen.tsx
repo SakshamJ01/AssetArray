@@ -16,12 +16,14 @@ import { calculateHealthScore } from "../services/healthScore";
 import { buildConsolidatedTrajectory, TrajectoryByPeriod } from "../services/portfolioTrajectory";
 import { Client } from "../types/wealth";
 import { SimpleHolding } from "../services/rebalancer";
+import type { createStatementImportClient } from "../services/secureSync";
 
 export interface PortfoliosScreenProps {
   theme: AppTheme;
   isDesktop?: boolean;
   onNavigateTab?: (tab: string, params?: any) => void;
   onImportHoldings?: (holdings: SimpleHolding[], mode: "merge" | "replace") => void;
+  statementImportGateway?: ReturnType<typeof createStatementImportClient> | null;
   unifiedPortfolioAnalytics: {
     totalCurrent: number;
     totalInvested: number;
@@ -52,6 +54,7 @@ export const PortfoliosScreen: React.FC<PortfoliosScreenProps> = React.memo(({
   theme,
   onNavigateTab,
   onImportHoldings,
+  statementImportGateway,
   unifiedPortfolioAnalytics,
   taxReporting,
   isMarketRefreshing,
@@ -950,8 +953,7 @@ export const PortfoliosScreen: React.FC<PortfoliosScreenProps> = React.memo(({
         visible={isImportOpen}
         onClose={() => setIsImportOpen(false)}
         theme={theme}
-        clientName="Unified Portfolio"
-        onImportHoldings={onImportHoldings}
+        gateway={statementImportGateway}
       />
 
       <AccountAggregatorModal

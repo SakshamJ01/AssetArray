@@ -22,6 +22,7 @@ import { StatementImportModal } from "../components/modals/StatementImportModal"
 import { AccountAggregatorModal } from "../components/modals/AccountAggregatorModal";
 import { ClientPortalModal } from "../components/modals/ClientPortalModal";
 import { SimpleHolding } from "../services/rebalancer";
+import type { createStatementImportClient } from "../services/secureSync";
 import { Client360Workspace, MobileExecutiveBriefCard } from "../components/client360";
 
 export interface ClientsScreenProps {
@@ -58,6 +59,7 @@ export interface ClientsScreenProps {
   selectedClientMessageDraft: string;
   selectedClientReportDraft: string;
   onImportHoldings?: (holdings: SimpleHolding[], mode: "merge" | "replace") => void;
+  statementImportGateway?: ReturnType<typeof createStatementImportClient> | null;
   goals?: Goal[];
   onNavigateTab?: (tab: string, params?: any) => void;
   styles: any;
@@ -232,6 +234,7 @@ export const ClientsScreen: React.FC<ClientsScreenProps> = React.memo(({
   selectedClientMessageDraft,
   selectedClientReportDraft,
   onImportHoldings,
+  statementImportGateway,
   goals = [],
   onNavigateTab,
   styles,
@@ -920,8 +923,8 @@ export const ClientsScreen: React.FC<ClientsScreenProps> = React.memo(({
         visible={showImportModal}
         onClose={() => setShowImportModal(false)}
         theme={theme}
-        clientName={selectedClient ? selectedClient.name : "Client Portfolio"}
-        onImportHoldings={onImportHoldings}
+        clientId={selectedClient?.id ?? null}
+        gateway={statementImportGateway}
       />
 
       <AccountAggregatorModal

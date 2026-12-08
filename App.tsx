@@ -76,6 +76,7 @@ import {
   AiProviderState,
   getAdvisorProfile,
   createBackendMarketClient,
+  createStatementImportClient,
   getAiProviderStatus,
   loginAdvisor,
   loginWithGoogle,
@@ -1417,6 +1418,9 @@ function AppContent() {
 
   const visibleTabs = useMemo(() => VISIBLE_TABS, []);
   const mobileTabs = useMemo(() => MOBILE_TABS, []);
+  const statementImportGateway = useMemo(() => authSession?.accessToken
+    ? createStatementImportClient({ endpoint: cloudSettings.endpoint, accessToken: authSession.accessToken })
+    : null, [authSession?.accessToken, cloudSettings.endpoint]);
 
   async function handleBiometricUnlock() {
     if (!authSession || !deskPinVerifier?.biometricEnabled) return;
@@ -3368,6 +3372,7 @@ function AppContent() {
                 if (params?.query) setAiResearchQuery(params.query);
               }}
               onImportHoldings={handleImportClientHoldings}
+              statementImportGateway={statementImportGateway}
               unifiedPortfolioAnalytics={unifiedPortfolioAnalytics}
               taxReporting={taxReporting}
               isMarketRefreshing={isMarketRefreshing}
@@ -3522,6 +3527,7 @@ function AppContent() {
             selectedClientMessageDraft={selectedClientMessageDraft}
             selectedClientReportDraft={selectedClientReportDraft}
             onImportHoldings={handleImportClientHoldings}
+              statementImportGateway={statementImportGateway}
             goals={goals}
             onNavigateTab={(tab, params) => {
               setActiveTab(tab as AppTab);

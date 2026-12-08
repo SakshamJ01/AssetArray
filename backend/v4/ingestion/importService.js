@@ -153,9 +153,28 @@ function createImportService({ getDb, commit }) {
 
   return {
     stage, apply, resolve,
+    async listTargets(firmId, clientId) {
+      const { portfolios, clients } = stores();
+      const candidates = await portfolios.find({ firmId, ...(clientId ? { clientId } : {}) }, {
+        projection: { _id: 0, id: 1, clientId: 1, currency: 1, version: 1 },
+      }).sort({ clientId: 1, id: 1 }).limit(200).toArray();
+      const clientIds = [...new Set(candidates.map(row => row.clientId).filter(id => typeof id === "string"))];
+      if (!clientIds.length) return [];
+      const names = await clients.find({ firmId, id: { $in: clientIds } }, {
+        projection: { _id: 0, id: 1, name: 1 },
+      }).toArray();
+      const byId = new Map(names.map(row => [row.id, row.name]));
+      return candidates.filter(row => byId.has(row.clientId)).map(row => ({
+        ...row, clientName: byId.get(row.clientId), version: portfolioVersion(row),
+      }));
+    },
+    listJobs: (tenantId, portfolioId) => stores().jobs.find({ tenantId, portfolioId }, {
+      projection: { _id: 0, jobId: 1, status: 1, startedAt: 1, recordCounts: 1 },
+    }).sort({ startedAt: -1, jobId: -1 }).limit(20).toArray(),
     getJob: (tenantId, jobId) => stores().jobs.findOne({ tenantId, jobId }, { projection: { _id: 0 } }),
     listDiscrepancies: (tenantId, filter) => stores().discrepancies
-      .find({ ...filter, tenantId }, { projection: { _id: 0 } }).sort({ detectedAt: -1, discrepancyId: 1 }).limit(100).toArray(),
+      .find({ ...filter, tenantId }, { projection: { _id: 0 } })
+      .sort({ detectedAt: -1, discrepancyId: 1 }).limit(filter.jobId ? 500 : 100).toArray(),
   };
 }
 

@@ -132,6 +132,7 @@ class DatabaseManager {
         this.collections.workflowReports.createIndex({ tenantId: 1, reportId: 1 }, { unique: true }),
         this.collections.workflowReports.createIndex({ tenantId: 1, createdAt: -1 }),
         this.collections.statementImports.createIndex({ tenantId: 1, jobId: 1 }, { unique: true }),
+        this.collections.statementImports.createIndex({ tenantId: 1, portfolioId: 1, startedAt: -1 }),
         this.collections.statementDiscrepancies.createIndex({ tenantId: 1, discrepancyId: 1 }, { unique: true }),
         this.collections.statementDiscrepancies.createIndex({ tenantId: 1, jobId: 1, status: 1 }),
         this.collections.advisorTasks.createIndex({ firmId: 1, id: 1 }),

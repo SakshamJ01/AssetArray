@@ -1,873 +1,297 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
+import { Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import type { AppTheme } from "../../theme";
+import type { AssetClass } from "../../types/wealth";
+import type { createStatementImportClient } from "../../services/secureSync";
 import {
-  Alert,
-  Modal,
-  Platform,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  TextInput,
-  useWindowDimensions,
-  View,
-} from "react-native";
-import { AppTheme } from "../../theme";
-import {
-  parseStatement,
-  SAMPLE_STATEMENTS,
-} from "../../services/statementParser";
-import { SimpleHolding } from "../../services/rebalancer";
-import {
-  subscribeToShowSampleData,
-  getCachedShowSampleDataSetting,
-} from "../../services/sampleDataSettings";
+  mapStatementCsv, MAX_STATEMENT_LENGTH, STATEMENT_ASSET_CLASSES,
+  type ImportDiscrepancy, type ImportHistory, type ImportPreview, type ImportTarget,
+} from "../../services/statementImport";
+import { newPinSalt } from "../../services/pinCrypto";
+
+type StatementGateway = ReturnType<typeof createStatementImportClient>;
 
 export interface StatementImportModalProps {
   visible: boolean;
   onClose: () => void;
   theme: AppTheme;
-  clientName?: string;
-  onImportHoldings?: (holdings: SimpleHolding[], mode: "merge" | "replace") => void;
+  // null is the Clients screen with no selected client; undefined is the portfolio selector.
+  clientId?: string | null;
+  gateway?: StatementGateway | null;
 }
 
-export const StatementImportModal: React.FC<StatementImportModalProps> = (props) => {
+export function StatementImportModal(props: StatementImportModalProps) {
   if (!props.visible) return null;
-  return <StatementImportModalContent {...props} />;
-};
+  return <StatementImportContent {...props} />;
+}
 
-const StatementImportModalContent: React.FC<StatementImportModalProps> = ({
-  visible,
-  onClose,
-  theme,
-  clientName = "Client Portfolio",
-  onImportHoldings,
-}) => {
-  const { width: windowWidth } = useWindowDimensions();
-  const isMobile = windowWidth < 768;
+function StatementImportContent({ onClose, theme, clientId, gateway }: StatementImportModalProps) {
+  const [targets, setTargets] = useState<ImportTarget[]>([]);
+  const [target, setTarget] = useState<ImportTarget | null>(null);
+  const [history, setHistory] = useState<ImportHistory[]>([]);
+  const [preview, setPreview] = useState<ImportPreview | null>(null);
+  const [conflicts, setConflicts] = useState<ImportDiscrepancy[]>([]);
+  const [notes, setNotes] = useState<Record<string, string>>({});
+  const [rows, setRows] = useState("");
+  const [defaultClass, setDefaultClass] = useState<AssetClass>();
+  const [assumeCurrency, setAssumeCurrency] = useState(false);
+  const [serverHoldings, setServerHoldings] = useState<ImportPreview["records"] | null>(null);
+  const [error, setError] = useState("");
+  const [loadingTargets, setLoadingTargets] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const inFlight = useRef(false);
+  const pending = useRef<{ signature: string; key: string } | null>(null);
+  const text = { color: theme.colors.textPrimary };
+  const secondary = { color: theme.colors.textSecondary };
+  const input = { color: theme.colors.textPrimary, borderColor: theme.colors.border };
+  const openCount = conflicts.filter(row => row.status === "OPEN").length;
+  const readyToCommit = preview?.status === "PENDING_REVIEW" && !openCount && preview.expectedVersion === target?.version;
 
-  const isDark =
-    theme.colors.background === "#030712" ||
-    theme.colors.textPrimary === "#ffffff" ||
-    theme.colors.textPrimary === "#FFFFFF";
+  useEffect(() => {
+    setTargets([]);
+    setTarget(null);
+    setHistory([]);
+    setPreview(null);
+    setConflicts([]);
+    setServerHoldings(null);
+    if (!gateway || clientId === null) return;
+    let active = true;
+    setError("");
+    setLoadingTargets(true);
+    gateway.targets(clientId).then(data => { if (active) setTargets(data); })
+      .catch(err => { if (active) setError(err.message); })
+      .finally(() => { if (active) setLoadingTargets(false); });
+    return () => { active = false; };
+  }, [gateway, clientId]);
 
-  const brandColor = theme.colors.brand || "#E0A84C";
-
-  const [csvText, setCsvText] = useState<string>("");
-  const [importMode, setImportMode] = useState<"merge" | "replace">("merge");
-  const [successMessage, setSuccessMessage] = useState<string | null>(null);
-  const [showSampleData, setShowSampleData] = useState<boolean>(getCachedShowSampleDataSetting());
-
-  React.useEffect(() => {
-    const unsub = subscribeToShowSampleData((enabled) => setShowSampleData(enabled));
-    return unsub;
-  }, []);
-
-  const parseResult = useMemo(() => {
-    return parseStatement(csvText);
-  }, [csvText]);
-
-  const formatCurrency = (val: number) => {
-    if (val >= 10000000) return `₹${(val / 10000000).toFixed(2)} Cr`;
-    if (val >= 100000) return `₹${(val / 100000).toFixed(2)} L`;
-    return `₹${val.toLocaleString("en-IN")}`;
-  };
-
-  const getAssetClassBadgeStyle = (ac: string) => {
-    switch (ac) {
-      case "Equity":
-        return { bg: "rgba(16, 185, 129, 0.15)", text: "#10B981" };
-      case "Fixed Income":
-      case "Debt":
-        return { bg: "rgba(59, 130, 246, 0.15)", text: "#3B82F6" };
-      case "Commodities":
-        return { bg: "rgba(224, 168, 76, 0.15)", text: brandColor };
-      case "Mutual Fund":
-        return { bg: "rgba(168, 85, 247, 0.15)", text: "#A855F7" };
-      default:
-        return { bg: "rgba(148, 163, 184, 0.15)", text: "#94A3B8" };
+  async function run(action: () => Promise<void>) {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setBusy(true);
+    setError("");
+    try {
+      await action();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to complete the statement request.");
+    } finally {
+      inFlight.current = false;
+      setBusy(false);
     }
-  };
+  }
 
-  const handleFileUpload = (event: any) => {
-    if (Platform.OS === "web") {
-      const file = event.target?.files?.[0];
-      if (file) {
-        const reader = new FileReader();
-        reader.onload = (e) => {
-          const content = e.target?.result as string;
-          if (content) setCsvText(content);
-        };
-        reader.readAsText(file);
-      }
-    }
-  };
-
-  const handleApplyImport = () => {
-    if (!parseResult.success || parseResult.holdings.length === 0) {
-      if (Platform.OS === "web") {
-        window.alert("Please provide valid statement CSV data before importing.");
-      } else {
-        Alert.alert("Validation Error", "Please provide valid statement CSV data before importing.");
-      }
-      return;
-    }
-
-    if (onImportHoldings) {
-      onImportHoldings(parseResult.holdings, importMode);
-    }
-
-    setSuccessMessage(
-      `Successfully imported ${parseResult.holdings.length} holdings totaling ${formatCurrency(
-        parseResult.totalValue
-      )} to ${clientName}!`
+  function action(label: string, handler: () => void, disabled = busy) {
+    return (
+      <Pressable accessibilityRole="button" onPress={handler} disabled={disabled}
+        style={[styles.button, { borderColor: theme.colors.border, opacity: disabled ? 0.5 : 1 }]}>
+        <Text style={text}>{label}</Text>
+      </Pressable>
     );
+  }
 
-    setTimeout(() => {
-      setSuccessMessage(null);
-      onClose();
-    }, 1800);
-  };
+  function clearPreview() {
+    setPreview(null);
+    setConflicts([]);
+    setNotes({});
+    setServerHoldings(null);
+  }
+
+  async function loadPreview(job: ImportPreview, selected: ImportTarget) {
+    if (!gateway || job.portfolioId !== selected.id) throw new Error("This preview belongs to another portfolio.");
+    const review = await gateway.discrepancies(job.jobId);
+    setConflicts(review);
+    setNotes({});
+    setPreview(job);
+    setServerHoldings(null);
+    if (job.status === "COMPLETED") {
+      setServerHoldings(await gateway.portfolioHoldings(selected.id));
+    }
+  }
 
   return (
-    <Modal
-      visible={visible}
-      animationType="fade"
-      transparent
-      onRequestClose={onClose}
-    >
-      <View style={[styles.backdrop, isMobile && { padding: 8 }]}>
-        <View
-          style={[
-            styles.dialog,
-            isMobile && { maxWidth: "100%", maxHeight: "96%", borderRadius: 8 },
-            {
-              backgroundColor: isDark ? "#070D1B" : "#FFFFFF",
-              borderColor: isDark
-                ? "rgba(224, 168, 76, 0.35)"
-                : "rgba(179, 126, 40, 0.35)",
-            },
-          ]}
-        >
-          {/* Header */}
-          <View
-            style={[
-              styles.header,
-              {
-                borderBottomColor: isDark
-                  ? "rgba(255, 255, 255, 0.08)"
-                  : "rgba(15, 23, 42, 0.08)",
-              },
-            ]}
-          >
-            <View style={{ flex: 1 }}>
-              <View
-                style={[
-                  styles.tagBadge,
-                  {
-                    backgroundColor: isDark
-                      ? "rgba(224, 168, 76, 0.15)"
-                      : "rgba(179, 126, 40, 0.15)",
-                    borderColor: isDark
-                      ? "rgba(224, 168, 76, 0.3)"
-                      : "rgba(179, 126, 40, 0.3)",
-                  },
-                ]}
-              >
-                <Text style={[styles.tagText, { color: brandColor }]}>
-                  INSTITUTIONAL INGESTION
-                </Text>
-              </View>
-              <Text
-                style={[
-                  styles.title,
-                  { color: isDark ? "#F8FAFC" : theme.colors.textPrimary },
-                ]}
-              >
-                1-Click Broker Statement & CSV Importer
-              </Text>
-              <Text
-                style={[
-                  styles.subtitle,
-                  { color: isDark ? "#94A3B8" : theme.colors.textSecondary },
-                ]}
-              >
-                Ingest Zerodha, CAMS / KFintech CAS, ICICI Direct, or custodian CSVs for {clientName}.
-              </Text>
-            </View>
-
-            <Pressable
-              onPress={onClose}
-              style={[
-                styles.closeBtn,
-                {
-                  backgroundColor: isDark
-                    ? "rgba(255, 255, 255, 0.06)"
-                    : "rgba(15, 23, 42, 0.06)",
-                },
-              ]}
-            >
-              <Text
-                style={[
-                  styles.closeBtnText,
-                  { color: isDark ? "#94A3B8" : theme.colors.textSecondary },
-                ]}
-              >
-                ✕
-              </Text>
-            </Pressable>
+    <Modal visible transparent animationType="fade" onRequestClose={() => { if (!busy) onClose(); }}>
+      <View style={styles.backdrop}>
+        <View style={[styles.dialog, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
+          <View style={styles.row}>
+            <Text accessibilityRole="header" style={[styles.heading, text]}>Import statement</Text>
+            {action("Close", onClose)}
           </View>
-
-          <ScrollView
-            style={styles.scrollArea}
-            contentContainerStyle={{ padding: 20 }}
-            showsVerticalScrollIndicator={false}
-          >
-            {/* CSV Input Area */}
-            <View
-              style={[
-                styles.inputCard,
-                {
-                  backgroundColor: isDark
-                    ? "rgba(11, 19, 38, 0.75)"
-                    : "#FFFFFF",
-                  borderColor: isDark
-                    ? "rgba(224, 168, 76, 0.22)"
-                    : "rgba(179, 126, 40, 0.25)",
-                },
-              ]}
-            >
-              <View style={styles.cardHeaderRow}>
-                <Text
-                  style={[
-                    styles.cardHeaderTitle,
-                    { color: isDark ? "#F8FAFC" : theme.colors.textPrimary },
-                  ]}
-                >
-                  Statement CSV Data (Paste or Upload)
-                </Text>
-                {Platform.OS === "web" && (
-                  <label style={{ cursor: "pointer" }}>
-                    <input
-                      type="file"
-                      accept=".csv,.txt,.tsv"
-                      onChange={handleFileUpload}
-                      style={{ display: "none" }}
-                    />
-                    <View
-                      style={[
-                        styles.uploadBtn,
-                        {
-                          borderColor: brandColor,
-                          backgroundColor: isDark
-                            ? "rgba(224, 168, 76, 0.1)"
-                            : "rgba(179, 126, 40, 0.1)",
-                        },
-                      ]}
-                    >
-                      <Text style={[styles.uploadBtnText, { color: brandColor }]}>
-                        📁 Browse CSV File
-                      </Text>
+          <ScrollView contentContainerStyle={styles.content}>
+            <Text style={secondary}>Import new holdings into a server portfolio. Preview and review conflicts before committing.</Text>
+            {!gateway ? <Text style={secondary}>Sign in and unlock the desk to import.</Text> : null}
+            {clientId === null ? <Text style={secondary}>Select a client before opening statement import.</Text> : null}
+            {error ? <Text accessibilityRole="alert" style={{ color: "#ce513c" }}>{error}</Text> : null}
+            {gateway && clientId !== null ? (
+              <>
+                <Text style={[styles.label, text]}>Server portfolio</Text>
+                {loadingTargets ? <Text style={secondary}>Loading server portfolios…</Text> : null}
+                {!loadingTargets && !error && !targets.length
+                  ? <Text style={secondary}>No linked server portfolios found. Local holdings are unaffected.</Text> : null}
+                <View style={styles.wrap}>
+                  {targets.map(item => (
+                    <View key={item.id}>
+                      {action(
+                        item.clientName + " · " + item.id + " · " + (item.currency ?? "currency required") +
+                          (target?.id === item.id ? " · selected" : ""),
+                        () => void run(async () => {
+                          setTarget(item);
+                          setHistory([]);
+                          setAssumeCurrency(false);
+                          clearPreview();
+                          setHistory(await gateway.history(item.id));
+                        }),
+                      )}
                     </View>
-                  </label>
-                )}
-              </View>
-
-              {/* Quick Broker Samples */}
-              {showSampleData && (
-                <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8, marginBottom: 12 }}>
-                  <Text style={{ fontSize: 11, color: isDark ? "#94A3B8" : "#64748B", marginRight: 2 }}>
-                    Quick Broker Samples:
-                  </Text>
-                  {[
-                    { label: "Zerodha", key: "zerodha" },
-                    { label: "Upstox", key: "upstox" },
-                    { label: "ICICI Direct", key: "iciciDirect" },
-                    { label: "CAMS CAS", key: "camsCas" },
-                    { label: "Groww", key: "groww" },
-                  ].map((tpl) => (
-                    <Pressable
-                      key={tpl.key}
-                      onPress={() => setCsvText(SAMPLE_STATEMENTS[tpl.key as keyof typeof SAMPLE_STATEMENTS])}
-                      style={{
-                        paddingHorizontal: 8,
-                        paddingVertical: 4,
-                        borderRadius: 4,
-                        borderWidth: 1,
-                        borderColor: isDark ? "rgba(224, 168, 76, 0.4)" : "rgba(179, 126, 40, 0.4)",
-                        backgroundColor: isDark ? "rgba(224, 168, 76, 0.08)" : "rgba(179, 126, 40, 0.08)",
-                      }}
-                    >
-                      <Text style={{ fontSize: 11, fontWeight: "600", color: brandColor }}>
-                        ⚡ {tpl.label}
-                      </Text>
-                    </Pressable>
                   ))}
                 </View>
-              )}
-
-              <TextInput
-                style={[
-                  styles.csvTextArea,
-                  {
-                    color: isDark ? "#F8FAFC" : theme.colors.textPrimary,
-                    backgroundColor: isDark
-                      ? "rgba(255, 255, 255, 0.03)"
-                      : "rgba(15, 23, 42, 0.03)",
-                    borderColor: isDark
-                      ? "rgba(255, 255, 255, 0.12)"
-                      : "rgba(15, 23, 42, 0.12)",
-                  },
-                ]}
-                multiline
-                numberOfLines={6}
-                value={csvText}
-                onChangeText={setCsvText}
-                placeholder="Paste CSV text here (e.g. Symbol, Name, Quantity, Buy Price, Current Price, Current Value)..."
-                placeholderTextColor={isDark ? "#64748B" : "#94A3B8"}
-              />
-            </View>
-
-            {/* Parsing Metrics Banner */}
-            {parseResult.success ? (
-              <View
-                style={[
-                  styles.metricsRow,
-                  {
-                    backgroundColor: isDark
-                      ? "rgba(11, 19, 38, 0.85)"
-                      : "rgba(248, 250, 252, 0.95)",
-                    borderColor: brandColor,
-                  },
-                ]}
-              >
-                <View style={styles.metricCol}>
-                  <Text style={styles.metricLabel}>DETECTED BROKER</Text>
-                  <Text style={[styles.metricVal, { color: brandColor }]}>
-                    {parseResult.detectedBroker || "Standard CSV"}
-                  </Text>
-                </View>
-                <View style={styles.metricCol}>
-                  <Text style={styles.metricLabel}>POSITIONS RECOGNIZED</Text>
-                  <Text
-                    style={[
-                      styles.metricVal,
-                      { color: isDark ? "#F8FAFC" : theme.colors.textPrimary },
-                    ]}
-                  >
-                    {parseResult.holdings.length} Securities
-                  </Text>
-                </View>
-                <View style={styles.metricCol}>
-                  <Text style={styles.metricLabel}>TOTAL PORTFOLIO VALUE</Text>
-                  <Text style={[styles.metricVal, { color: "#10B981" }]}>
-                    {formatCurrency(parseResult.totalValue)}
-                  </Text>
-                </View>
-                <View style={styles.metricCol}>
-                  <Text style={styles.metricLabel}>TOTAL UNREALIZED GAIN</Text>
-                  <Text
-                    style={[
-                      styles.metricVal,
-                      {
-                        color:
-                          parseResult.totalGainLoss >= 0
-                            ? "#10B981"
-                            : "#EF4444",
-                      },
-                    ]}
-                  >
-                    {parseResult.totalGainLoss >= 0 ? "+" : ""}
-                    {formatCurrency(parseResult.totalGainLoss)}
-                  </Text>
-                </View>
-              </View>
-            ) : (
-              <View style={styles.errorBanner}>
-                <Text style={styles.errorTitle}>Parsing Issue Detected</Text>
-                {parseResult.errors.map((err, idx) => (
-                  <Text key={idx} style={styles.errorText}>
-                    • {err}
-                  </Text>
-                ))}
-              </View>
-            )}
-
-            {/* Parsed Holdings Table */}
-            {parseResult.success && (
-              <View
-                style={[
-                  styles.tableCard,
-                  {
-                    backgroundColor: isDark
-                      ? "rgba(11, 19, 38, 0.75)"
-                      : "#FFFFFF",
-                    borderColor: isDark
-                      ? "rgba(224, 168, 76, 0.22)"
-                      : "rgba(179, 126, 40, 0.25)",
-                  },
-                ]}
-              >
-                <Text
-                  style={[
-                    styles.tableTitle,
-                    { color: isDark ? "#F8FAFC" : theme.colors.textPrimary },
-                  ]}
-                >
-                  Validated Holdings Preview ({parseResult.holdings.length})
-                </Text>
-
-                <View style={styles.tableHeader}>
-                  <Text style={[styles.th, { flex: 1.5 }]}>SECURITY / SYMBOL</Text>
-                  <Text style={[styles.th, { flex: 1 }]}>ASSET CLASS</Text>
-                  <Text style={[styles.th, { flex: 1, textAlign: "right" }]}>VALUE</Text>
-                </View>
-
-                {parseResult.holdings.map((h, i) => {
-                  const badge = getAssetClassBadgeStyle(h.assetClass);
-                  return (
-                    <View
-                      key={h.id || i}
-                      style={[
-                        styles.tableRow,
-                        {
-                          borderBottomColor: isDark
-                            ? "rgba(255, 255, 255, 0.05)"
-                            : "rgba(15, 23, 42, 0.05)",
-                        },
-                      ]}
-                    >
-                      <View style={{ flex: 1.5 }}>
-                        <Text
-                          style={[
-                            styles.holdingName,
-                            { color: isDark ? "#F8FAFC" : theme.colors.textPrimary },
-                          ]}
-                          numberOfLines={1}
-                        >
-                          {h.assetName}
-                        </Text>
-                        <Text style={styles.holdingSymbol}>{h.symbol || h.ticker}</Text>
-                      </View>
-
-                      <View style={{ flex: 1 }}>
-                        <View
-                          style={[
-                            styles.classBadge,
-                            { backgroundColor: badge.bg },
-                          ]}
-                        >
-                          <Text
-                            style={[
-                              styles.classBadgeText,
-                              { color: badge.text },
-                            ]}
-                          >
-                            {h.assetClass}
-                          </Text>
+              </>
+            ) : null}
+            {gateway && target ? (
+              <>
+                <Text style={secondary}>Portfolio {target.id} · Revision {target.version}</Text>
+                {history.length ? (
+                  <>
+                    <Text style={[styles.label, text]}>Recent imports</Text>
+                    <View style={styles.wrap}>
+                      {history.map(job => (
+                        <View key={job.jobId}>
+                          {action(new Date(job.startedAt).toLocaleString() + " · " + job.status, () => void run(async () => {
+                            clearPreview();
+                            await loadPreview(await gateway.preview(job.jobId), target);
+                          }))}
                         </View>
-                      </View>
-
-                      <View style={{ flex: 1, alignItems: "flex-end" }}>
-                        <Text
-                          style={[
-                            styles.holdingVal,
-                            { color: isDark ? "#F8FAFC" : theme.colors.textPrimary },
-                          ]}
-                        >
-                          {formatCurrency(h.currentValue)}
-                        </Text>
-                        <Text style={styles.holdingWeight}>
-                          {(
-                            (h.currentValue / (parseResult.totalValue || 1)) *
-                            100
-                          ).toFixed(1)}
-                          %
-                        </Text>
-                      </View>
+                      ))}
                     </View>
-                  );
-                })}
-              </View>
-            )}
-
-            {/* Import Mode Selection */}
-            {parseResult.success && (
-              <View style={styles.modeRow}>
-                <Text
-                  style={[
-                    styles.modeLabel,
-                    { color: isDark ? "#94A3B8" : theme.colors.textSecondary },
-                  ]}
-                >
-                  Portfolio Action:
+                  </>
+                ) : null}
+                {!target.currency ? <Text style={secondary}>Configure the server portfolio currency before importing.</Text> : null}
+                {target.currency && !preview ? (
+                  <>
+                    <Text style={[styles.label, text]}>CSV or TSV statement</Text>
+                    {Platform.OS === "web" ? (
+                      <input
+                        aria-label="Upload statement"
+                        type="file"
+                        accept=".csv,.tsv,.txt"
+                        disabled={busy}
+                        onChange={event => {
+                          const file = event.currentTarget.files?.[0];
+                          if (!file) return;
+                          void run(async () => {
+                            if (file.size > MAX_STATEMENT_LENGTH) throw new Error("Choose a statement smaller than 256 kB.");
+                            setRows(await file.text());
+                          });
+                        }}
+                      />
+                    ) : null}
+                    <TextInput
+                      accessibilityLabel="Statement text"
+                      placeholder="Paste CSV or TSV rows"
+                      multiline editable={!busy}
+                      style={[styles.statement, input]}
+                      value={rows}
+                      onChangeText={setRows}
+                    />
+                    <Text style={secondary}>If the statement has no asset class column, choose the class for all rows.</Text>
+                    <View style={styles.wrap}>
+                      {STATEMENT_ASSET_CLASSES.map(value => (
+                        <View key={value}>{action(value + (value === defaultClass ? " · selected" : ""), () => setDefaultClass(value))}</View>
+                      ))}
+                    </View>
+                    <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: assumeCurrency }}
+                      disabled={busy} onPress={() => setAssumeCurrency(value => !value)}>
+                      <Text style={text}>{assumeCurrency ? "✓ " : "○ "}If absent, use portfolio currency ({target.currency})</Text>
+                    </Pressable>
+                    {action("Create preview", () => void run(async () => {
+                      const mapped = mapStatementCsv(rows, {
+                        currency: target.currency!, fallbackAssetClass: defaultClass, assumePortfolioCurrency: assumeCurrency,
+                      });
+                      const signature = JSON.stringify([target.id, target.version, mapped]);
+                      if (pending.current?.signature !== signature) pending.current = { signature, key: "stmt_" + newPinSalt() };
+                      await loadPreview(await gateway.createPreview(pending.current.key, target, mapped), target);
+                      setRows("");
+                    }), busy || !rows.trim())}
+                  </>
+                ) : null}
+              </>
+            ) : null}
+            {gateway && target && preview ? (
+              <>
+                <Text style={[styles.label, text]}>Statement preview</Text>
+                <Text style={secondary}>
+                  {preview.recordCounts.accepted} validated · {preview.recordCounts.rejected} rejected · {openCount} open conflicts
                 </Text>
-                <View style={styles.modeButtons}>
-                  <Pressable
-                    style={[
-                      styles.modeBtn,
-                      importMode === "merge" && {
-                        borderColor: brandColor,
-                        backgroundColor: isDark
-                          ? "rgba(224, 168, 76, 0.15)"
-                          : "rgba(179, 126, 40, 0.15)",
-                      },
-                    ]}
-                    onPress={() => setImportMode("merge")}
-                  >
-                    <Text
-                      style={[
-                        styles.modeBtnText,
-                        importMode === "merge" && {
-                          color: brandColor,
-                          fontWeight: "800",
-                        },
-                      ]}
-                    >
-                      ✓ Merge with Existing
+                {preview.errors.map(issue => (
+                  <Text key={issue.line} style={secondary}>Row {issue.line}: {issue.code.replace(/_/g, " ").toLowerCase()}</Text>
+                ))}
+                {preview.records.slice(0, 25).map(row => (
+                  <Text key={row.ticker} style={text}>{row.ticker} · {row.quantity} units · {row.currency} {row.currentValue}</Text>
+                ))}
+                {preview.records.length > 25 ? <Text style={secondary}>Showing the first 25 validated rows.</Text> : null}
+                {preview.status === "PENDING_REVIEW" && preview.expectedVersion !== target.version ? (
+                  <Text style={secondary}>The portfolio changed. Create a new preview using the current revision.</Text>
+                ) : null}
+                {preview.status === "PENDING_REVIEW" ? conflicts.map(item => (
+                  <View key={item.discrepancyId} style={[styles.conflict, { borderColor: theme.colors.border }]}>
+                    <Text style={text}>
+                      {item.entity.symbol} already exists · stored {item.expected.currentValue ?? "unknown"} · statement {item.observed.currentValue}
                     </Text>
-                  </Pressable>
-                  <Pressable
-                    style={[
-                      styles.modeBtn,
-                      importMode === "replace" && {
-                        borderColor: "#EF4444",
-                        backgroundColor: "rgba(239, 68, 68, 0.15)",
-                      },
-                    ]}
-                    onPress={() => setImportMode("replace")}
-                  >
-                    <Text
-                      style={[
-                        styles.modeBtnText,
-                        importMode === "replace" && {
-                          color: "#EF4444",
-                          fontWeight: "800",
-                        },
-                      ]}
-                    >
-                      Replace Entire Portfolio
-                    </Text>
-                  </Pressable>
-                </View>
-              </View>
-            )}
-
-            {successMessage && (
-              <View style={styles.successBox}>
-                <Text style={styles.successText}>✓ {successMessage}</Text>
-              </View>
-            )}
+                    {item.status === "RESOLVED" ? <Text style={secondary}>Existing holding kept.</Text> : (
+                      <>
+                        <TextInput
+                          accessibilityLabel={`Resolution note for ${item.entity.symbol}`}
+                          placeholder="Reason for keeping the existing holding"
+                          style={[styles.note, input]} editable={!busy}
+                          value={notes[item.discrepancyId] ?? ""}
+                          onChangeText={note => setNotes(current => ({ ...current, [item.discrepancyId]: note }))}
+                        />
+                        {action("Keep existing " + item.entity.symbol, () => void run(async () => {
+                          const resolved = await gateway.keepExisting(item.discrepancyId, notes[item.discrepancyId]);
+                          setConflicts(current => current.map(row => row.discrepancyId === resolved.discrepancyId ? resolved : row));
+                        }), busy || !notes[item.discrepancyId]?.trim())}
+                      </>
+                    )}
+                  </View>
+                )) : null}
+                {preview.status === "COMPLETED" ? (
+                  <>
+                    <Text style={[styles.label, text]}>Committed to server portfolio</Text>
+                    <Text style={secondary}>{preview.addedCount ?? 0} holdings added · {preview.skippedCount ?? 0} kept · Revision {preview.committedVersion}</Text>
+                    {serverHoldings ? <Text style={secondary}>Server portfolio now contains {serverHoldings.length} holdings.</Text> : null}
+                    <Text style={secondary}>The desktop’s local portfolio totals are separate from these server records.</Text>
+                  </>
+                ) : action("Commit to server portfolio", () => void run(async () => {
+                  const committed = await gateway.commit(preview.jobId);
+                  setPreview(committed);
+                  setServerHoldings(await gateway.portfolioHoldings(target.id));
+                }), busy || !readyToCommit)}
+                {action("Start another preview", () => void run(async () => {
+                  const options = await gateway.targets(clientId ?? undefined);
+                  const current = options.find(item => item.id === target.id);
+                  setTargets(options);
+                  setTarget(current ?? null);
+                  clearPreview();
+                  setHistory(current ? await gateway.history(current.id) : []);
+                }))}
+              </>
+            ) : null}
+            {busy ? <Text accessibilityLiveRegion="polite" style={secondary}>Working…</Text> : null}
           </ScrollView>
-
-          {/* Footer Actions */}
-          <View
-            style={[
-              styles.footer,
-              {
-                borderTopColor: isDark
-                  ? "rgba(255, 255, 255, 0.08)"
-                  : "rgba(15, 23, 42, 0.08)",
-              },
-            ]}
-          >
-            <Pressable
-              onPress={handleApplyImport}
-              disabled={!parseResult.success}
-              style={[
-                styles.applyBtn,
-                {
-                  backgroundColor: parseResult.success
-                    ? brandColor
-                    : "rgba(148, 163, 184, 0.3)",
-                },
-              ]}
-            >
-              <Text style={styles.applyBtnText}>
-                {parseResult.success
-                  ? `Execute Import (${parseResult.holdings.length} Securities • ${formatCurrency(
-                      parseResult.totalValue
-                    )})`
-                  : "Enter Valid Statement Data"}
-              </Text>
-            </Pressable>
-          </View>
         </View>
       </View>
     </Modal>
   );
-};
+}
 
 const styles = StyleSheet.create({
-  backdrop: {
-    flex: 1,
-    backgroundColor: "rgba(3, 7, 18, 0.82)",
-    justifyContent: "center",
-    alignItems: "center",
-    padding: 16,
-  },
-  dialog: {
-    width: "100%",
-    maxWidth: 860,
-    maxHeight: "92%",
-    borderRadius: 12,
-    borderWidth: 1,
-    overflow: "hidden",
-    shadowColor: "#000",
-    shadowOpacity: 0.5,
-    shadowRadius: 24,
-    shadowOffset: { width: 0, height: 8 },
-  },
-  header: {
-    flexDirection: "row",
-    alignItems: "flex-start",
-    padding: 20,
-    borderBottomWidth: 1,
-  },
-  tagBadge: {
-    alignSelf: "flex-start",
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 4,
-    borderWidth: 1,
-    marginBottom: 6,
-  },
-  tagText: {
-    fontSize: 9,
-    fontWeight: "800",
-    letterSpacing: 1,
-  },
-  title: {
-    fontSize: 18,
-    fontWeight: "800",
-    letterSpacing: 0.2,
-  },
-  subtitle: {
-    fontSize: 12,
-    marginTop: 2,
-  },
-  closeBtn: {
-    padding: 8,
-    borderRadius: 8,
-    marginLeft: 12,
-  },
-  closeBtnText: {
-    fontSize: 16,
-    fontWeight: "700",
-  },
-  scrollArea: {
-    flex: 1,
-  },
-  presetsBar: {
-    marginBottom: 14,
-  },
-  presetsLabel: {
-    fontSize: 11,
-    fontWeight: "700",
-    marginBottom: 6,
-  },
-  presetsList: {
-    flexDirection: "row",
-    gap: 8,
-    flexWrap: "wrap",
-  },
-  presetChip: {
-    paddingVertical: 6,
-    paddingHorizontal: 12,
-    borderRadius: 8,
-    borderWidth: 1,
-  },
-  presetText: {
-    fontSize: 11,
-    fontWeight: "700",
-  },
-  inputCard: {
-    borderWidth: 1,
-    borderRadius: 8,
-    padding: 16,
-    marginBottom: 14,
-  },
-  cardHeaderRow: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-    marginBottom: 8,
-  },
-  cardHeaderTitle: {
-    fontSize: 13,
-    fontWeight: "700",
-  },
-  uploadBtn: {
-    paddingVertical: 4,
-    paddingHorizontal: 10,
-    borderRadius: 6,
-    borderWidth: 1,
-  },
-  uploadBtnText: {
-    fontSize: 11,
-    fontWeight: "700",
-  },
-  csvTextArea: {
-    borderWidth: 1,
-    borderRadius: 8,
-    padding: 12,
-    fontSize: 12,
-    fontFamily: Platform.OS === "web" ? "monospace" : undefined,
-    minHeight: 110,
-    textAlignVertical: "top",
-  },
-  metricsRow: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    flexWrap: "wrap",
-    gap: 12,
-    padding: 14,
-    borderRadius: 12,
-    borderWidth: 1,
-    marginBottom: 14,
-  },
-  metricCol: {
-    minWidth: 140,
-  },
-  metricLabel: {
-    fontSize: 9,
-    fontWeight: "800",
-    color: "#94A3B8",
-    letterSpacing: 0.8,
-  },
-  metricVal: {
-    fontSize: 15,
-    fontWeight: "800",
-    marginTop: 3,
-  },
-  errorBanner: {
-    backgroundColor: "rgba(239, 68, 68, 0.12)",
-    borderWidth: 1,
-    borderColor: "rgba(239, 68, 68, 0.35)",
-    borderRadius: 8,
-    padding: 12,
-    marginBottom: 14,
-  },
-  errorTitle: {
-    fontSize: 13,
-    fontWeight: "800",
-    color: "#EF4444",
-    marginBottom: 4,
-  },
-  errorText: {
-    fontSize: 11,
-    color: "#FCA5A5",
-    lineHeight: 16,
-  },
-  tableCard: {
-    borderWidth: 1,
-    borderRadius: 8,
-    padding: 14,
-    marginBottom: 14,
-  },
-  tableTitle: {
-    fontSize: 13,
-    fontWeight: "700",
-    marginBottom: 10,
-  },
-  tableHeader: {
-    flexDirection: "row",
-    paddingBottom: 8,
-    borderBottomWidth: 1,
-    borderBottomColor: "rgba(255, 255, 255, 0.08)",
-  },
-  th: {
-    fontSize: 10,
-    fontWeight: "800",
-    color: "#94A3B8",
-    letterSpacing: 0.5,
-  },
-  tableRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    paddingVertical: 8,
-    borderBottomWidth: 1,
-  },
-  holdingName: {
-    fontSize: 12,
-    fontWeight: "700",
-  },
-  holdingSymbol: {
-    fontSize: 10,
-    color: "#94A3B8",
-    marginTop: 1,
-  },
-  classBadge: {
-    alignSelf: "flex-start",
-    paddingVertical: 2,
-    paddingHorizontal: 8,
-    borderRadius: 4,
-  },
-  classBadgeText: {
-    fontSize: 10,
-    fontWeight: "700",
-  },
-  holdingVal: {
-    fontSize: 12,
-    fontWeight: "800",
-  },
-  holdingWeight: {
-    fontSize: 10,
-    color: "#94A3B8",
-    marginTop: 1,
-  },
-  modeRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    marginBottom: 14,
-    flexWrap: "wrap",
-    gap: 10,
-  },
-  modeLabel: {
-    fontSize: 12,
-    fontWeight: "700",
-  },
-  modeButtons: {
-    flexDirection: "row",
-    gap: 8,
-  },
-  modeBtn: {
-    paddingVertical: 6,
-    paddingHorizontal: 12,
-    borderRadius: 8,
-    borderWidth: 1,
-    borderColor: "rgba(255, 255, 255, 0.12)",
-  },
-  modeBtnText: {
-    fontSize: 11,
-    color: "#94A3B8",
-  },
-  successBox: {
-    backgroundColor: "rgba(16, 185, 129, 0.15)",
-    borderColor: "rgba(16, 185, 129, 0.4)",
-    borderWidth: 1,
-    borderRadius: 8,
-    padding: 10,
-    marginBottom: 14,
-  },
-  successText: {
-    color: "#10B981",
-    fontSize: 12,
-    fontWeight: "700",
-    textAlign: "center",
-  },
-  footer: {
-    padding: 16,
-    borderTopWidth: 1,
-  },
-  applyBtn: {
-    paddingVertical: 12,
-    borderRadius: 8,
-    alignItems: "center",
-  },
-  applyBtnText: {
-    color: "#030712",
-    fontSize: 14,
-    fontWeight: "800",
-  },
+  backdrop: { flex: 1, backgroundColor: "rgba(0,0,0,0.62)", justifyContent: "center", alignItems: "center", padding: 16 },
+  dialog: { width: "100%", maxWidth: 790, maxHeight: "92%", padding: 16, borderRadius: 12, borderWidth: 1 },
+  row: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 },
+  heading: { fontSize: 20, fontWeight: "700" },
+  content: { gap: 12, paddingVertical: 12 },
+  wrap: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
+  label: { fontWeight: "700" },
+  button: { paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8, borderWidth: 1, alignSelf: "flex-start" },
+  statement: { minHeight: 125, padding: 10, borderRadius: 8, borderWidth: 1, textAlignVertical: "top" },
+  conflict: { gap: 8, padding: 10, borderRadius: 8, borderWidth: 1 },
+  note: { padding: 8, borderRadius: 8, borderWidth: 1 },
 });

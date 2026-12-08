@@ -1724,6 +1724,7 @@ const statementImports = createImportService({
     jobs: dbManager.getCollection("statementImports"),
     discrepancies: dbManager.getCollection("statementDiscrepancies"),
     portfolios: dbManager.getCollection("portfolios"),
+    clients: dbManager.getCollection("clients"),
   } : null,
   commit: auditedCommit,
 });

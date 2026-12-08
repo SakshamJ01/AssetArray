@@ -3,6 +3,7 @@ import { Alert, Pressable, StyleSheet, Switch, Text, View, Platform, TextInput }
 import { AppTheme } from "../theme";
 import { radiusTokens, surfaceTokens, semanticStatusColors } from "../theme/tokens";
 import { storageService } from "../platform/storage";
+import { LegacyBackupRecoveryForm } from "../components/LegacyBackupRecoveryForm";
 import { FirmProfile, defaultFirmProfile } from "../types/wealth";
 import { GoogleSignInButton } from "../components/auth/GoogleSignInButton";
 import {
@@ -32,6 +33,7 @@ export interface SettingsScreenProps {
   setIsSyncModalOpen: (val: boolean) => void;
   syncToCloud: (passphrase: string) => Promise<void>;
   restoreFromCloud: (previous: boolean, passphrase: string) => Promise<void>;
+  previewLegacyBackup: (oldPin: string, newPassphrase: string) => Promise<void>;
   clearAllLocalData: () => Promise<void>;
   requestConfirm: (confirm: {
     title: string;
@@ -129,6 +131,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   setIsSyncModalOpen,
   syncToCloud,
   restoreFromCloud,
+  previewLegacyBackup,
   clearAllLocalData,
   requestConfirm,
   setIsBroadcastModalOpen,
@@ -504,6 +507,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
             <Text style={localStyles.btnOutlineText}>Preview Previous Backup</Text>
           </Pressable>
         </View>
+        <LegacyBackupRecoveryForm theme={theme} onPreview={previewLegacyBackup} />
       </View>
 
       {/* 6. NOTIFICATIONS & CAMPAIGNS */}

@@ -77,6 +77,7 @@ import {
   getAdvisorProfile,
   createBackendMarketClient,
   createStatementImportClient,
+  createLegacyBackupClient,
   getAiProviderStatus,
   loginAdvisor,
   loginWithGoogle,
@@ -88,11 +89,14 @@ import {
   refreshAdvisorToken,
 } from "./src/services/secureSync";
 import {
+  buildOwnerId,
   isPinLocked,
   recordPinFailure,
   clearPinFailures,
   pinLockDelayMs,
 } from "./src/services/pinCrypto";
+import { prepareLegacyBackup } from "./src/services/legacyBackupMigration";
+import { LegacyBackupRecoveryForm } from "./src/components/LegacyBackupRecoveryForm";
 import { GoogleSignInButton } from "./src/components/auth/GoogleSignInButton";
 import { buildAppTheme, styles, ThemeMode } from "./src/theme";
 import { SyncBadge } from "./src/components/SyncBadge";
@@ -587,6 +591,8 @@ function AppContent() {
     setRosterSaveError(false);
     setRosterIssue(null);
     setRecoveryPassphrase("");
+    setPendingConfirm(null);
+    setIsSyncing(false);
     setGoals([]);
     setAdvisorMessages([]);
     setVaultDocuments([]);
@@ -2244,6 +2250,61 @@ function AppContent() {
     }
   }
 
+  async function previewLegacyBackup(oldPin: string, newPassphrase: string) {
+    if (!authSession || !isUnlocked || isSyncing || !/^\d{4,6}$/.test(oldPin) ||
+        newPassphrase.trim().length < 16 || newPassphrase.length > 256) return;
+    const endpoint = cloudSettings.endpoint;
+    const generation = accountGeneration.current;
+    try {
+      if (accountCacheScope(endpoint, authSession.user) !== cacheScope) {
+        throw new Error("Sign in to this backend before recovering an older backup.");
+      }
+      setIsSyncing(true);
+      setSyncState("Looking for a verified older backup…");
+      const token = await refreshAccessTokenIfNeeded();
+      if (!token || generation !== accountGeneration.current) return;
+      const gateway = createLegacyBackupClient({ endpoint, accessToken: token, onUnauthorized: refreshAccessTokenIfNeeded });
+      const legacyOwnerId = buildOwnerId(oldPin);
+      const source = await gateway.preview(legacyOwnerId);
+      if (generation !== accountGeneration.current) return;
+      const scope = { ownerId: authSession.user.id, firmId: authSession.user.firmId! };
+      let prepared;
+      try {
+        prepared = prepareLegacyBackup(source.ciphertext, oldPin, newPassphrase, scope);
+      } catch {
+        throw new Error("The older backup could not be decrypted and verified with this PIN.");
+      }
+      setSyncState("Review older backup migration.");
+      requestConfirm({
+        title: "Migrate older backup",
+        message: `The recovered backup contains ${prepared.clientCount} client records. It will become this account's first cloud backup. The original encrypted copy will be retained. You can preview and restore the new backup with your new passphrase.`,
+        confirmLabel: "Save migrated backup",
+        action: () => {
+          if (generation !== accountGeneration.current) return;
+          setIsSyncing(true);
+          void gateway.migrate(legacyOwnerId, source.sourceDigest, prepared.ciphertext)
+            .then(() => {
+              if (generation === accountGeneration.current) {
+                setSyncState("Older backup migrated. Use the new passphrase to preview and restore it.");
+              }
+            })
+            .catch(error => {
+              if (generation === accountGeneration.current) {
+                setSyncState(error instanceof Error ? error.message : "Older backup migration failed.");
+              }
+            })
+            .finally(() => { if (generation === accountGeneration.current) setIsSyncing(false); });
+        },
+      });
+    } catch (error) {
+      if (generation === accountGeneration.current) {
+        setSyncState(error instanceof Error ? error.message : "Older backup recovery is unavailable.");
+      }
+    } finally {
+      if (generation === accountGeneration.current) setIsSyncing(false);
+    }
+  }
+
   const restoreSourceRef = useRef({ clients, marketMessage, goals, advisorMessages, vaultDocuments });
   restoreSourceRef.current = { clients, marketMessage, goals, advisorMessages, vaultDocuments };
 
@@ -2969,6 +3030,7 @@ function AppContent() {
                 onPress={() => void restoreFromCloud(true, recoveryPassphrase)}>
                 <Text style={styles.secondaryActionText}>Review previous backup</Text>
               </Pressable>
+              {!busy ? <LegacyBackupRecoveryForm theme={theme} onPreview={previewLegacyBackup} /> : null}
             </>
           ) : null}
           <Pressable accessibilityRole="button" style={styles.secondaryAction} disabled={busy}
@@ -3441,6 +3503,7 @@ function AppContent() {
             setIsSyncModalOpen={setIsSyncModalOpen}
             syncToCloud={syncToCloud}
             restoreFromCloud={restoreFromCloud}
+            previewLegacyBackup={previewLegacyBackup}
             clearAllLocalData={clearAllLocalData}
             requestConfirm={requestConfirm}
             setIsBroadcastModalOpen={setIsBroadcastModalOpen}

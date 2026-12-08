@@ -17,6 +17,8 @@ const IS_PRODUCTION = process.env.NODE_ENV === "production";
 
 const { validateEnv, parseTrustedProxyCidrs, DEFAULT_DEV_TOKEN_SECRET, DEFAULT_DEV_REFRESH_SECRET } = require("./config/env");
 const { createSharedRateLimiter } = require("./auth/sharedRateLimiter");
+const { validLegacyOwnerId, validSourceDigest, isAuthenticatedBackup, findLegacyBackup, migrateLegacyBackup } =
+  require("./db/legacyBackupRecovery");
 const { createFinnhubRouter } = require("./market/finnhubRoutes");
 const { readPortfolioDataQuality } = require("./portfolios/dataQuality");
 const { readAllocationOpportunities } = require("./portfolios/allocationOpportunities");
@@ -1316,6 +1318,53 @@ app.post("/api/sync", requireAuth, requirePermission(PERMISSIONS.SYNC_MANAGE), r
     return res.status(409).json({ error: "Cloud backup changed. Review the latest revision before retrying.", code: "BACKUP_REVISION_CONFLICT" });
   }
   return res.json({ ok: true, ...record });
+});
+
+app.post("/api/sync/legacy/preview", requireAuth, requirePermission(PERMISSIONS.SYNC_MANAGE), requireDb, async (req, res) => {
+  const { legacyOwnerId } = req.body || {};
+  if (!validLegacyOwnerId(legacyOwnerId)) return res.status(400).json({ error: "Invalid legacy backup reference." });
+  res.set("Cache-Control", "no-store");
+  try {
+    const source = await auditedCommit(session => findLegacyBackup(syncCol, {
+      user: req.user, legacyOwnerId, environment: (process.env.NODE_ENV || "development").toLowerCase(),
+    }, session), () => ({
+      firmId: req.user.firmId, actorId: req.user.id, action: "LEGACY_BACKUP_PREVIEWED",
+      entityType: "BACKUP", entityId: req.user.id,
+    }));
+    if (!source) return res.status(404).json({ error: "No verified older backup was found for this account." });
+    return res.json(source);
+  } catch {
+    return res.status(503).json({ error: "Older backup recovery is temporarily unavailable." });
+  }
+});
+
+app.post("/api/sync/legacy/migrate", requireAuth, requirePermission(PERMISSIONS.SYNC_MANAGE), requireDb, async (req, res) => {
+  const { legacyOwnerId, sourceDigest, ciphertext } = req.body || {};
+  if (!validLegacyOwnerId(legacyOwnerId) || !validSourceDigest(sourceDigest) || !isAuthenticatedBackup(ciphertext)) {
+    return res.status(400).json({ error: "A verified source and authenticated encrypted backup are required." });
+  }
+  res.set("Cache-Control", "no-store");
+  let outcome;
+  try {
+    await auditedCommit(async session => {
+      outcome = await migrateLegacyBackup(syncCol, {
+        user: req.user, legacyOwnerId, sourceDigest, ciphertext, environment: (process.env.NODE_ENV || "development").toLowerCase(),
+      }, session);
+      return outcome.kind === "migrated" ? outcome.saved : false;
+    }, saved => ({
+      firmId: req.user.firmId, actorId: req.user.id, action: "LEGACY_BACKUP_MIGRATED",
+      entityType: "BACKUP", entityId: saved.ownerId, metadata: { revision: saved.revision },
+    }));
+  } catch (error) {
+    if (error.code === 11000 && error.keyPattern?.ownerId) {
+      return res.status(409).json({ error: "This account already has a cloud backup. It was preserved." });
+    }
+    return res.status(503).json({ error: "The older backup could not be committed with its audit record." });
+  }
+  if (outcome.kind === "unavailable") return res.status(404).json({ error: "No verified older backup was found for this account." });
+  if (outcome.kind === "changed") return res.status(409).json({ error: "The older backup changed. Preview it again." });
+  if (outcome.kind === "existing") return res.status(409).json({ error: "This account already has a cloud backup. It was preserved." });
+  return res.status(outcome.kind === "migrated" ? 201 : 200).json(outcome.saved);
 });
 
 app.get("/api/sync/:ownerId", requireAuth, requirePermission(PERMISSIONS.SYNC_MANAGE), requireDb, async (req, res) => {

@@ -295,6 +295,30 @@ export async function pullPayload({
   }>;
 }
 
+export function createLegacyBackupClient({ endpoint, accessToken, onUnauthorized }: TokenOptions & {
+  onUnauthorized?: () => Promise<string | null>;
+}) {
+  async function post<T>(action: "preview" | "migrate", body: object): Promise<T> {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 15_000);
+    try {
+      const response = await authorizedFetch(`${normalizeEndpoint(endpoint)}/api/sync/legacy/${action}`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+        redirect: "error", signal: controller.signal,
+      }, accessToken, onUnauthorized);
+      if (!response.ok) throw new Error(await readErrorMessage(response, "Older backup recovery is unavailable."));
+      return await response.json() as T;
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+  return {
+    preview: (legacyOwnerId: string) => post<{ ciphertext: string; sourceDigest: string }>("preview", { legacyOwnerId }),
+    migrate: (legacyOwnerId: string, sourceDigest: string, ciphertext: string) =>
+      post<{ ownerId: string; revision: number; updatedAt: string }>("migrate", { legacyOwnerId, sourceDigest, ciphertext }),
+  };
+}
+
 export function createBroadcastClient({ endpoint, accessToken }: Omit<TokenOptions, "accessToken"> & { accessToken?: string }) {
   async function post<T>(path: string, body: unknown): Promise<T> {
     if (!accessToken) throw new Error("Sign in to prepare outreach.");

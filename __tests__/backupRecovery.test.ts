@@ -1,6 +1,7 @@
 import { createBackupManifest, readBackupManifest } from "../src/services/backupManifest";
 import { decryptPayload, encryptPayload } from "../src/services/pinCrypto";
 import { recoverInterruptedRestore, saveWithRestoreJournal } from "../src/services/restoreJournal";
+import { prepareLegacyBackup } from "../src/services/legacyBackupMigration";
 
 const scope = { ownerId: "owner-a", firmId: "firm-a" };
 
@@ -32,6 +33,24 @@ test("encrypted workspace backup restores all supported fields and rejects anoth
 test("legacy roster-only backups do not supply replacement goals, messages or vault records", () => {
   const roster = { clients: [], marketMessage: "Old" };
   expect(readBackupManifest({ app: "Asset Array", ...roster }, scope)).toEqual(roster);
+});
+
+test("legacy backup migration re-encrypts an owned roster and retains roster-only restore behavior", () => {
+  const oldPin = "4827";
+  const passphrase = "synthetic replacement backup";
+  const oldCiphertext = encryptPayload({
+    app: "Asset Array", clients: [
+      { id: "real", name: "Synthetic legitimate client" },
+      { id: "sample", name: "E2E_TEST Fixture" },
+    ],
+  }, oldPin);
+  const result = prepareLegacyBackup(oldCiphertext, oldPin, passphrase, scope);
+  expect(result.clientCount).toBe(1);
+  expect(result.ciphertext).not.toBe(oldCiphertext);
+  const manifest = decryptPayload(result.ciphertext, passphrase);
+  expect(readBackupManifest(manifest, scope)).toEqual({ clients: [{ id: "real", name: "Synthetic legitimate client" }] });
+  expect(() => readBackupManifest(manifest, { ...scope, ownerId: "another-user" })).toThrow(/another account/);
+  expect(() => decryptPayload(result.ciphertext, oldPin)).toThrow();
 });
 
 function memoryStorage(data = new Map<string, string>()) {

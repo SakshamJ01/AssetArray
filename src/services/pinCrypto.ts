@@ -1,4 +1,5 @@
 import CryptoJS from "crypto-js";
+import { Buffer } from "buffer";
 
 /**
  * Core-integrity PIN crypto (3.3.x).

@@ -1,5 +1,13 @@
 const { createSharedRateLimiter } = require("../backend/auth/sharedRateLimiter");
-const { validateEnv } = require("../backend/config/env");
+const { validateEnv, parseTrustedProxyCidrs } = require("../backend/config/env");
+
+test("proxy trust accepts explicit address ranges and rejects wildcard or hop count trust", () => {
+  expect(parseTrustedProxyCidrs("")).toEqual([]);
+  expect(parseTrustedProxyCidrs("192.0.2.10, 2001:db8::/48")).toEqual(["192.0.2.10", "2001:db8::/48"]);
+  for (const value of ["true", "1", "*", "0.0.0.0/0", "::/0", "10.0.0.0/33", "10.0.0.0/8,"]) {
+    expect(() => parseTrustedProxyCidrs(value)).toThrow(/TRUSTED_PROXY_CIDRS/);
+  }
+});
 
 test("shared rate buckets use the same hashed key for replicas and a new key after expiry", async () => {
   let now = 100;

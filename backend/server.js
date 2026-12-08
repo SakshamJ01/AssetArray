@@ -13,13 +13,16 @@ const MONGO_DB_NAME = process.env.MONGO_DB_NAME || "asset_array";
 const AUTH_REQUIRED = process.env.AUTH_REQUIRED !== "false";
 const IS_PRODUCTION = process.env.NODE_ENV === "production";
 
-const { validateEnv, DEFAULT_DEV_TOKEN_SECRET, DEFAULT_DEV_REFRESH_SECRET } = require("./config/env");
+const { validateEnv, parseTrustedProxyCidrs, DEFAULT_DEV_TOKEN_SECRET, DEFAULT_DEV_REFRESH_SECRET } = require("./config/env");
 const { createSharedRateLimiter } = require("./auth/sharedRateLimiter");
 const { readPortfolioDataQuality } = require("./portfolios/dataQuality");
+const { readAllocationOpportunities } = require("./portfolios/allocationOpportunities");
 const securityConfig = validateEnv({ strict: IS_PRODUCTION });
 if (!securityConfig.isValid) {
   throw new Error(`Production config invalid: ${securityConfig.errors.join(" ")}`);
 }
+const trustedProxyCidrs = parseTrustedProxyCidrs(process.env.TRUSTED_PROXY_CIDRS || "");
+if (trustedProxyCidrs.length) app.set("trust proxy", trustedProxyCidrs);
 const DEFAULT_PROD_CORS = "https://asset-array.web.app,https://asset-array.firebaseapp.com,https://assetarray.onrender.com";
 const DEFAULT_DEV_CORS = "https://asset-array.web.app,https://asset-array.firebaseapp.com,https://assetarray.onrender.com,http://localhost:8081,http://localhost:3000,http://localhost:4000";
 
@@ -103,9 +106,6 @@ let advisorTasksCol;
 let advisorActivityCol;
 let advisorDecisionsCol;
 
-const memAdvisorTasks = [];
-const memAdvisorActivities = [];
-const memAdvisorDecisions = [];
 
 app.disable("x-powered-by");
 app.use(cors({
@@ -1450,15 +1450,10 @@ app.use("/api/portfolios", requireAuth, createPortfolioAnalyticsRouter());
 // ==========================================
 
 // 1. Advisor Summary Metrics
-app.get("/api/advisor/summary", requireAuth, async (req, res) => {
+app.get("/api/advisor/summary", requireAuth, requirePermission(PERMISSIONS.TASKS_READ), requireDb, async (req, res) => {
   try {
     const userId = req.user.id;
-    let tasks = [];
-    if (advisorTasksCol) {
-      tasks = await advisorTasksCol.find({ userId }).toArray();
-    } else {
-      tasks = memAdvisorTasks.filter((t) => t.userId === userId);
-    }
+    const tasks = await advisorTasksCol.find({ userId }).toArray();
 
     const openCriticalAlerts = tasks.filter((t) => t.severity === "critical" && t.status !== "DONE").length;
     const openHighPriorityTasks = tasks.filter((t) => t.priority === "HIGH" && t.status !== "DONE").length;
@@ -1480,22 +1475,17 @@ app.get("/api/advisor/summary", requireAuth, async (req, res) => {
 });
 
 // 2. Advisor Task Management (GET / POST / PATCH)
-app.get("/api/advisor/tasks", requireAuth, async (req, res) => {
+app.get("/api/advisor/tasks", requireAuth, requirePermission(PERMISSIONS.TASKS_READ), requireDb, async (req, res) => {
   try {
     const userId = req.user.id;
-    let tasks = [];
-    if (advisorTasksCol) {
-      tasks = await advisorTasksCol.find({ userId }).sort({ priorityScore: -1 }).toArray();
-    } else {
-      tasks = memAdvisorTasks.filter((t) => t.userId === userId);
-    }
+    const tasks = await advisorTasksCol.find({ userId }).sort({ priorityScore: -1 }).toArray();
     res.json({ ok: true, total: tasks.length, tasks });
   } catch (err) {
     res.status(500).json({ error: "Failed to load advisor tasks." });
   }
 });
 
-app.post("/api/advisor/tasks", requireAuth, async (req, res) => {
+app.post("/api/advisor/tasks", requireAuth, requirePermission(PERMISSIONS.TASKS_WRITE), requireDb, async (req, res) => {
   try {
     const userId = req.user.id;
     const { title, clientId, clientName, type, priority, description, priorityScore, reason, evidence } = req.body || {};
@@ -1522,11 +1512,7 @@ app.post("/api/advisor/tasks", requireAuth, async (req, res) => {
       dueAt: req.body.dueAt || new Date().toISOString().split("T")[0],
     };
 
-    if (advisorTasksCol) {
-      await advisorTasksCol.insertOne(newTask);
-    } else {
-      memAdvisorTasks.unshift(newTask);
-    }
+    await advisorTasksCol.insertOne(newTask);
 
     await audit("advisor.task_created", { userId, taskId: newTask.id, title: newTask.title });
     res.status(201).json({ ok: true, task: newTask });
@@ -1535,7 +1521,7 @@ app.post("/api/advisor/tasks", requireAuth, async (req, res) => {
   }
 });
 
-app.patch("/api/advisor/tasks/:id", requireAuth, async (req, res) => {
+app.patch("/api/advisor/tasks/:id", requireAuth, requirePermission(PERMISSIONS.TASKS_WRITE), requireDb, async (req, res) => {
   try {
     const userId = req.user.id;
     const taskId = req.params.id;
@@ -1547,7 +1533,6 @@ app.patch("/api/advisor/tasks/:id", requireAuth, async (req, res) => {
       return;
     }
 
-    let updated = null;
     const updateDoc = {
       updatedAt: new Date().toISOString(),
     };
@@ -1555,21 +1540,11 @@ app.patch("/api/advisor/tasks/:id", requireAuth, async (req, res) => {
     if (notes !== undefined) updateDoc.notes = notes;
     if (status === "DONE") updateDoc.completedAt = new Date().toISOString();
 
-    if (advisorTasksCol) {
-      const result = await advisorTasksCol.findOneAndUpdate(
-        { id: taskId, userId },
-        { $set: updateDoc },
-        { returnDocument: "after" }
-      );
-      // mongodb v6 returns { value } ; v7 may return the document directly.
-      updated = result && typeof result === "object" && "value" in result ? result.value : result;
-    } else {
-      const idx = memAdvisorTasks.findIndex((t) => t.id === taskId && t.userId === userId);
-      if (idx !== -1) {
-        memAdvisorTasks[idx] = { ...memAdvisorTasks[idx], ...updateDoc };
-        updated = memAdvisorTasks[idx];
-      }
-    }
+    const updated = await advisorTasksCol.findOneAndUpdate(
+      { id: taskId, userId },
+      { $set: updateDoc },
+      { returnDocument: "after" }
+    );
 
     if (!updated) {
       res.status(404).json({ error: "Task not found or access denied." });
@@ -1584,17 +1559,12 @@ app.patch("/api/advisor/tasks/:id", requireAuth, async (req, res) => {
 });
 
 // 3. Fiduciary Activity Timeline (GET / POST)
-app.get("/api/advisor/activity", requireAuth, async (req, res) => {
+app.get("/api/advisor/activity", requireAuth, requirePermission(PERMISSIONS.CLIENT_READ), requireDb, async (req, res) => {
   try {
     const userId = req.user.id;
     const limit = Math.min(Math.max(Number(req.query.limit || 50), 1), 100);
 
-    let activities = [];
-    if (advisorActivityCol) {
-      activities = await advisorActivityCol.find({ userId }).sort({ timestamp: -1 }).limit(limit).toArray();
-    } else {
-      activities = memAdvisorActivities.filter((a) => a.userId === userId).slice(0, limit);
-    }
+    const activities = await advisorActivityCol.find({ userId }).sort({ timestamp: -1 }).limit(limit).toArray();
 
     res.json({ ok: true, total: activities.length, activities });
   } catch (err) {
@@ -1602,7 +1572,7 @@ app.get("/api/advisor/activity", requireAuth, async (req, res) => {
   }
 });
 
-app.post("/api/advisor/activity", requireAuth, async (req, res) => {
+app.post("/api/advisor/activity", requireAuth, requirePermission(PERMISSIONS.CLIENT_WRITE), requireDb, async (req, res) => {
   try {
     const userId = req.user.id;
     const { clientId, clientName, type, title, description, metadata } = req.body || {};
@@ -1625,11 +1595,7 @@ app.post("/api/advisor/activity", requireAuth, async (req, res) => {
       metadata: metadata || {},
     };
 
-    if (advisorActivityCol) {
-      await advisorActivityCol.insertOne(newActivity);
-    } else {
-      memAdvisorActivities.unshift(newActivity);
-    }
+    await advisorActivityCol.insertOne(newActivity);
 
     res.status(201).json({ ok: true, activity: newActivity });
   } catch (err) {
@@ -1638,22 +1604,17 @@ app.post("/api/advisor/activity", requireAuth, async (req, res) => {
 });
 
 // 4. Fiduciary Decision Journal (GET / POST)
-app.get("/api/advisor/decisions", requireAuth, async (req, res) => {
+app.get("/api/advisor/decisions", requireAuth, requirePermission(PERMISSIONS.DECISIONS_READ), requireDb, async (req, res) => {
   try {
     const userId = req.user.id;
-    let decisions = [];
-    if (advisorDecisionsCol) {
-      decisions = await advisorDecisionsCol.find({ userId }).sort({ createdAt: -1 }).toArray();
-    } else {
-      decisions = memAdvisorDecisions.filter((d) => d.userId === userId);
-    }
+    const decisions = await advisorDecisionsCol.find({ userId }).sort({ createdAt: -1 }).toArray();
     res.json({ ok: true, total: decisions.length, decisions });
   } catch (err) {
     res.status(500).json({ error: "Failed to load decision journal." });
   }
 });
 
-app.post("/api/advisor/decisions", requireAuth, async (req, res) => {
+app.post("/api/advisor/decisions", requireAuth, requirePermission(PERMISSIONS.DECISIONS_WRITE), requireDb, async (req, res) => {
   try {
     const userId = req.user.id;
     const { clientId, clientName, issue, evidence, decision, rationale, advisorFollowUp } = req.body || {};
@@ -1678,11 +1639,7 @@ app.post("/api/advisor/decisions", requireAuth, async (req, res) => {
       createdAt: new Date().toISOString(),
     };
 
-    if (advisorDecisionsCol) {
-      await advisorDecisionsCol.insertOne(newDecision);
-    } else {
-      memAdvisorDecisions.unshift(newDecision);
-    }
+    await advisorDecisionsCol.insertOne(newDecision);
 
     await audit("advisor.decision_logged", { userId, clientId, decisionId: newDecision.id });
     res.status(201).json({ ok: true, decision: newDecision });
@@ -1691,13 +1648,13 @@ app.post("/api/advisor/decisions", requireAuth, async (req, res) => {
   }
 });
 
-// Legacy metrics have no verified source in these endpoints.
-app.get("/api/advisor/opportunities", requireAuth, (_req, res) => {
-  res.status(503).json({
-    ok: false,
-    status: "UNAVAILABLE",
-    error: "Verified advisor metrics are unavailable.",
-  });
+app.get("/api/advisor/opportunities", requireAuth, requirePermission(PERMISSIONS.PORTFOLIO_READ), requireDb, async (req, res) => {
+  try {
+    const { firmId } = enforceTenantScope(req);
+    return res.json(await readAllocationOpportunities(dbManager.getCollection("portfolios"), firmId));
+  } catch {
+    return res.status(503).json({ ok: false, status: "UNAVAILABLE", error: "Allocation opportunities are unavailable." });
+  }
 });
 
 app.get("/api/advisor/data-quality", requireAuth, requirePermission(PERMISSIONS.PORTFOLIO_READ), requireDb, async (req, res) => {

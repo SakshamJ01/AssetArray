@@ -76,6 +76,7 @@ class PortfolioModel {
       currentPrice: finiteOrNull(h.currentPrice) ?? (quantity !== null && quantity > 0 && curVal !== null ? curVal / quantity : null),
       investedValue: invVal,
       currentValue: curVal,
+      targetWeight: this.targetWeightOrNull(h.targetWeight),
       acquisitionDate: normalizedAcquisitionDate,
       acquiredAt: normalizedAcquisitionDate,
       taxLots: Array.isArray(h.taxLots) ? h.taxLots : [],
@@ -89,6 +90,13 @@ class PortfolioModel {
       return Number.isFinite(parsed) ? parsed : null;
     }
     return null;
+  }
+
+  static targetWeightOrNull(value) {
+    const candidate = typeof value === "string" && /^\d+(?:\.\d+)?%?$/.test(value.trim())
+      ? Number(value.trim().replace(/%$/, ""))
+      : value;
+    return Number.isFinite(candidate) && candidate >= 0 && candidate <= 100 ? candidate : null;
   }
 
   static toPublic(portfolio) {

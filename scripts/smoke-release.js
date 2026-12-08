@@ -121,8 +121,11 @@ async function main() {
     const after = await request(`/api/v4/tasks/${taskId}`, "GET", undefined, accessToken);
     assert.equal(after.status, 200);
     assert.equal((await after.json()).clientId, clientId);
+    const auditVerification = await request("/api/v4/audit/verify", "GET", undefined, accessToken);
+    assert.equal(auditVerification.status, 200);
+    assert.equal((await auditVerification.json()).status, "VERIFIED");
     await verifyDeployedRelease(frontend, api, expected);
-    console.log("Release smoke passed: web hashes, matching revision, readiness, authentication, audited task, and restart persistence.");
+    console.log("Release smoke passed: web hashes, matching revision, readiness, authentication, audited task, checkpoint, and restart persistence.");
   } finally {
     await stop(backend);
     await closeServer(web);

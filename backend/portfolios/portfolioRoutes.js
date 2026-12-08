@@ -9,7 +9,7 @@ const { PortfolioModel } = require("./portfolioModel");
 const { normalizeFixedIncomeTerms } = require("./fixedIncomeTerms");
 const { requirePermission, enforceTenantScope } = require("../auth/middleware");
 const { PERMISSIONS } = require("../auth/rbac");
-const { auditLogger } = require("../audit/auditLogger");
+const fail = (status, message) => { throw Object.assign(new Error(message), { status }); };
 
 function holdingsForWrite(holdings, previous = []) {
   const byId = new Map(previous.filter(Boolean).map(holding => [holding.id, holding]));
@@ -30,7 +30,7 @@ function holdingsForWrite(holdings, previous = []) {
   });
 }
 
-function createPortfolioRouter(dbManager, access) {
+function createPortfolioRouter(dbManager, access, commit) {
   const router = express.Router();
 
   // GET /api/v4/portfolios — List portfolios in current firm
@@ -86,14 +86,6 @@ function createPortfolioRouter(dbManager, access) {
         return;
       }
       const clientId = data.clientId.trim();
-      const client = access
-        ? await access.check(req, clientId, { householdId: data.householdId })
-        : await dbManager.getCollection("clients").findOne(enforceTenantScope(req, { id: clientId }));
-      if (!client) {
-        res.status(400).json({ error: "The linked client does not exist in the current firm." });
-        return;
-      }
-
       const newPortfolio = PortfolioModel.sanitize(
         {
           ...data,
@@ -104,9 +96,14 @@ function createPortfolioRouter(dbManager, access) {
         req.tenant.firmId
       );
 
-      await portfoliosCol.insertOne(newPortfolio);
-
-      await auditLogger.log({
+      await commit(async session => {
+        const client = access
+          ? await access.check(req, clientId, { householdId: data.householdId }, session)
+          : await dbManager.getCollection("clients").findOne(enforceTenantScope(req, { id: clientId }), { session });
+        if (!client) fail(400, "The linked client does not exist in the current firm.");
+        await portfoliosCol.insertOne({ ...newPortfolio }, { session });
+        return true;
+      }, () => ({
         firmId: req.tenant.firmId,
         actorId: req.user.id,
         actorUsername: req.user.username,
@@ -114,15 +111,15 @@ function createPortfolioRouter(dbManager, access) {
         action: "PORTFOLIO_CREATED",
         entityType: "PORTFOLIO",
         entityId: newPortfolio.id,
-        afterSnapshot: newPortfolio,
-        ipAddress: req.ip,
-      });
+        metadata: { clientId },
+      }));
 
       res.status(201).json({ ok: true, portfolio: PortfolioModel.toPublic(newPortfolio) });
     } catch (err) {
-      if (err.status) return res.status(err.status).json({ error: err.message });
+      if (err.status && err.status < 500) return res.status(err.status).json({ error: err.message });
       if (err.code === "INVALID_FIXED_INCOME_TERMS") return res.status(400).json({ error: err.message });
-      res.status(500).json({ error: "Failed to create portfolio." });
+      if (err.code === 11000 && err.keyPattern?.id) return res.status(409).json({ error: "Portfolio already exists." });
+      res.status(503).json({ error: "Failed to create portfolio with its audit record." });
     }
   });
 
@@ -133,49 +130,24 @@ function createPortfolioRouter(dbManager, access) {
       const targetId = req.params.id;
       const query = enforceTenantScope(req, { id: targetId });
 
-      const current = await portfoliosCol.findOne(query);
-      if (!current) {
-        res.status(404).json({ error: "Record not found." });
-        return;
-      }
-      await access?.checkExisting(req, current);
-
       const body = req.body || {};
-      if (!Object.prototype.hasOwnProperty.call(body, "holdings") || !Array.isArray(body.holdings)) {
-        res.status(400).json({ error: "holdings must be supplied as an array; omit no-op updates explicitly." });
-        return;
-      }
-      const currentVersion = Number.isInteger(current.version) ? current.version : 0;
-      if (!Number.isInteger(body.expectedVersion)) {
-        res.status(428).json({ error: "expectedVersion is required for holdings updates." });
-        return;
-      }
-      if (body.expectedVersion !== currentVersion) {
-        res.status(409).json({ error: "Portfolio changed. Reload and retry with the current version." });
-        return;
-      }
-      const holdings = holdingsForWrite(body.holdings, Array.isArray(current.holdings) ? current.holdings : []);
-      const updated = PortfolioModel.sanitize(
-        {
-          ...current,
-          holdings,
-          updatedAt: new Date().toISOString(),
-          version: currentVersion + 1,
-        },
-        req.tenant.firmId
-      );
-
-      const versionFilter = current.version === undefined
-        ? { version: { $exists: false } }
-        : { version: current.version };
-      const { _id, ...safeUpdate } = updated;
-      const writeResult = await portfoliosCol.updateOne({ ...query, ...versionFilter }, { $set: safeUpdate });
-      if (writeResult.matchedCount === 0) {
-        res.status(409).json({ error: "Portfolio changed. Reload and retry with the current version." });
-        return;
-      }
-
-      await auditLogger.log({
+      const updated = await commit(async session => {
+        const current = await portfoliosCol.findOne(query, { session });
+        if (!current) fail(404, "Record not found.");
+        await access?.checkExisting(req, current, session);
+        if (!Array.isArray(body.holdings)) fail(400, "holdings must be supplied as an array.");
+        if (!Number.isInteger(body.expectedVersion)) fail(428, "expectedVersion is required for holdings updates.");
+        const currentVersion = Number.isInteger(current.version) ? current.version : 0;
+        if (body.expectedVersion !== currentVersion) return false;
+        const holdings = holdingsForWrite(body.holdings, Array.isArray(current.holdings) ? current.holdings : []);
+        const record = PortfolioModel.sanitize({
+          ...current, holdings, updatedAt: new Date().toISOString(), version: currentVersion + 1,
+        }, req.tenant.firmId);
+        const { _id, ...safeUpdate } = record;
+        const version = current.version === undefined ? { $exists: false } : current.version;
+        const write = await portfoliosCol.updateOne({ ...query, version }, { $set: safeUpdate }, { session });
+        return write.matchedCount === 1 ? safeUpdate : false;
+      }, updated => ({
         firmId: req.tenant.firmId,
         actorId: req.user.id,
         actorUsername: req.user.username,
@@ -183,17 +155,15 @@ function createPortfolioRouter(dbManager, access) {
         action: "HOLDINGS_MUTATED",
         entityType: "PORTFOLIO",
         entityId: targetId,
-        beforeSnapshot: { holdingsCount: current.holdings?.length, totalValue: current.totalValue },
-        afterSnapshot: { holdingsCount: updated.holdings?.length, totalValue: updated.totalValue },
-        reason: req.body.reason || "Holdings updated by advisor/ops",
-        ipAddress: req.ip,
-      });
+        metadata: { clientId: updated.clientId, revision: updated.version, holdingsCount: updated.holdings.length },
+      }));
 
+      if (!updated) return res.status(409).json({ error: "Portfolio changed. Reload and retry with the current version." });
       res.json({ ok: true, portfolio: PortfolioModel.toPublic(updated) });
     } catch (err) {
-      if (err.status) return res.status(err.status).json({ error: err.message });
+      if (err.status && err.status < 500) return res.status(err.status).json({ error: err.message });
       if (err.code === "INVALID_FIXED_INCOME_TERMS") return res.status(400).json({ error: err.message });
-      res.status(500).json({ error: "Failed to update portfolio holdings." });
+      res.status(503).json({ error: "Failed to update portfolio holdings with their audit record." });
     }
   });
 

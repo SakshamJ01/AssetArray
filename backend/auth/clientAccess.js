@@ -36,11 +36,11 @@ function createClientAccess(dbManager) {
     if (!client) throw missingClient();
     if (links.householdId != null && (!validResourceId(links.householdId) ||
         client.householdId !== links.householdId ||
-        !await collection("households").findOne({ firmId, id: links.householdId }, { projection: { _id: 1 } }))) {
+        !await collection("households").findOne({ firmId, id: links.householdId }, { session, projection: { _id: 1 } }))) {
       throw Object.assign(new Error("Invalid client household."), { status: 400 });
     }
     if (links.portfolioId != null && (!validResourceId(links.portfolioId) ||
-        !await collection("portfolios").findOne({ firmId, id: links.portfolioId, clientId }, { projection: { _id: 1 } }))) {
+        !await collection("portfolios").findOne({ firmId, id: links.portfolioId, clientId }, { session, projection: { _id: 1 } }))) {
       throw Object.assign(new Error("Invalid client portfolio."), { status: 400 });
     }
     return client;

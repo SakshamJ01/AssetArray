@@ -4,18 +4,22 @@
  */
 
 const { AuditModel } = require("./auditModel");
+const { CHAIN_VERSION, makePersistedEvent, matchesHead, eventHashIsValid } = require("./ledger");
 
 // In-memory fallback if MongoDB collection is offline
 const memAuditLogs = [];
 const firmLastHash = new Map();
-const CHAIN_VERSION = 2;
 
-async function appendSequencedEvent(collection, record, session) {
+async function appendSequencedEvent(collection, record, session, heads) {
   for (let attempt = 0; attempt < 12; attempt++) {
     const previous = await collection.findOne(
       { firmId: record.firmId, chainVersion: CHAIN_VERSION },
-      { sort: { sequence: -1 }, projection: { sequence: 1, sha256Hash: 1 }, session },
+      { sort: { sequence: -1 }, session },
     );
+    const checkpoint = heads ? await heads.findOne({ _id: record.firmId }, { session }) : null;
+    if (heads && ((previous && !eventHashIsValid(previous)) || (checkpoint && !matchesHead(checkpoint, previous)))) {
+      throw new Error("The firm audit ledger does not match its last checkpoint.");
+    }
     const event = {
       ...record,
       chainVersion: CHAIN_VERSION,
@@ -25,6 +29,11 @@ async function appendSequencedEvent(collection, record, session) {
     event.sha256Hash = AuditModel.computeSequencedHash(event);
     try {
       await collection.insertOne(event, { session });
+      if (heads) {
+        await heads.updateOne({ _id: record.firmId }, {
+          $set: { sequence: event.sequence, sha256Hash: event.sha256Hash },
+        }, { session, upsert: true });
+      }
       return event;
     } catch (error) {
       // A concurrent writer won this position. Read the new head and retry.
@@ -37,22 +46,30 @@ async function appendSequencedEvent(collection, record, session) {
 class AuditLogger {
   constructor(auditCollection = null) {
     this.auditCollection = auditCollection;
+    this.heads = null;
+    this.commit = null;
   }
 
   setCollection(col) {
     this.auditCollection = col;
   }
 
+  configureLedger(collection, heads, commit) {
+    this.auditCollection = collection;
+    this.heads = heads;
+    this.commit = commit;
+  }
+
   async logRequired(eventParams, session) {
     if (!session || !this.auditCollection || !eventParams.firmId) {
       throw Object.assign(new Error("Transactional audit storage is unavailable."), { status: 503 });
     }
-    const event = AuditModel.createEvent({
+    const event = this.heads ? makePersistedEvent(eventParams) : AuditModel.createEvent({
       ...eventParams,
       metadata: { ...eventParams.details, ...eventParams.metadata },
       prevHash: null,
     });
-    return appendSequencedEvent(this.auditCollection, JSON.parse(JSON.stringify(event)), session);
+    return appendSequencedEvent(this.auditCollection, JSON.parse(JSON.stringify(event)), session, this.heads);
   }
 
   /**
@@ -60,6 +77,10 @@ class AuditLogger {
    */
   async log(eventParams) {
     try {
+      if (this.commit) {
+        if (!eventParams.firmId) return null;
+        return await this.commit(async () => true, () => eventParams);
+      }
       const firmId = eventParams.firmId || "firm_default_practice";
       const event = AuditModel.createEvent({
         ...eventParams,

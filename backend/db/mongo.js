@@ -44,6 +44,7 @@ class DatabaseManager {
         sync: this.db.collection("encrypted_sync_blobs"),
         broadcasts: this.db.collection("broadcast_campaigns"),
         auditEvents: this.db.collection("audit_events"),
+        auditHeads: this.db.collection("audit_heads"),
         legacyAudit: this.db.collection("audit_logs"),
         aiResearch: this.db.collection("ai_research_history"),
         workflowTasks: this.db.collection("workflow_tasks"),

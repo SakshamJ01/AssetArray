@@ -8,11 +8,11 @@ const crypto = require("crypto");
 const { ClientModel } = require("./clientModel");
 const { requirePermission, enforceTenantScope } = require("../auth/middleware");
 const { PERMISSIONS } = require("../auth/rbac");
-const { auditLogger } = require("../audit/auditLogger");
 const { clientAccessFilter, validResourceId } = require("../auth/clientAccess");
 
 function createClientRouter(dbManager, commit, access) {
   const router = express.Router();
+  const fail = (status, message) => { throw Object.assign(new Error(message), { status }); };
   const mutableClientFields = new Set([
     "name", "email", "phone", "category", "riskProfile", "riskProfileScore",
     "taxStatus", "status", "relationshipRole", "preferredChannel", "notes",
@@ -89,12 +89,6 @@ function createClientRouter(dbManager, commit, access) {
       }
       if (clientData.householdId != null && access) {
         if (!validResourceId(clientData.householdId)) return res.status(400).json({ error: "Invalid household ID." });
-        const household = await dbManager.getCollection("households").findOne(
-          enforceTenantScope(req, { id: clientData.householdId }),
-        );
-        if (!household || !(await access.filterHouseholds(req, [household])).length) {
-          return res.status(404).json({ error: "Household not found." });
-        }
       }
 
       const newClient = ClientModel.sanitize(
@@ -106,9 +100,16 @@ function createClientRouter(dbManager, commit, access) {
       );
       newClient.assignedUserIds = [req.user.id];
 
-      await clientsCol.insertOne(newClient);
-
-      await auditLogger.log({
+      await commit(async session => {
+        if (newClient.householdId && access) {
+          const household = await dbManager.getCollection("households").findOne(
+            enforceTenantScope(req, { id: newClient.householdId }), { session },
+          );
+          if (!household || !(await access.filterHouseholds(req, [household], session)).length) fail(404, "Household not found.");
+        }
+        await clientsCol.insertOne({ ...newClient }, { session });
+        return true;
+      }, () => ({
         firmId: req.tenant.firmId,
         actorId: req.user.id,
         actorUsername: req.user.username,
@@ -116,13 +117,13 @@ function createClientRouter(dbManager, commit, access) {
         action: "CLIENT_CREATED",
         entityType: "CLIENT",
         entityId: newClient.id,
-        afterSnapshot: newClient,
-        ipAddress: req.ip,
-      });
+        metadata: { clientId: newClient.id },
+      }));
 
       res.status(201).json({ ok: true, client: ClientModel.toPublic(newClient) });
     } catch (err) {
-      res.status(500).json({ error: "Failed to create client." });
+      if (err.code === 11000 && err.keyPattern?.id) return res.status(409).json({ error: "Client already exists." });
+      res.status(err.status || 503).json({ error: err.status === 404 ? err.message : "Failed to create client with its audit record." });
     }
   });
 
@@ -133,43 +134,20 @@ function createClientRouter(dbManager, commit, access) {
       const targetId = req.params.id;
       const query = enforceTenantScope(req, { id: targetId, ...clientAccessFilter(req) });
 
-      const current = await clientsCol.findOne(query);
-      if (!current) {
-        res.status(404).json({ error: "Client not found." });
-        return;
-      }
-
       const body = req.body || {};
-      const currentVersion = Number.isInteger(current.version) ? current.version : 0;
-      if (!Number.isInteger(body.expectedVersion)) {
-        res.status(428).json({ error: "expectedVersion is required for client updates." });
-        return;
-      }
-      if (body.expectedVersion !== currentVersion) {
-        res.status(409).json({ error: "Client record changed. Reload and retry with the current version." });
-        return;
-      }
-      const validation = validateClientUpdates(body);
-      if (validation.error) {
-        res.status(400).json({ error: validation.error });
-        return;
-      }
-      const updates = {
-        ...validation.updates,
-        updatedAt: new Date().toISOString(),
-        version: currentVersion + 1,
-      };
-      const versionFilter = current.version === undefined
-        ? { version: { $exists: false } }
-        : { version: current.version };
-      const writeResult = await clientsCol.updateOne({ ...query, ...versionFilter }, { $set: updates });
-      if (writeResult.matchedCount === 0) {
-        res.status(409).json({ error: "Client record changed. Reload and retry with the current version." });
-        return;
-      }
-      const updated = await clientsCol.findOne(query);
-
-      await auditLogger.log({
+      const updated = await commit(async session => {
+        const current = await clientsCol.findOne(query, { session });
+        if (!current) fail(404, "Client not found.");
+        const currentVersion = Number.isInteger(current.version) ? current.version : 0;
+        if (!Number.isInteger(body.expectedVersion)) fail(428, "expectedVersion is required for client updates.");
+        if (body.expectedVersion !== currentVersion) return false;
+        const validation = validateClientUpdates(body);
+        if (validation.error) fail(400, validation.error);
+        const updates = { ...validation.updates, updatedAt: new Date().toISOString(), version: currentVersion + 1 };
+        const version = current.version === undefined ? { $exists: false } : current.version;
+        const result = await clientsCol.updateOne({ ...query, version }, { $set: updates }, { session });
+        return result.matchedCount === 1 ? { ...current, ...updates } : false;
+      }, () => ({
         firmId: req.tenant.firmId,
         actorId: req.user.id,
         actorUsername: req.user.username,
@@ -177,14 +155,15 @@ function createClientRouter(dbManager, commit, access) {
         action: "CLIENT_UPDATED",
         entityType: "CLIENT",
         entityId: targetId,
-        beforeSnapshot: current,
-        afterSnapshot: updated,
-        ipAddress: req.ip,
-      });
+        metadata: { clientId: targetId, editedFields: Object.keys(body).filter(field => field !== "expectedVersion") },
+      }));
 
+      if (!updated) return res.status(409).json({ error: "Client record changed. Reload and retry with the current version." });
       res.json({ ok: true, client: ClientModel.toPublic(updated) });
     } catch (err) {
-      res.status(500).json({ error: "Failed to update client." });
+      return res.status(err.status || 503).json({
+        error: err.status && err.status < 500 ? err.message : "Failed to update client with its audit record.",
+      });
     }
   });
 

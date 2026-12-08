@@ -12,6 +12,7 @@
 const { AuditModel } = require("../backend/audit/auditModel");
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { AuditLogger } = require("../backend/audit/auditLogger");
+const { verifyAuditLedger, makePersistedEvent, publicAuditEvent } = require("../backend/audit/ledger");
 
 describe("V4 IMMUTABLE AUDIT LEDGER & EVENT MODEL", () => {
   test("AuditModel creates structured event with SHA-256 hash", () => {
@@ -135,5 +136,37 @@ describe("V4 IMMUTABLE AUDIT LEDGER & EVENT MODEL", () => {
     expect(AuditModel.computeSequencedHash({
       ...events[1], metadata: { ...events[1].metadata, title: "Altered value" },
     })).not.toBe(events[1].sha256Hash);
+  });
+
+  test("verification detects modified entries and a missing tail against the stored checkpoint", async () => {
+    const make = (sequence: number, prevHash: string | null) => {
+      const event = { ...makePersistedEvent({ firmId: "firm-a", action: "TASK_CREATED", entityType: "TASK",
+        details: { clientId: "client-a", title: "Private description" }, afterSnapshot: { notes: "Private record" },
+      }), chainVersion: 2, sequence, prevHash };
+      return { ...event, sha256Hash: AuditModel.computeSequencedHash(event) };
+    };
+    const first = make(1, null);
+    const second = make(2, first.sha256Hash);
+    expect(publicAuditEvent(first).metadata).toEqual({ clientId: "client-a" });
+    expect(first.afterSnapshot).toBeNull();
+    const heads = { findOne: async () => ({ sequence: 2, sha256Hash: second.sha256Hash }) };
+    const source = (entries: any[]) => ({
+      countDocuments: async () => 1,
+      find: () => {
+        const cursor = {
+          sort: () => cursor, limit: () => cursor, close: async () => {},
+          async *[Symbol.asyncIterator]() { yield* entries; },
+        };
+        return cursor;
+      },
+    });
+    await expect(verifyAuditLedger(source([first, second]), heads, "firm-a", {}))
+      .resolves.toMatchObject({ status: "VERIFIED", checked: 2, unsequenced: 1 });
+    await expect(verifyAuditLedger(source([first]), heads, "firm-a", {}))
+      .resolves.toMatchObject({ status: "BROKEN", reason: "CHECKPOINT_MISMATCH" });
+    await expect(verifyAuditLedger(source([first, { ...second, action: "ALTERED" }]), heads, "firm-a", {}))
+      .resolves.toMatchObject({ status: "BROKEN", firstInvalidSequence: 2 });
+    await expect(verifyAuditLedger(source([first, second]), { findOne: async () => null }, "firm-a", {}))
+      .resolves.toMatchObject({ status: "UNANCHORED", checked: 2 });
   });
 });

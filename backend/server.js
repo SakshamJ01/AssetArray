@@ -348,12 +348,19 @@ function resolveBroadcastDestination(client, deliveryChannel) {
 
 async function audit(action, meta) {
   if (!auditCol) return;
+  if (meta.firmId) {
+    await auditLogger.log({
+      firmId: meta.firmId, actorId: meta.userId, action, entityType: "SECURITY_EVENT",
+      metadata: { sessionFamilyId: meta.sessionFamilyId, reasonCode: meta.reason, sentiment: meta.sentiment, limit: meta.limit },
+    });
+    return;
+  }
   try {
     await auditCol.insertOne({
       id: crypto.randomUUID(),
       action,
       date: new Date().toISOString(),
-      ...meta,
+      ...(meta.reason ? { reason: meta.reason } : {}),
     });
   } catch (err) {
     console.warn(`[Audit] Failed to record audit log: ${err.message}`);
@@ -460,7 +467,7 @@ async function initMongo() {
     auditCol = dbManager.getCollection("legacyAudit");
     aiResearchCol = dbManager.getCollection("aiResearch");
 
-    auditLogger.setCollection(dbManager.getCollection("auditEvents"));
+    auditLogger.configureLedger(dbManager.getCollection("auditEvents"), dbManager.getCollection("auditHeads"), auditedCommit);
 
     // Resolve legacy ownership before exposing advisor records.
     const migrationReport = await MigrationService.runMigration(db);
@@ -593,10 +600,11 @@ app.post("/api/auth/login", requireDb, async (req, res) => {
     if (!attempt.allowed) return sendRateLimit(res, attempt.retryAfter);
 
     const user = await usersCol.findOne({ username, active: true });
-    if (!user || !verifyPasswordHash(password, user)) {
+    if (!activeSessionUser(user) || !verifyPasswordHash(password, user)) {
       await audit("auth.login_failed", {
-        username,
-        ip: getClientIp(req),
+        firmId: user?.firmId,
+        userId: user?.id,
+        reason: "invalid_credentials",
       });
       res.status(401).json({ error: "Invalid credentials." });
       return;
@@ -770,9 +778,17 @@ app.get("/api/auth/me", requireAuth, requireDb, async (req, res) => {
 
 app.get("/api/audit", requireAuth, requirePermission(PERMISSIONS.AUDIT_READ), requireDb, async (req, res) => {
   try {
-    const logs = await auditCol.find({ firmId: req.tenant.firmId }, {
-      projection: { _id: 0, id: 1, action: 1, date: 1, userId: 1, ownerId: 1, campaignId: 1, taskId: 1, decisionId: 1, status: 1 },
-    }).sort({ date: -1 }).limit(200).toArray();
+    const firmId = req.tenant.firmId;
+    const [legacy, current] = await Promise.all([
+      auditCol.find({ firmId }, {
+        projection: { _id: 0, id: 1, action: 1, date: 1, userId: 1, ownerId: 1, campaignId: 1, taskId: 1, decisionId: 1, status: 1 },
+      }).sort({ date: -1 }).limit(200).toArray(),
+      auditLogger.getEvents(firmId, { limit: 200, entityType: "SECURITY_EVENT", requireStorage: true }),
+    ]);
+    const logs = [
+      ...legacy.map(event => ({ ...event, source: "legacy" })),
+      ...current.map(event => ({ id: event.id, date: event.timestamp, action: event.action, userId: event.actorId, source: "sequenced" })),
+    ].sort((a, b) => String(b.date).localeCompare(String(a.date))).slice(0, 200);
     res.json({ ok: true, total: logs.length, logs });
   } catch {
     res.status(503).json({ error: "Audit history is unavailable." });
@@ -1626,12 +1642,12 @@ const workflowReports = createWorkflowRepository(
 );
 const { createPortalRouter } = require("./v4/portal/portalRoutes");
 
-app.use("/api/v4/firms", requireAuth, resolveTenant, createFirmRouter(dbManager));
-app.use("/api/v4/users", requireAuth, resolveTenant, createUserRouter(dbManager, TOKEN_SECRET));
+app.use("/api/v4/firms", requireAuth, resolveTenant, createFirmRouter(dbManager, auditedCommit));
+app.use("/api/v4/users", requireAuth, resolveTenant, createUserRouter(dbManager, TOKEN_SECRET, auditedCommit));
 app.use("/api/v4/clients", requireAuth, resolveTenant, createClientRouter(dbManager, auditedCommit, clientAccess));
 app.use("/api/v4/households", requireAuth, resolveTenant, createHouseholdRouter(dbManager, clientAccess, auditedCommit));
-app.use("/api/v4/portfolios", requireAuth, resolveTenant, createPortfolioRouter(dbManager, clientAccess));
-app.use("/api/v4/audit", requireAuth, resolveTenant, createAuditRouter());
+app.use("/api/v4/portfolios", requireAuth, resolveTenant, createPortfolioRouter(dbManager, clientAccess, auditedCommit));
+app.use("/api/v4/audit", requireAuth, resolveTenant, createAuditRouter(dbManager));
 app.use("/api/v4/ingestion", requireAuth, resolveTenant, createIngestionRouter(statementImports));
 app.use("/api/v4/reconciliation", requireAuth, resolveTenant, createReconciliationRouter(statementImports));
 app.use("/api/v4/rebalance", requireAuth, resolveTenant, createRebalancingRouter());

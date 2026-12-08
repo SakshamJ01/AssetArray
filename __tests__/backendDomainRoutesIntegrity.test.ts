@@ -1,5 +1,6 @@
 const { createClientRouter } = require("../backend/clients/clientRoutes");
 const { createPortfolioRouter } = require("../backend/portfolios/portfolioRoutes");
+const commit = (mutation: () => Promise<unknown>) => mutation();
 
 function matches(doc: any, query: any) {
   if (!doc) return false;
@@ -69,7 +70,7 @@ describe("Backend domain route validation and optimistic concurrency", () => {
       status: "Lead", version: 1, createdAt: "2025-01-01T00:00:00.000Z", updatedAt: "2025-01-01T00:00:00.000Z",
       assignedUserIds: ["advisor_test"],
     }]);
-    const router = createClientRouter({ getCollection: () => clients });
+    const router = createClientRouter({ getCollection: () => clients }, commit);
 
     const unknown = await invoke(router, "patch", "/:id", request({ expectedVersion: 1, "profile.$set": { role: "ADMIN" } }, { id: "client_test" }));
     expect(unknown.status).toBe(400);
@@ -88,7 +89,7 @@ describe("Backend domain route validation and optimistic concurrency", () => {
     const clients = mockCollection([{
       id: "client_test", firmId: "firm_test", name: "Protected", version: 1, assignedUserIds: ["second_advisor"],
     }]);
-    const router = createClientRouter({ getCollection: () => clients });
+    const router = createClientRouter({ getCollection: () => clients }, commit);
     const params = { id: "client_test" };
     const found = await invoke(router, "get", "/:id", request({}, params));
     const missing = await invoke(router, "get", "/:id", request({}, { id: "missing" }));
@@ -107,7 +108,7 @@ describe("Backend domain route validation and optimistic concurrency", () => {
     }]);
     const router = createPortfolioRouter({
       getCollection: (name: string) => name === "clients" ? clients : portfolios,
-    });
+    }, undefined, commit);
 
     const unlinked = await invoke(router, "post", "/", request({ clientId: "missing_client" }));
     expect(unlinked.status).toBe(400);

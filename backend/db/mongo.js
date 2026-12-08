@@ -145,6 +145,8 @@ class DatabaseManager {
         this.collections.workflowTasks.createIndex({ tenantId: 1, taskId: 1 }, { unique: true }),
         this.collections.workflowTasks.createIndex({ tenantId: 1, reminderLinkId: 1, sourceEntityId: 1 },
           { partialFilterExpression: { source: "PORTFOLIO_DATE" } }),
+        this.collections.workflowTasks.createIndex({ tenantId: 1, ownerUserId: 1, createdAt: -1 },
+          { partialFilterExpression: { source: "PORTFOLIO_DATE" } }),
         this.collections.workflowTasks.createIndex({ tenantId: 1, createdAt: -1 }),
         this.collections.workflowMeetings.createIndex({ tenantId: 1, meetingId: 1 }, { unique: true }),
         this.collections.workflowMeetings.createIndex({ tenantId: 1, scheduledAt: -1 }),

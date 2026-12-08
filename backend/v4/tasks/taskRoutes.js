@@ -11,7 +11,8 @@ const express = require("express");
 const { randomUUID } = require("node:crypto");
 const { enforceTenantScope, requirePermission } = require("../../auth/middleware");
 const { auditLogger } = require("../../audit/auditLogger");
-const { normalizeRole, ROLES } = require("../../auth/rbac");
+const { hasPermission, normalizeRole, PERMISSIONS, ROLES } = require("../../auth/rbac");
+const { clientAccessFilter } = require("../../auth/clientAccess");
 const { SOURCE: PORTFOLIO_DATE_SOURCE, generatedPrefix } = require("../../portfolios/portfolioReminders");
 
 // In-memory adapter for isolated route tests. The server injects MongoDB.
@@ -56,8 +57,43 @@ const memoryTaskRepository = {
   },
 };
 
-function createTaskRouter(repository = memoryTaskRepository, access) {
+function createTaskRouter(repository = memoryTaskRepository, access, dbManager) {
   const router = express.Router();
+
+  router.get("/portfolio-reminder-queue", requirePermission(PERMISSIONS.TASKS_READ), async (req, res) => {
+    res.set("Cache-Control", "no-store");
+    try {
+      const { firmId } = enforceTenantScope(req, {});
+      const owner = req.user.id;
+      const canWrite = hasPermission(req.user.role, PERMISSIONS.TASKS_WRITE);
+      const tasks = await repository.list(firmId, {
+        source: PORTFOLIO_DATE_SOURCE, ownerUserId: owner, status: { $ne: "CANCELLED" },
+      });
+      const ids = [...new Set(tasks.map(task => task.clientId))];
+      if (!ids.length) return res.json({ tasks: [] });
+      const [clients, links] = await Promise.all([
+        dbManager.getCollection("clients").find(
+          { firmId, ...clientAccessFilter(req), id: { $in: ids } },
+          { projection: { _id: 0, id: 1, name: 1 } },
+        ).toArray(),
+        dbManager.getCollection("clientIdentityLinks").find(
+          { firmId, userId: owner, clientId: { $in: ids } },
+          { projection: { _id: 0, clientId: 1, deviceClientId: 1 } },
+        ).toArray(),
+      ]);
+      const clientNames = new Map(clients.map(client => [client.id, client.name]));
+      const deviceIds = new Map(links.map(link => [link.clientId, link.deviceClientId]));
+      const queue = tasks.filter(task => clientNames.has(task.clientId)).map(task => ({
+        taskId: task.taskId, title: task.title, clientName: clientNames.get(task.clientId),
+        deviceClientId: deviceIds.get(task.clientId) ?? null, dueAt: task.dueAt, dueTimezone: task.dueTimezone,
+        status: task.status, snoozedUntil: task.snoozedUntil ?? null,
+        canComplete: canWrite && ["OPEN", "IN_PROGRESS"].includes(task.status),
+      }));
+      return res.json({ tasks: queue });
+    } catch {
+      return res.status(503).json({ error: "Portfolio reminders are unavailable." });
+    }
+  });
 
   // GET /api/v4/tasks
   router.get("/", requirePermission("tasks:read"), async (req, res) => {

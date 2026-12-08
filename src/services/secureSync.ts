@@ -5,6 +5,7 @@ import type { HistoricalPricePoint } from "./market/types";
 import type { ImportDiscrepancy, ImportHistory, ImportPreview, ImportTarget, StatementRow } from "./statementImport";
 import type { ClientIdentityChange, ClientIdentitySnapshot } from "./clientIdentityReview";
 import type { PortfolioDateCommand, EventSharingSnapshot } from "./portfolioEventProjection";
+import type { AdvisorPortfolioReminder } from "./advisor/portfolioReminderQueue";
 
 export type FinnhubQuote = {
   symbol: string;
@@ -214,6 +215,31 @@ export async function requestPortfolioEventSharing({ endpoint, accessToken, sign
     throw new Error("The server returned an invalid shared date list.");
   }
   return { events, reminders, canPublish, canManageReminders };
+}
+
+export async function requestAdvisorPortfolioReminders({ endpoint, accessToken, signal, completeTaskId }: TokenOptions & {
+  signal: AbortSignal;
+  completeTaskId?: string;
+}): Promise<AdvisorPortfolioReminder[] | void> {
+  const path = "/api/v4/tasks/" + (completeTaskId ? encodeURIComponent(completeTaskId) : "portfolio-reminder-queue");
+  const response = await authorizedFetch(normalizeEndpoint(endpoint) + path, {
+    method: completeTaskId ? "PATCH" : "GET", signal, redirect: "error",
+    headers: completeTaskId ? { "Content-Type": "application/json" } : undefined,
+    body: completeTaskId ? JSON.stringify({ status: "DONE" }) : undefined,
+  }, accessToken);
+  if (!response.ok) throw new Error(await readErrorMessage(response, "Portfolio reminders are unavailable."));
+  if (completeTaskId) return;
+  const { tasks } = await response.json();
+  const statuses = ["OPEN", "IN_PROGRESS", "BLOCKED", "SNOOZED", "DONE", "CANCELLED"];
+  if (!Array.isArray(tasks) || !tasks.every(task => task && typeof task.taskId === "string" &&
+      typeof task.clientName === "string" && typeof task.title === "string" &&
+      typeof task.dueTimezone === "string" && typeof task.dueAt === "string" && /^\d{4}-\d{2}-\d{2}$/.test(task.dueAt) &&
+      (task.deviceClientId === null || typeof task.deviceClientId === "string") &&
+      (task.snoozedUntil === null || typeof task.snoozedUntil === "string") &&
+      typeof task.canComplete === "boolean" && statuses.includes(task.status))) {
+    throw new Error("The server returned an invalid portfolio reminder queue.");
+  }
+  return tasks;
 }
 
 export function createStatementImportClient({ endpoint, accessToken, onUnauthorized }: TokenOptions & {

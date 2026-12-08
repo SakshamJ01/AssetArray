@@ -1651,7 +1651,7 @@ app.use("/api/v4/audit", requireAuth, resolveTenant, createAuditRouter(dbManager
 app.use("/api/v4/ingestion", requireAuth, resolveTenant, createIngestionRouter(statementImports));
 app.use("/api/v4/reconciliation", requireAuth, resolveTenant, createReconciliationRouter(statementImports));
 app.use("/api/v4/rebalance", requireAuth, resolveTenant, createRebalancingRouter());
-app.use("/api/v4/tasks", requireAuth, resolveTenant, createTaskRouter(workflowTasks, clientAccess));
+app.use("/api/v4/tasks", requireAuth, resolveTenant, createTaskRouter(workflowTasks, clientAccess, dbManager));
 app.use("/api/v4/decisions", requireAuth, resolveTenant, createDecisionRouter(workflowDecisions, clientAccess));
 app.use("/api/v4/meetings", requireAuth, resolveTenant, createMeetingRouter(workflowTasks, workflowMeetings, clientAccess));
 app.use("/api/v4/activity", requireAuth, resolveTenant, createActivityRouter(undefined, clientAccess));

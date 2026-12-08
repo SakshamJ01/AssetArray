@@ -21,6 +21,7 @@ import {
 import { Client, Goal, SmartAlert, PortfolioHolding } from "../../types/wealth";
 import { AppTheme, ThemeMode } from "../../theme";
 import { PriorityQueue } from "./PriorityQueue";
+import type { AdvisorReminderRequest } from "./PriorityQueue";
 import { OpportunityCenter } from "./OpportunityCenter";
 import { DataQualityCenter } from "./DataQualityCenter";
 import { WorkflowStats } from "./WorkflowStats";
@@ -75,6 +76,7 @@ export interface AdvisorCommandCenterProps {
   onOpenAiResearch?: () => void;
   onOpenDocumentVault?: () => void;
   isOffline?: boolean;
+  reminderRequest?: AdvisorReminderRequest;
 }
 
 export const AdvisorCommandCenter: React.FC<AdvisorCommandCenterProps> = ({
@@ -94,6 +96,7 @@ export const AdvisorCommandCenter: React.FC<AdvisorCommandCenterProps> = ({
   onOpenAiResearch,
   onOpenDocumentVault,
   isOffline = false,
+  reminderRequest,
 }) => {
   const [horizon, setHorizon] = useState<HorizonPerspective>("TODAY");
   const [activeSection, setActiveSection] = useState<CommandCenterTab>("ACTIONS");
@@ -102,6 +105,8 @@ export const AdvisorCommandCenter: React.FC<AdvisorCommandCenterProps> = ({
   const [brief, setBrief] = useState<AdvisorBrief | null>(null);
   const [dataQuality, setDataQuality] = useState<DataQualityReport | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const [reminderRefreshKey, setReminderRefreshKey] = useState(0);
+  const deviceClientIds = useMemo(() => new Set(clients.map(client => client.id)), [clients]);
 
   const { width: windowWidth } = useWindowDimensions();
   const compactActions = windowWidth < 560;
@@ -352,7 +357,10 @@ export const AdvisorCommandCenter: React.FC<AdvisorCommandCenterProps> = ({
       refreshControl={
         <RefreshControl
           refreshing={refreshing}
-          onRefresh={refreshCommandCenter}
+          onRefresh={() => {
+            setReminderRefreshKey(current => current + 1);
+            void refreshCommandCenter();
+          }}
           tintColor={theme.colors.brand}
         />
       }
@@ -763,6 +771,10 @@ export const AdvisorCommandCenter: React.FC<AdvisorCommandCenterProps> = ({
           onStatusChange={handleStatusChange}
           onSnooze={handleSnooze}
           onOpenClient360={(cid) => setClient360Id(cid)}
+          reminderRequest={reminderRequest}
+          reminderRefreshKey={reminderRefreshKey}
+          onOpenReminderClient={onSelectClient}
+          deviceClientIds={deviceClientIds}
         />
       )}
 

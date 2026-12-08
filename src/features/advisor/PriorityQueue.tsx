@@ -1,11 +1,14 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { View, Text, StyleSheet, Pressable, ScrollView, TextInput, useWindowDimensions } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { AdvisorAction, AdvisorActionStatus } from "../../types/advisor";
 import { AppTheme } from "../../theme";
 import { PriorityActionCard } from "./PriorityActionCard";
+import { dateInTimezone, reminderMatchesTab } from "../../services/advisor/portfolioReminderQueue";
+import type { AdvisorPortfolioReminder, ReminderQueueTab } from "../../services/advisor/portfolioReminderQueue";
 
-export type QueueFilterTab = "ALL" | "URGENT" | "TODAY" | "UPCOMING" | "COMPLETED";
+export type QueueFilterTab = ReminderQueueTab;
+export type AdvisorReminderRequest = (signal: AbortSignal, completeTaskId?: string) => Promise<AdvisorPortfolioReminder[] | void>;
 
 export interface PriorityQueueProps {
   actions: AdvisorAction[];
@@ -14,6 +17,10 @@ export interface PriorityQueueProps {
   onStatusChange: (action: AdvisorAction, status: AdvisorActionStatus) => void;
   onSnooze: (action: AdvisorAction) => void;
   onOpenClient360: (clientId: string) => void;
+  reminderRequest?: AdvisorReminderRequest;
+  reminderRefreshKey?: number;
+  onOpenReminderClient?: (deviceClientId: string) => void;
+  deviceClientIds?: ReadonlySet<string>;
 }
 
 export const PriorityQueue: React.FC<PriorityQueueProps> = ({
@@ -23,15 +30,82 @@ export const PriorityQueue: React.FC<PriorityQueueProps> = ({
   onStatusChange,
   onSnooze,
   onOpenClient360,
+  reminderRequest,
+  reminderRefreshKey,
+  onOpenReminderClient,
+  deviceClientIds,
 }) => {
   const [activeFilter, setActiveFilter] = useState<QueueFilterTab>("TODAY");
   const [searchQuery, setSearchQuery] = useState("");
   const [engineFilter, setEngineFilter] = useState<string>("ALL");
+  const [reminders, setReminders] = useState<AdvisorPortfolioReminder[]>([]);
+  const [reminderPending, setReminderPending] = useState(false);
+  const [reminderError, setReminderError] = useState("");
+  const [reminderNotice, setReminderNotice] = useState("");
+  const [now, setNow] = useState(Date.now);
+  const request = useRef(reminderRequest);
+  const activeRequest = useRef<AbortController | undefined>(undefined);
+  const connected = Boolean(reminderRequest);
+  useEffect(() => { request.current = reminderRequest; }, [reminderRequest]);
+  useEffect(() => {
+    if (connected) void loadReminders();
+  }, [connected, reminderRefreshKey]);
+  useEffect(() => () => {
+    activeRequest.current?.abort();
+    activeRequest.current = undefined;
+  }, [connected]);
+  useEffect(() => {
+    if (!connected) return;
+    const clock = setInterval(() => setNow(Date.now()), 60_000);
+    return () => clearInterval(clock);
+  }, [connected]);
+
+  async function loadReminders(completeTaskId?: string) {
+    const load = request.current;
+    if (!load || activeRequest.current) return;
+    const controller = new AbortController();
+    activeRequest.current = controller;
+    const timeout = setTimeout(() => controller.abort(), 20_000);
+    setReminderPending(true);
+    setReminderNotice("");
+    setReminderError("");
+    setNow(Date.now());
+    try {
+      if (completeTaskId) {
+        await load(controller.signal, completeTaskId);
+        if (controller.signal.aborted) return;
+        setReminderNotice("Portfolio reminder completed.");
+      }
+      const result = await load(controller.signal);
+      if (!controller.signal.aborted && result) setReminders(result);
+    } catch (error) {
+      if (activeRequest.current === controller) {
+        setReminders([]);
+        setReminderError(controller.signal.aborted ? "Portfolio reminders timed out. Refresh to verify current status." :
+          error instanceof Error ? error.message : "Portfolio reminders are unavailable.");
+      }
+    } finally {
+      clearTimeout(timeout);
+      if (activeRequest.current === controller) {
+        activeRequest.current = undefined;
+        setReminderPending(false);
+      }
+    }
+  }
 
   const { width: windowWidth } = useWindowDimensions();
   const isMobile = windowWidth < 600;
 
   const todayStr = new Date().toISOString().split("T")[0];
+  const reminderDays = useMemo(() => {
+    const zones = new Set(reminders.map(reminder => reminder.dueTimezone));
+    return new Map([...zones].map(zone => [zone, dateInTimezone(new Date(now), zone)]));
+  }, [reminders, now]);
+  const reminderRows = connected ? reminders.filter(reminder =>
+    reminderMatchesTab(reminder, activeFilter, reminderDays.get(reminder.dueTimezone) ?? null, now) &&
+    (engineFilter === "ALL" || engineFilter === "reminders") &&
+    (!searchQuery.trim() || [reminder.clientName, reminder.title].some(value => value.toLowerCase().includes(searchQuery.trim().toLowerCase()))),
+  ).sort((a, b) => a.dueAt.localeCompare(b.dueAt)) : [];
 
   const counts = useMemo(() => {
     const urgent = actions.filter(
@@ -183,9 +257,13 @@ export const PriorityQueue: React.FC<PriorityQueueProps> = ({
         >
         {tabs.map((tab) => {
           const isActive = activeFilter === tab.key;
+          const reminderCount = connected ? reminders.filter(reminder =>
+            reminderMatchesTab(reminder, tab.key, reminderDays.get(reminder.dueTimezone) ?? null, now)).length : 0;
           return (
             <Pressable
               key={tab.key}
+              accessibilityRole="tab"
+              accessibilityState={{ selected: isActive }}
               onPress={() => setActiveFilter(tab.key)}
               style={[
                 styles.tabButton,
@@ -222,7 +300,7 @@ export const PriorityQueue: React.FC<PriorityQueueProps> = ({
                     { color: isActive ? "#000000" : theme.colors.textMuted },
                   ]}
                 >
-                  {tab.count}
+                  {tab.count + reminderCount}
                 </Text>
               </View>
               </Pressable>
@@ -233,7 +311,44 @@ export const PriorityQueue: React.FC<PriorityQueueProps> = ({
 
       {/* Action Cards List */}
       <View style={styles.listArea}>
-        {filteredActions.length === 0 ? (
+        {connected ? (
+          <View style={{ gap: 6 }}>
+            <Pressable accessibilityRole="button" disabled={reminderPending} onPress={() => void loadReminders()}
+              style={[styles.enginePill, { alignSelf: "flex-start", borderColor: theme.colors.border }]}>
+              <Text style={[styles.enginePillText, { color: theme.colors.textPrimary }]}>
+                {reminderPending ? "Checking portfolio reminders…" : "Refresh portfolio reminders"}
+              </Text>
+            </Pressable>
+            {reminderError ? <Text accessibilityRole="alert" style={{ color: theme.colors.textPrimary }}>{reminderError}</Text> : null}
+            {reminderNotice ? <Text accessibilityLiveRegion="polite" style={{ color: theme.colors.textPrimary }}>{reminderNotice}</Text> : null}
+          </View>
+        ) : null}
+        {reminderRows.map(reminder => (
+          <View key={reminder.taskId} style={[styles.reminderCard, {
+            backgroundColor: theme.colors.surface, borderColor: theme.colors.border,
+          }]}>
+            <Text style={[styles.reminderTitle, { color: theme.colors.textPrimary }]}>{reminder.title}</Text>
+            <Text style={{ color: theme.colors.textSecondary }}>{reminder.clientName}</Text>
+            <Text style={{ color: theme.colors.textMuted }}>
+              Due {reminder.dueAt} · {reminder.dueTimezone} · {reminder.status === "DONE" ? "Completed" : reminder.status.replace("_", " ").toLowerCase()}
+            </Text>
+            <View style={styles.reminderActions}>
+              {reminder.canComplete ? (
+                <Pressable accessibilityRole="button" disabled={reminderPending}
+                  onPress={() => void loadReminders(reminder.taskId)} style={[styles.enginePill, { borderColor: theme.colors.brand }]}>
+                  <Text style={[styles.enginePillText, { color: theme.colors.brand }]}>Complete reminder due {reminder.dueAt}</Text>
+                </Pressable>
+              ) : null}
+              {onOpenReminderClient && reminder.deviceClientId && deviceClientIds?.has(reminder.deviceClientId) ? (
+                <Pressable accessibilityRole="button" onPress={() => onOpenReminderClient(reminder.deviceClientId!)}
+                  style={[styles.enginePill, { borderColor: theme.colors.border }]}>
+                  <Text style={[styles.enginePillText, { color: theme.colors.textPrimary }]}>Open client</Text>
+                </Pressable>
+              ) : null}
+            </View>
+          </View>
+        ))}
+        {filteredActions.length === 0 && reminderRows.length === 0 && !(connected && (reminderPending || reminderError)) ? (
           <View
             style={[
               styles.emptyStateBox,
@@ -272,6 +387,9 @@ const styles = StyleSheet.create({
   container: {
     marginBottom: 20,
   },
+  reminderCard: { borderWidth: 1, borderRadius: 4, padding: 12, gap: 5 },
+  reminderTitle: { fontSize: 14, fontWeight: "800" },
+  reminderActions: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
   searchBarRow: {
     flexDirection: "row",
     flexWrap: "wrap",

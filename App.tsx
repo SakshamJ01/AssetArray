@@ -84,6 +84,7 @@ import {
   loadServerClientIdentities,
   changeClientIdentityLink,
   requestPortfolioEventSharing,
+  requestAdvisorPortfolioReminders,
   createLegacyBackupClient,
   getAiProviderStatus,
   loginAdvisor,
@@ -3151,10 +3152,13 @@ function AppContent() {
       >
             {activeTab === "Dashboard" ? (
         <AdvisorCommandCenter
+          key={cacheScope}
           clients={clients}
           goals={goals}
           theme={theme}
           themeMode={themeMode}
+          reminderRequest={authSession ? async (signal, completeTaskId) =>
+            requestAdvisorPortfolioReminders({ ...await identityReviewSession(signal), completeTaskId }) : undefined}
           onCycleTheme={cycleTheme}
           contentBottomPadding={contentBottomPadding}
           onNavigateTab={(tab, params) => {

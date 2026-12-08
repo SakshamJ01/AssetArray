@@ -181,6 +181,18 @@ async function main() {
     const initialReminders = await listReminders();
     assert.deepEqual(initialReminders.map(task => task.dueAt), ["2028-02-15", "2028-02-22"]);
     assert.ok(initialReminders.every(task => task.dueTimezone === "Asia/Kolkata" && task.sourceEntityId === firstRevision.eventId));
+    const queuePath = "/api/v4/tasks/portfolio-reminder-queue";
+    const listQueue = async () => {
+      const response = await request(queuePath, "GET", undefined, accessToken);
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get("cache-control"), "no-store");
+      return (await response.json()).tasks.sort((a, b) => a.dueAt.localeCompare(b.dueAt));
+    };
+    assert.equal((await request(queuePath)).status, 401);
+    const initialQueue = await listQueue();
+    assert.deepEqual(initialQueue.map(task => task.taskId), initialReminders.map(task => task.taskId));
+    assert.ok(initialQueue.every(task => task.clientName === identity.name && task.deviceClientId === identity.deviceClientId &&
+      task.canComplete && task.reminderLinkId === undefined && task.instrumentRef === undefined));
     const taskPath = "/api/v4/tasks/" + initialReminders[1].taskId;
     assert.equal((await request(taskPath, "PATCH", { status: "DONE" }, accessToken)).status, 200);
     assert.equal((await request(datesPath, "POST", { ...event, eventDate: "2028-03-01" }, accessToken)).status, 409);
@@ -220,6 +232,10 @@ async function main() {
     assert.deepEqual(correctedReminders.map(task => [task.taskId, task.dueAt, task.status]), [
       [initialReminders[0].taskId, "2028-02-16", "OPEN"], [initialReminders[1].taskId, "2028-02-22", "DONE"],
     ]);
+    const correctedQueue = await listQueue();
+    assert.deepEqual(correctedQueue.map(task => [task.dueAt, task.status, task.canComplete]), [
+      ["2028-02-16", "OPEN", true], ["2028-02-22", "DONE", false],
+    ]);
     assert.equal((await request(linksPath + "/" + migrated.id, "DELETE", undefined, accessToken)).status, 204);
     assert.equal((await request(datesPath, "GET", undefined, accessToken)).status, 404);
     const withdrawn = await testDb.collection("portfolio_event_projections").findOne({ eventId: firstRevision.eventId, firmId: user.firmId });
@@ -227,6 +243,8 @@ async function main() {
     assert.equal(withdrawn.sourceRevision, 3);
     const withdrawnReminders = await listReminders();
     assert.deepEqual(withdrawnReminders.map(task => task.status), ["CANCELLED", "DONE"]);
+    const withdrawnQueue = await listQueue();
+    assert.deepEqual(withdrawnQueue.map(task => [task.taskId, task.deviceClientId]), [[initialReminders[1].taskId, null]]);
     assert.equal((await request("/api/v4/tasks/" + withdrawnReminders[0].taskId, "PATCH", { status: "OPEN" }, accessToken)).status, 400);
     assert.equal((await request(backfillPath, "POST", identity, accessToken)).status, 409);
     const auditVerification = await request("/api/v4/audit/verify", "GET", undefined, accessToken);

@@ -35,6 +35,8 @@ Use an administrator and an analyst in firm A, and an administrator in firm B. I
 
 Record actual results and any remaining defects in the repair tracker before approving production deployment.
 
+For a verified existing holding, repeat statement import with changed units and values. Review the stored and statement values, record a reason, and choose **Use statement values**. Confirm the portfolio changes only when committing. Verify that the holding keeps its ID, target allocation, acquisition date, and any bond terms. Confirm the replacement is blocked for duplicate stored symbols and for a quantity or invested-value change that conflicts with existing tax lots.
+
 ## Executable staging checks
 
 Use two separately addressable backend instances from the same release. They must share the isolated staging database, signing keys, and trusted proxy configuration. Set the same random, 32-byte lowercase hexadecimal `ASSETARRAY_STAGING_PROBE_KEY` as a server secret on both instances and in the verifier's environment. Omit this setting on production. The staging route returns 404 without the key and does not disclose client addresses. Its quota uses the same client identity extraction and shared storage as regular request limiting.

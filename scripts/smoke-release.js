@@ -297,6 +297,76 @@ async function main() {
     assert.deepEqual(withdrawnQueue.map(task => [task.taskId, task.deviceClientId]), [[initialReminders[1].taskId, null]]);
     assert.equal((await request("/api/v4/tasks/" + withdrawnReminders[0].taskId, "PATCH", { status: "OPEN" }, accessToken)).status, 400);
     assert.equal((await request(backfillPath, "POST", identity, accessToken)).status, 409);
+    const portfolioId = "synthetic-statement-portfolio";
+    const holding = {
+      id: "bond-original-id", assetName: "Original bond", ticker: "BOND", assetClass: "Bonds", currency: "INR",
+      quantity: 2, currentValue: 240, investedValue: 200, targetWeight: 40, acquisitionDate: "2026-01-01",
+      fixedIncomeTerms: { status: "VERIFIED", source: "Synthetic terms", verificationDate: "2026-01-02", maturityDate: "2029-01-01" },
+    };
+    const lotHolding = { ...holding, id: "lot-id", ticker: "LOT", taxLots: [{ id: "synthetic-tax-lot", quantity: 2 }] };
+    const holdings = [holding, lotHolding, { ...holding, id: "amb-a", ticker: "AMB" }, { ...holding, id: "amb-b", ticker: "AMB" }];
+    const portfolios = testDb.collection("portfolios");
+    await portfolios.insertOne({ firmId: user.firmId, clientId, id: portfolioId, version: 1, currency: "INR", holdings, cashBalance: 25 });
+    const statementRow = {
+      ticker: "BOND", assetName: "Label from statement", assetClass: "Bonds", currency: "INR",
+      quantity: 3, currentValue: 360, investedValue: 300, acquisitionDate: "2026-01-01",
+    };
+    async function stageReplacement(jobId, rows) {
+      const response = await fetch(api + "/api/v4/ingestion", {
+        method: "POST", headers: {
+          "content-type": "application/json", authorization: "Bearer " + accessToken, "Idempotency-Key": jobId,
+        },
+        body: JSON.stringify({ rawInput: rows, portfolioId, expectedVersion: 1, sourceType: "BROKER_CSV" }),
+        signal: AbortSignal.timeout(4000),
+      });
+      assert.equal(response.status, 201);
+      const review = await request("/api/v4/reconciliation?jobId=" + jobId, "GET", undefined, accessToken);
+      assert.equal(review.status, 200);
+      return (await review.json()).discrepancies;
+    }
+    const resolveHolding = (item, resolution) => request("/api/v4/reconciliation/" + encodeURIComponent(item.discrepancyId) + "/resolve",
+      "POST", { resolution, note: "Compared against the synthetic statement" }, accessToken);
+    const commitImport = id => request("/api/v4/ingestion/" + id + "/commit", "POST", {}, accessToken);
+    const jobId = "smoke-replacement";
+    const review = await stageReplacement(jobId, [statementRow, { ...statementRow, ticker: "LOT" }, { ...statementRow, ticker: "AMB" }]);
+    const bySymbol = Object.fromEntries(review.map(item => [item.entity.symbol, item]));
+    assert.equal(bySymbol.BOND.replaceTargetId, holding.id);
+    assert.deepEqual(bySymbol.BOND.expected, { quantity: 2, currentValue: 240, investedValue: 200 });
+    assert.match(bySymbol.LOT.replacementBlockedReason, /tax lots/);
+    assert.match(bySymbol.AMB.replacementBlockedReason, /More than one/);
+    assert.equal((await resolveHolding(bySymbol.LOT, "USE_STATEMENT_VALUES")).status, 409);
+    assert.equal((await resolveHolding(bySymbol.AMB, "USE_STATEMENT_VALUES")).status, 409);
+    assert.equal((await resolveHolding(bySymbol.LOT, "KEEP_EXISTING")).status, 200);
+    assert.equal((await resolveHolding(bySymbol.AMB, "KEEP_EXISTING")).status, 200);
+    assert.equal((await resolveHolding(bySymbol.BOND, "USE_STATEMENT_VALUES")).status, 200);
+    assert.equal((await resolveHolding(bySymbol.BOND, "KEEP_EXISTING")).status, 409);
+    const staleId = "smoke-stale-replacement";
+    const [stale] = await stageReplacement(staleId, [statementRow]);
+    assert.equal((await resolveHolding(stale, "USE_STATEMENT_VALUES")).status, 200);
+    await testDb.command({ collMod: "audit_events", validator: { action: { $ne: "INGESTION_COMMITTED" } } });
+    try {
+      assert.equal((await commitImport(jobId)).status, 503);
+      const rolledBack = await portfolios.findOne({ id: portfolioId });
+      assert.equal(rolledBack.version, 1);
+      assert.deepEqual(rolledBack.holdings, holdings);
+    } finally {
+      await testDb.command({ collMod: "audit_events", validator: {} });
+    }
+    const committed = await Promise.all([commitImport(jobId), commitImport(jobId)]);
+    for (const response of committed) {
+      assert.equal(response.status, 200);
+      const result = await response.json();
+      assert.deepEqual([result.updatedCount, result.addedCount, result.skippedCount, result.committedVersion], [1, 0, 2, 2]);
+    }
+    assert.equal((await commitImport(staleId)).status, 409);
+    const replaced = await portfolios.findOne({ id: portfolioId });
+    assert.deepEqual(replaced.holdings, [
+      { ...holding, quantity: 3, currentValue: 360, investedValue: 300, buyPrice: 100, currentPrice: 120 }, ...holdings.slice(1),
+    ]);
+    assert.equal(replaced.totalValue, 1105);
+    assert.equal(await testDb.collection("audit_events").countDocuments({
+      firmId: user.firmId, entityId: jobId, action: "INGESTION_COMMITTED",
+    }), 1);
     const auditVerification = await request("/api/v4/audit/verify", "GET", undefined, accessToken);
     assert.equal(auditVerification.status, 200);
     assert.equal((await auditVerification.json()).status, "VERIFIED");

@@ -27,15 +27,21 @@ export type ImportPreview = ImportHistory & {
   records: { ticker: string; assetName: string; quantity: number; currentValue: number; currency: string }[];
   errors: { line: number; code: string }[];
   addedCount?: number;
+  updatedCount?: number;
   skippedCount?: number;
   committedVersion?: number;
 };
+export type ImportResolution = "KEEP_EXISTING" | "USE_STATEMENT_VALUES";
+type HoldingValues = { quantity?: number | null; currentValue?: number | null; investedValue?: number | null };
 export type ImportDiscrepancy = {
   discrepancyId: string;
   entity: { symbol: string };
   status: "OPEN" | "RESOLVED";
-  expected: { quantity?: number; currentValue?: number };
-  observed: { quantity: number; currentValue: number };
+  expected: HoldingValues;
+  observed: HoldingValues;
+  resolution?: ImportResolution;
+  replaceTargetId?: string;
+  replacementBlockedReason?: string;
 };
 
 function readCsv(text: string) {

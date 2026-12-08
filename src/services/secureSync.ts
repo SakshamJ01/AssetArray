@@ -2,7 +2,7 @@ import type { OutreachCampaign, OutreachRecipient } from "./broadcastOutreach";
 import { normalizeBackendEndpoint } from "./backendEndpoint";
 import { newPinSalt } from "./pinCrypto";
 import type { HistoricalPricePoint } from "./market/types";
-import type { ImportDiscrepancy, ImportHistory, ImportPreview, ImportTarget, StatementRow } from "./statementImport";
+import type { ImportDiscrepancy, ImportHistory, ImportPreview, ImportResolution, ImportTarget, StatementRow } from "./statementImport";
 import type { ClientIdentityChange, ClientIdentitySnapshot } from "./clientIdentityReview";
 import type { PortfolioDateCommand, EventSharingSnapshot } from "./portfolioEventProjection";
 import type { AdvisorPortfolioReminder } from "./advisor/portfolioReminderQueue";
@@ -291,9 +291,9 @@ export function createStatementImportClient({ endpoint, accessToken, onUnauthori
         reconciliation + "?jobId=" + encodeURIComponent(jobId),
       )).discrepancies;
     },
-    keepExisting(discrepancyId: string, note: string) {
+    resolveConflict(discrepancyId: string, note: string, resolution: ImportResolution) {
       return request<ImportDiscrepancy>(reconciliation + "/" + encodeURIComponent(discrepancyId) + "/resolve", {
-        resolution: "KEEP_EXISTING", note,
+        resolution, note,
       });
     },
     commit(jobId: string) {

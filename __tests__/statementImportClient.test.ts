@@ -38,6 +38,11 @@ test("the import client scopes requests and reuses the supplied idempotency key"
     expect(headers.get("Idempotency-Key")).toBe("fixture-preview");
     expect(JSON.parse(String(optionsSent?.body))).toMatchObject({ portfolioId: "target", expectedVersion: 2 });
     expect(String(optionsSent?.body)).not.toContain("ABCDE1234F");
+    await client.resolveConflict("fixture-preview:ACME", "Checked the statement against the stored position", "USE_STATEMENT_VALUES");
+    expect(mock.mock.calls[2][0]).toBe("https://assetarray.onrender.com/api/v4/reconciliation/fixture-preview%3AACME/resolve");
+    expect(JSON.parse(String(mock.mock.calls[2][1]?.body))).toEqual({
+      resolution: "USE_STATEMENT_VALUES", note: "Checked the statement against the stored position",
+    });
   } finally {
     mock.mockRestore();
   }

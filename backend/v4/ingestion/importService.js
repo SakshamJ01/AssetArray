@@ -5,6 +5,59 @@ function fail(status, message) {
   throw Object.assign(new Error(message), { status });
 }
 
+const resolutions = ["KEEP_EXISTING", "USE_STATEMENT_VALUES"];
+const holdingTicker = holding => typeof holding?.ticker === "string" ? holding.ticker.trim().toUpperCase() : "";
+const values = holding => ({
+  quantity: PortfolioModel.finiteNumberOrNull(holding?.quantity),
+  currentValue: PortfolioModel.finiteNumberOrNull(holding?.currentValue),
+  investedValue: PortfolioModel.finiteNumberOrNull(holding?.investedValue),
+});
+
+function indexHoldings(holdings) {
+  const byTicker = new Map();
+  const idCounts = new Map();
+  for (const holding of holdings) {
+    const ticker = holdingTicker(holding);
+    const matches = byTicker.get(ticker) ?? [];
+    matches.push(holding);
+    byTicker.set(ticker, matches);
+    idCounts.set(holding?.id, (idCounts.get(holding?.id) ?? 0) + 1);
+  }
+  return { byTicker, idCounts };
+}
+
+function replacementIssue(matches, row, idCounts) {
+  const [holding] = matches;
+  if (matches.length !== 1 || typeof holding?.id !== "string" || !holding.id.trim() || idCounts.get(holding.id) !== 1) {
+    return "More than one position matches this symbol, or its stored holding ID is unavailable.";
+  }
+  if (holding.assetClass !== row.assetClass || holding.currency !== row.currency) {
+    return "The statement and stored holding must have the same asset class and currency.";
+  }
+  const oldDate = holding.acquisitionDate || holding.acquiredAt;
+  if (row.acquisitionDate && oldDate && String(oldDate).slice(0, 10) !== row.acquisitionDate) {
+    return "The statement and stored acquisition dates differ.";
+  }
+  if ((row.quantity === 0 && (row.currentValue !== 0 || row.investedValue !== 0)) ||
+      (row.quantity > 0 && ![row.currentValue / row.quantity, row.investedValue / row.quantity].every(Number.isFinite))) {
+    return "The statement quantity and values cannot be used together.";
+  }
+  const stored = values(holding);
+  if (holding.taxLots != null && (!Array.isArray(holding.taxLots) || holding.taxLots.length > 0) &&
+      (stored.quantity !== row.quantity || stored.investedValue !== row.investedValue)) {
+    return "Reconcile the stored tax lots before changing quantity or invested value.";
+  }
+  return null;
+}
+
+function applyStatementValues(holding, row) {
+  return {
+    ...holding, ...values(row),
+    buyPrice: row.quantity > 0 ? row.investedValue / row.quantity : null,
+    currentPrice: row.quantity > 0 ? row.currentValue / row.quantity : null,
+  };
+}
+
 function createImportService({ getDb, commit, access }) {
   function stores() {
     const db = getDb();
@@ -61,17 +114,21 @@ function createImportService({ getDb, commit, access }) {
           fail(409, "Record a consistent currency on the portfolio and its holdings before importing.");
         }
         const { records, errors } = parseStatementRows(rawInput, portfolio.currency);
-        const existing = new Map(portfolio.holdings.filter(holding => typeof holding.ticker === "string")
-          .map(holding => [holding.ticker.trim().toUpperCase(), holding]));
+        const { byTicker, idCounts } = indexHoldings(portfolio.holdings);
         const startedAt = new Date().toISOString();
-        const collisions = records.filter(row => existing.has(row.ticker)).map(row => ({
-          tenantId: user.firmId, jobId, discrepancyId: jobId + ":" + row.ticker,
-          entity: { portfolioId, clientId: portfolio.clientId, symbol: row.ticker },
-          type: "DUPLICATE_RECORD", status: "OPEN", detectedAt: startedAt,
-          severity: "MEDIUM", source: sourceType,
-          expected: { quantity: existing.get(row.ticker).quantity, currentValue: existing.get(row.ticker).currentValue },
-          observed: { quantity: row.quantity, currentValue: row.currentValue },
-        }));
+        const collisions = records.filter(row => byTicker.has(row.ticker)).map(row => {
+          const matches = byTicker.get(row.ticker);
+          const replacementBlockedReason = replacementIssue(matches, row, idCounts);
+          return {
+            tenantId: user.firmId, jobId, discrepancyId: jobId + ":" + row.ticker,
+            entity: { portfolioId, clientId: portfolio.clientId, symbol: row.ticker },
+            type: "DUPLICATE_RECORD", status: "OPEN", detectedAt: startedAt,
+            severity: "MEDIUM", source: sourceType,
+            expected: matches.length === 1 ? values(matches[0]) : {},
+            observed: values(row),
+            ...(replacementBlockedReason ? { replacementBlockedReason } : { replaceTargetId: matches[0].id }),
+          };
+        });
         const result = {
           ...scope, portfolioId, clientId: portfolio.clientId, expectedVersion, sourceType, sourceName,
           status: errors.length ? "FAILED" : "PENDING_REVIEW",
@@ -106,45 +163,73 @@ function createImportService({ getDb, commit, access }) {
       if (job.status === "COMPLETED") return false;
       if (job.status !== "PENDING_REVIEW") fail(409, "Only validated statement previews can be committed.");
       const review = await discrepancies.find(scope, { session }).toArray();
-      if (review.some(item => item.status !== "RESOLVED" || item.resolution !== "KEEP_EXISTING")) {
+      if (review.some(item => item.status !== "RESOLVED" || !resolutions.includes(item.resolution))) {
         fail(409, "Resolve every reconciliation item before committing.");
       }
-      const skipped = new Set(review.map(item => item.entity.symbol));
+      const reviewed = new Map(review.map(item => [item.entity.symbol, item]));
+      if (reviewed.size !== review.length) fail(409, "Duplicate reconciliation items. Create a new preview.");
       const portfolioScope = { firmId: user.firmId, id: job.portfolioId };
       const portfolio = await portfolios.findOne(portfolioScope, { session });
       if (!portfolio || portfolio.clientId !== job.clientId || portfolioVersion(portfolio) !== job.expectedVersion) {
         fail(409, "Portfolio changed after preview. Create a new preview before committing.");
       }
-      const added = job.records.filter(holding => !skipped.has(holding.ticker)).map(holding => ({
-        ...holding, id: "import_" + jobId + "_" + holding.ticker,
-      }));
+      if (!Array.isArray(portfolio.holdings) || portfolio.holdings.some(holding => holding?.currency !== portfolio.currency) ||
+          job.records.some(row => row.currency !== portfolio.currency)) {
+        fail(409, "The portfolio currency or holdings changed after review. Create a new preview.");
+      }
+      const { byTicker, idCounts } = indexHoldings(portfolio.holdings);
+      const replacements = new Map();
+      const added = [];
+      let skippedCount = 0;
+      for (const row of job.records) {
+        const decision = reviewed.get(row.ticker);
+        const matches = byTicker.get(row.ticker) ?? [];
+        if (!decision) {
+          const id = "import_" + jobId + "_" + row.ticker;
+          if (matches.length || idCounts.has(id)) fail(409, "A holding changed after review. Create a new preview.");
+          added.push({ ...row, id });
+        } else if (decision.resolution === "KEEP_EXISTING") {
+          skippedCount++;
+        } else {
+          const [holding] = matches;
+          const issue = replacementIssue(matches, row, idCounts);
+          if (issue || holding.id !== decision.replaceTargetId ||
+              Object.entries(values(holding)).some(([field, value]) => decision.expected[field] !== value)) {
+            fail(409, issue || "The reviewed holding changed. Create a new preview.");
+          }
+          replacements.set(holding.id, applyStatementValues(holding, row));
+        }
+      }
+      const updatedCount = replacements.size;
       const completedAt = new Date().toISOString();
-      const committedVersion = job.expectedVersion + (added.length ? 1 : 0);
-      if (added.length) {
-        const projected = PortfolioModel.sanitize({ ...portfolio, holdings: [...portfolio.holdings, ...added] }, user.firmId);
+      const changed = added.length > 0 || updatedCount > 0;
+      const committedVersion = job.expectedVersion + (changed ? 1 : 0);
+      if (changed) {
+        const holdings = [...portfolio.holdings.map(holding => replacements.get(holding.id) ?? holding), ...added];
+        const projected = PortfolioModel.sanitize({ ...portfolio, holdings }, user.firmId);
         const write = await portfolios.updateOne({ ...portfolioScope, version: versionFilter(portfolio) }, {
-          $push: { holdings: { $each: added } },
           $set: {
-            version: committedVersion, updatedAt: completedAt,
+            holdings, version: committedVersion, updatedAt: completedAt,
             holdingsCurrentValue: projected.holdingsCurrentValue, totalValue: projected.totalValue,
             investedValue: projected.investedValue, unrealizedPnl: projected.unrealizedPnl, unrealizedPnlPct: projected.unrealizedPnlPct,
           },
         }, { session });
         if (!write.matchedCount) fail(409, "Portfolio changed after preview.");
       }
-      const update = { status: "COMPLETED", completedAt, committedVersion, addedCount: added.length, skippedCount: skipped.size };
+      const update = { status: "COMPLETED", completedAt, committedVersion, addedCount: added.length, updatedCount, skippedCount };
       const stored = await jobs.updateOne({ ...scope, status: "PENDING_REVIEW" }, { $set: update }, { session });
       if (!stored.matchedCount) fail(409, "Ingestion job changed.");
       return { ...job, ...update };
     }, job => event(user, "INGESTION_COMMITTED", "INGESTION_JOB", jobId, {
       clientId: job.clientId, portfolioId: job.portfolioId, committedVersion: job.committedVersion,
-      addedCount: job.addedCount, skippedCount: job.skippedCount,
+      addedCount: job.addedCount, skippedCount: job.skippedCount, updatedCount: job.updatedCount,
     }));
     return result || getJob(user, jobId);
   }
 
-  async function resolve(user, discrepancyId, note) {
+  async function resolve(user, discrepancyId, note, resolution = "KEEP_EXISTING") {
     if (typeof note !== "string" || !note.trim() || note.length > 2000) fail(400, "A resolution note is required.");
+    if (!resolutions.includes(resolution)) fail(400, "Choose how to reconcile the holding.");
     const { discrepancies } = stores();
     const scope = { tenantId: user.firmId, discrepancyId };
     const read = async session => {
@@ -155,9 +240,19 @@ function createImportService({ getDb, commit, access }) {
     };
     const updated = await commit(async session => {
       const existing = await read(session);
-      if (existing.status === "RESOLVED") return false;
+      if (existing.status === "RESOLVED") {
+        if (existing.resolution !== resolution) fail(409, "This conflict already has a different resolution. Create a new preview to change it.");
+        return false;
+      }
+      if (resolution === "USE_STATEMENT_VALUES") {
+        if (!existing.replaceTargetId) fail(409, existing.replacementBlockedReason || "Create a new preview to review a replacement.");
+        const job = await getJob(user, existing.jobId, session);
+        if (!job || job.status !== "PENDING_REVIEW") fail(409, "Only a pending statement preview can replace holdings.");
+        const portfolio = await getPortfolio(user, job.portfolioId, session);
+        if (portfolioVersion(portfolio) !== job.expectedVersion) fail(409, "Portfolio changed after preview. Create a new preview.");
+      }
       const changes = {
-        status: "RESOLVED", resolution: "KEEP_EXISTING", resolutionNote: note.trim(),
+        status: "RESOLVED", resolution, resolutionNote: note.trim(),
         resolvedBy: user.id, resolvedAt: new Date().toISOString(),
       };
       const saved = await discrepancies.updateOne({ ...scope, status: "OPEN" }, { $set: changes }, { session });

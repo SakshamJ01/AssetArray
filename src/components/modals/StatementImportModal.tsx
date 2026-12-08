@@ -5,7 +5,7 @@ import type { AssetClass } from "../../types/wealth";
 import type { createStatementImportClient } from "../../services/secureSync";
 import {
   mapStatementCsv, MAX_STATEMENT_LENGTH, STATEMENT_ASSET_CLASSES,
-  type ImportDiscrepancy, type ImportHistory, type ImportPreview, type ImportTarget,
+  type ImportDiscrepancy, type ImportHistory, type ImportPreview, type ImportResolution, type ImportTarget,
 } from "../../services/statementImport";
 import { newPinSalt } from "../../services/pinCrypto";
 
@@ -107,6 +107,12 @@ function StatementImportContent({ onClose, theme, clientId, gateway }: Statement
     }
   }
 
+  async function resolveConflict(item: ImportDiscrepancy, resolution: ImportResolution) {
+    if (!gateway) return;
+    const resolved = await gateway.resolveConflict(item.discrepancyId, notes[item.discrepancyId] ?? "", resolution);
+    setConflicts(current => current.map(row => row.discrepancyId === resolved.discrepancyId ? resolved : row));
+  }
+
   return (
     <Modal visible transparent animationType="fade" onRequestClose={() => { if (!busy) onClose(); }}>
       <View style={styles.backdrop}>
@@ -116,7 +122,7 @@ function StatementImportContent({ onClose, theme, clientId, gateway }: Statement
             {action("Close", onClose)}
           </View>
           <ScrollView contentContainerStyle={styles.content}>
-            <Text style={secondary}>Import new holdings into a server portfolio. Preview and review conflicts before committing.</Text>
+            <Text style={secondary}>Import holdings into a server portfolio. Review any position changes before committing.</Text>
             {!gateway ? <Text style={secondary}>Sign in and unlock the desk to import.</Text> : null}
             {clientId === null ? <Text style={secondary}>Select a client before opening statement import.</Text> : null}
             {error ? <Text accessibilityRole="alert" style={{ color: "#ce513c" }}>{error}</Text> : null}
@@ -232,22 +238,33 @@ function StatementImportContent({ onClose, theme, clientId, gateway }: Statement
                 ) : null}
                 {preview.status === "PENDING_REVIEW" ? conflicts.map(item => (
                   <View key={item.discrepancyId} style={[styles.conflict, { borderColor: theme.colors.border }]}>
-                    <Text style={text}>
-                      {item.entity.symbol} already exists · stored {item.expected.currentValue ?? "unknown"} · statement {item.observed.currentValue}
+                    <Text style={text}>{item.entity.symbol} already exists</Text>
+                    <Text style={secondary}>
+                      Stored · {item.expected.quantity ?? "unknown"} units · Current {item.expected.currentValue ?? "unknown"} · Invested {item.expected.investedValue ?? "unknown"}
                     </Text>
-                    {item.status === "RESOLVED" ? <Text style={secondary}>Existing holding kept.</Text> : (
+                    <Text style={secondary}>
+                      Statement · {item.observed.quantity ?? "unknown"} units · Current {item.observed.currentValue ?? "unknown"} · Invested {item.observed.investedValue ?? "unknown"}
+                    </Text>
+                    {item.status === "RESOLVED" ? <Text style={secondary}>
+                      {item.resolution === "USE_STATEMENT_VALUES" ? "Statement values selected for commit." : "Existing holding kept."}
+                    </Text> : (
                       <>
                         <TextInput
                           accessibilityLabel={`Resolution note for ${item.entity.symbol}`}
-                          placeholder="Reason for keeping the existing holding"
-                          style={[styles.note, input]} editable={!busy}
+                          placeholder="Reason for the resolution"
+                          style={[styles.note, input]} editable={!busy} maxLength={2000}
                           value={notes[item.discrepancyId] ?? ""}
                           onChangeText={note => setNotes(current => ({ ...current, [item.discrepancyId]: note }))}
                         />
-                        {action("Keep existing " + item.entity.symbol, () => void run(async () => {
-                          const resolved = await gateway.keepExisting(item.discrepancyId, notes[item.discrepancyId]);
-                          setConflicts(current => current.map(row => row.discrepancyId === resolved.discrepancyId ? resolved : row));
-                        }), busy || !notes[item.discrepancyId]?.trim())}
+                        {item.replacementBlockedReason ? <Text style={secondary}>{item.replacementBlockedReason}</Text> : null}
+                        {item.replaceTargetId ? <Text style={secondary}>Applying the statement changes quantity and values. The holding ID, dates, and investment metadata are preserved.</Text> : null}
+                        <View style={styles.wrap}>
+                          {action("Keep existing " + item.entity.symbol, () => void run(() => resolveConflict(item, "KEEP_EXISTING")),
+                            busy || !notes[item.discrepancyId]?.trim())}
+                          {item.replaceTargetId ? action("Use statement values for " + item.entity.symbol,
+                            () => void run(() => resolveConflict(item, "USE_STATEMENT_VALUES")),
+                            busy || !notes[item.discrepancyId]?.trim() || preview.expectedVersion !== target.version) : null}
+                        </View>
                       </>
                     )}
                   </View>
@@ -255,7 +272,7 @@ function StatementImportContent({ onClose, theme, clientId, gateway }: Statement
                 {preview.status === "COMPLETED" ? (
                   <>
                     <Text style={[styles.label, text]}>Committed to server portfolio</Text>
-                    <Text style={secondary}>{preview.addedCount ?? 0} holdings added · {preview.skippedCount ?? 0} kept · Revision {preview.committedVersion}</Text>
+                    <Text style={secondary}>{preview.addedCount ?? 0} holdings added · {preview.updatedCount ?? 0} updated · {preview.skippedCount ?? 0} kept · Revision {preview.committedVersion}</Text>
                     {serverHoldings ? <Text style={secondary}>Server portfolio now contains {serverHoldings.length} holdings.</Text> : null}
                     <Text style={secondary}>The desktop’s local portfolio totals are separate from these server records.</Text>
                   </>

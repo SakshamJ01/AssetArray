@@ -21,11 +21,9 @@ function createReconciliationRouter(imports) {
   });
 
   router.post("/:id/resolve", requirePermission(PERMISSIONS.PORTFOLIO_WRITE), async (req, res) => {
-    if (req.body?.resolution !== "KEEP_EXISTING") {
-      return res.status(400).json({ error: "Choose KEEP_EXISTING to skip the conflicting imported row." });
-    }
     try {
-      return res.json(await imports.resolve(req.user, req.params.id, req.body.note));
+      if (!req.body?.resolution) return res.status(400).json({ error: "Choose how to reconcile the holding." });
+      return res.json(await imports.resolve(req.user, req.params.id, req.body.note, req.body.resolution));
     } catch (error) {
       return res.status(error.status || 503).json({ error: error.status ? error.message : "Could not resolve the discrepancy." });
     }

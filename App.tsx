@@ -85,6 +85,7 @@ import {
   changeClientIdentityLink,
   requestPortfolioEventSharing,
   requestAdvisorPortfolioReminders,
+  requestPortfolioComparison,
   createLegacyBackupClient,
   getAiProviderStatus,
   loginAdvisor,
@@ -3474,6 +3475,8 @@ function AppContent() {
               changeLink: async (signal, change) => changeClientIdentityLink({ ...await identityReviewSession(signal), change }),
               requestPortfolioDates: async (signal, linkId, change) =>
                 requestPortfolioEventSharing({ ...await identityReviewSession(signal), linkId, change }),
+              requestPortfolioTotals: async (signal, linkId) =>
+                requestPortfolioComparison({ ...await identityReviewSession(signal), linkId }),
             } : undefined}
             selectedClientId={selectedClientId}
             setSelectedClientId={setSelectedClientId}

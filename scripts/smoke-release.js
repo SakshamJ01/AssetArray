@@ -288,6 +288,7 @@ async function main() {
     ]);
     assert.equal((await request(linksPath + "/" + migrated.id, "DELETE", undefined, accessToken)).status, 204);
     assert.equal((await request(datesPath, "GET", undefined, accessToken)).status, 404);
+    assert.equal((await request(linksPath + "/" + migrated.id + "/portfolio-comparison", "GET", undefined, accessToken)).status, 404);
     const withdrawn = await testDb.collection("portfolio_event_projections").findOne({ eventId: firstRevision.eventId, firmId: user.firmId });
     assert.equal(withdrawn.status, "CANCELLED");
     assert.equal(withdrawn.sourceRevision, 3);
@@ -307,6 +308,21 @@ async function main() {
     const holdings = [holding, lotHolding, { ...holding, id: "amb-a", ticker: "AMB" }, { ...holding, id: "amb-b", ticker: "AMB" }];
     const portfolios = testDb.collection("portfolios");
     await portfolios.insertOne({ firmId: user.firmId, clientId, id: portfolioId, version: 1, currency: "INR", holdings, cashBalance: 25 });
+    const comparisonPath = linksPath + "/" + link.id + "/portfolio-comparison";
+    assert.equal((await request(comparisonPath)).status, 401);
+    const analystLogin = await request("/api/auth/login", "POST", { username: analyst.username, password });
+    assert.equal(analystLogin.status, 200);
+    assert.equal((await request(comparisonPath, "GET", undefined, (await analystLogin.json()).accessToken)).status, 404);
+    const getComparison = async () => {
+      const response = await request(comparisonPath, "GET", undefined, accessToken);
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get("cache-control"), "no-store");
+      return response.json();
+    };
+    assert.deepEqual(await getComparison(), {
+      portfolioCount: 1, unknownCurrencyHoldingCount: 0, cashWithoutCurrency: false,
+      currencies: [{ currency: "INR", holdingCount: 4, current: "960", invested: "800", cash: "25" }],
+    });
     const statementRow = {
       ticker: "BOND", assetName: "Label from statement", assetClass: "Bonds", currency: "INR",
       quantity: 3, currentValue: 360, investedValue: 300, acquisitionDate: "2026-01-01",
@@ -364,6 +380,9 @@ async function main() {
       { ...holding, quantity: 3, currentValue: 360, investedValue: 300, buyPrice: 100, currentPrice: 120 }, ...holdings.slice(1),
     ]);
     assert.equal(replaced.totalValue, 1105);
+    assert.deepEqual((await getComparison()).currencies, [
+      { currency: "INR", holdingCount: 4, current: "1080", invested: "900", cash: "25" },
+    ]);
     assert.equal(await testDb.collection("audit_events").countDocuments({
       firmId: user.firmId, entityId: jobId, action: "INGESTION_COMMITTED",
     }), 1);

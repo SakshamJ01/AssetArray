@@ -27,6 +27,7 @@ import { ClientIdentityReview } from "../components/ClientIdentityReview";
 import type { loadServerClientIdentities } from "../services/secureSync";
 import type { ClientIdentityChange } from "../services/clientIdentityReview";
 import type { PortfolioDateRequest } from "../components/PortfolioDateSharing";
+import type { PortfolioComparisonRequest } from "../components/PortfolioComparison";
 
 export interface ClientsScreenProps {
   theme: AppTheme;
@@ -48,6 +49,7 @@ export interface ClientsScreenProps {
     load: (signal: AbortSignal) => ReturnType<typeof loadServerClientIdentities>;
     changeLink: (signal: AbortSignal, change: ClientIdentityChange) => Promise<void>;
     requestPortfolioDates: PortfolioDateRequest;
+    requestPortfolioTotals: PortfolioComparisonRequest;
   };
   selectedClientId: string | null;
   setSelectedClientId: (id: string | null) => void;
@@ -541,7 +543,8 @@ export const ClientsScreen: React.FC<ClientsScreenProps> = React.memo(({
       {identityReview ? (
         <ClientIdentityReview key={identityReview.scope} clients={identityReview.clients}
           load={identityReview.load} changeLink={identityReview.changeLink}
-          requestPortfolioDates={identityReview.requestPortfolioDates} theme={theme} styles={styles} />
+          requestPortfolioDates={identityReview.requestPortfolioDates} requestPortfolioTotals={identityReview.requestPortfolioTotals}
+          theme={theme} styles={styles} />
       ) : null}
 
       {/* Main Dual Column: Roster & Details */}

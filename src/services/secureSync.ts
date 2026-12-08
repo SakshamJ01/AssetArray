@@ -6,6 +6,7 @@ import type { ImportDiscrepancy, ImportHistory, ImportPreview, ImportResolution,
 import type { ClientIdentityChange, ClientIdentitySnapshot } from "./clientIdentityReview";
 import type { PortfolioDateCommand, EventSharingSnapshot } from "./portfolioEventProjection";
 import type { AdvisorPortfolioReminder } from "./advisor/portfolioReminderQueue";
+import type { PortfolioReviewSummary } from "../../backend/portfolios/portfolioReview";
 
 export type FinnhubQuote = {
   symbol: string;
@@ -192,6 +193,30 @@ export async function changeClientIdentityLink({ endpoint, accessToken, signal, 
     signal, redirect: "error",
   }, accessToken);
   if (!response.ok) throw new Error(await readErrorMessage(response, "The identity link could not be updated."));
+}
+
+export type ServerPortfolioComparison = PortfolioReviewSummary & { portfolioCount: number };
+
+export async function requestPortfolioComparison({ endpoint, accessToken, signal, linkId }: TokenOptions & {
+  signal: AbortSignal;
+  linkId: string;
+}): Promise<ServerPortfolioComparison> {
+  const path = "/api/v4/clients/review/links/" + encodeURIComponent(linkId) + "/portfolio-comparison";
+  const response = await authorizedFetch(normalizeEndpoint(endpoint) + path, {
+    signal, redirect: "error", cache: "no-store",
+  }, accessToken);
+  if (!response.ok) throw new Error(await readErrorMessage(response, "Server portfolio comparison is unavailable."));
+  const summary = await response.json() as ServerPortfolioComparison | null;
+  const isCount = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+  const isAmount = (value: unknown) => value === null || typeof value === "string" && /^-?\d+(\.\d+)?$/.test(value);
+  if (!summary || !isCount(summary.portfolioCount) || !isCount(summary.unknownCurrencyHoldingCount) ||
+      typeof summary.cashWithoutCurrency !== "boolean" || !Array.isArray(summary.currencies) ||
+      !summary.currencies.every(row => row && /^[A-Z]{3}$/.test(row.currency) && isCount(row.holdingCount) &&
+        [row.current, row.invested, row.cash].every(isAmount)) ||
+      new Set(summary.currencies.map(row => row.currency)).size !== summary.currencies.length) {
+    throw new Error("The server returned an invalid portfolio comparison.");
+  }
+  return summary;
 }
 
 export async function requestPortfolioEventSharing({ endpoint, accessToken, signal, linkId, change }: TokenOptions & {

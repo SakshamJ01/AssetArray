@@ -6,14 +6,17 @@ import { compareIdentityFields, reviewableClients, reviewClientIdentities } from
 import type { ClientIdentitySnapshot, ClientIdentityChange } from "../services/clientIdentityReview";
 import { PortfolioDateSharing } from "./PortfolioDateSharing";
 import type { PortfolioDateRequest } from "./PortfolioDateSharing";
+import { PortfolioComparison } from "./PortfolioComparison";
+import type { PortfolioComparisonRequest } from "./PortfolioComparison";
 
 const pageSize = 25;
 
-export function ClientIdentityReview({ clients, load, changeLink, requestPortfolioDates, theme, styles }: {
+export function ClientIdentityReview({ clients, load, changeLink, requestPortfolioDates, requestPortfolioTotals, theme, styles }: {
   clients: Client[];
   load: (signal: AbortSignal) => Promise<ClientIdentitySnapshot>;
   changeLink: (signal: AbortSignal, change: ClientIdentityChange) => Promise<void>;
   requestPortfolioDates: PortfolioDateRequest;
+  requestPortfolioTotals: PortfolioComparisonRequest;
   theme: AppTheme;
   styles: any;
 }) {
@@ -169,6 +172,8 @@ export function ClientIdentityReview({ clients, load, changeLink, requestPortfol
                     <Text style={styles.linkButtonText}>{removeLinkId === link.id ? "Confirm remove link and stop sharing dates" : "Remove link"}</Text>
                   </Pressable>
                 ) : null}
+                {source && target ? <PortfolioComparison linkId={link.id} holdings={source.portfolio ?? []}
+                  request={requestPortfolioTotals} theme={theme} styles={styles} /> : null}
                 {target ? <PortfolioDateSharing linkId={link.id} holdings={source?.portfolio ?? []}
                   request={requestPortfolioDates} theme={theme} styles={styles} /> : null}
               </View>

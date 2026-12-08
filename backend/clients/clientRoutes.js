@@ -11,6 +11,7 @@ const { hasPermission, PERMISSIONS } = require("../auth/rbac");
 const { clientAccessFilter, validResourceId } = require("../auth/clientAccess");
 const { createEventProjectionRouter } = require("../portfolios/eventProjectionRoutes");
 const { cancelLinkedReminders } = require("../portfolios/portfolioReminders");
+const { summarizePortfolioReview } = require("../portfolios/portfolioReview");
 
 function createClientRouter(dbManager, commit, access) {
   const router = express.Router();
@@ -73,6 +74,29 @@ function createClientRouter(dbManager, commit, access) {
   function identityVersion(client) {
     return Number.isSafeInteger(client.version) && client.version >= 0 ? client.version : 0;
   }
+
+  router.get("/review/links/:linkId/portfolio-comparison", requirePermission(PERMISSIONS.PORTFOLIO_READ), async (req, res) => {
+    res.set("Cache-Control", "no-store");
+    try {
+      const { linkId } = req.params;
+      const owner = enforceTenantScope(req, { userId: req.user.id });
+      const link = validResourceId(linkId) && await dbManager.getCollection("clientIdentityLinks").findOne(
+        { ...owner, id: linkId }, { projection: { _id: 0, clientId: 1 } },
+      );
+      if (!link) fail(404, "Reviewed client link is unavailable.");
+      await access.check(req, link.clientId);
+      const records = await dbManager.getCollection("portfolios").find(
+        { firmId: owner.firmId, clientId: link.clientId },
+        { projection: { _id: 0, currency: 1, cashBalance: 1,
+          "holdings.currency": 1, "holdings.currentValue": 1, "holdings.investedValue": 1 } },
+      ).toArray();
+      res.json({ portfolioCount: records.length, ...summarizePortfolioReview(records) });
+    } catch (error) {
+      return res.status(error.status === 404 ? 404 : 503).json({
+        error: error.status === 404 ? "Reviewed client link is unavailable." : "Server portfolio comparison is unavailable.",
+      });
+    }
+  });
 
   router.post("/review/links", requirePermission(PERMISSIONS.CLIENT_WRITE), async (req, res) => {
     const { deviceClientId, clientId, expectedVersion, reviewConfirmed } = req.body || {};

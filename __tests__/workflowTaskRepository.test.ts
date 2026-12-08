@@ -5,7 +5,7 @@ test("new task repositories read shared storage with firm isolation and reject s
   const key = ({ tenantId, taskId }: any) => JSON.stringify([tenantId, taskId]);
   const collection = {
     async insertOne(task: any) {
-      if (rows[key(task)]) throw Object.assign(new Error("duplicate"), { code: 11000 });
+      if (rows[key(task)]) throw Object.assign(new Error("duplicate"), { code: 11000, keyPattern: { taskId: 1 } });
       rows[key(task)] = structuredClone(task);
     },
     async findOne(filter: any) {

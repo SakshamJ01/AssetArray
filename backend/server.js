@@ -1715,14 +1715,17 @@ const { createIngestionRouter } = require("./v4/ingestion/ingestionRoutes");
 const { createReconciliationRouter } = require("./v4/reconciliation/reconciliationRoutes");
 const { createRebalancingRouter } = require("./v4/rebalancing/rebalancingRoutes");
 const { createTaskRepository } = require("./v4/tasks/taskRepository");
-const workflowTasks = createTaskRepository(() => isDbConnected ? dbManager.getCollection("workflowTasks") : null);
+const workflowTasks = createTaskRepository(
+  () => isDbConnected ? dbManager.getCollection("workflowTasks") : null,
+  auditedCommit,
+);
 const { createTaskRouter } = require("./v4/tasks/taskRoutes");
 const { createDecisionRouter } = require("./v4/decisions/decisionRoutes");
 const { createMeetingRouter } = require("./v4/meetings/meetingRoutes");
 const { createWorkflowRepository } = require("./v4/workflowRepository");
 const workflowMeetings = createWorkflowRepository(
   () => isDbConnected ? dbManager.getCollection("workflowMeetings") : null,
-  { idField: "meetingId", sortField: "scheduledAt", versionField: "revision", initialVersion: 0 },
+  { idField: "meetingId", sortField: "scheduledAt", versionField: "revision", initialVersion: 0, commit: auditedCommit },
 );
 const workflowDecisions = createWorkflowRepository(
   () => isDbConnected ? dbManager.getCollection("workflowDecisions") : null,

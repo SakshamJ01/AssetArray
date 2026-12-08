@@ -8,6 +8,7 @@
  */
 
 const express = require("express");
+const { randomUUID } = require("node:crypto");
 const { enforceTenantScope, requirePermission } = require("../../auth/middleware");
 const { auditLogger } = require("../../audit/auditLogger");
 
@@ -33,16 +34,18 @@ const memoryTaskRepository = {
   async get(tenantId, taskId) {
     return tasksStore.get(taskKey(tenantId, taskId));
   },
-  async create(task) {
+  async create(task, event) {
     const key = taskKey(task.tenantId, task.taskId);
     if (tasksStore.has(key)) return false;
     tasksStore.set(key, { ...task, revision: 0 });
+    if (event) await auditLogger.log(event);
     return true;
   },
-  async replace(task, revision) {
+  async replace(task, revision, events = []) {
     const key = taskKey(task.tenantId, task.taskId);
     if (tasksStore.get(key)?.revision !== revision) return false;
     tasksStore.set(key, { ...task, revision: revision + 1 });
+    for (const event of events) await auditLogger.log(event);
     return true;
   },
 };
@@ -99,8 +102,10 @@ function createTaskRouter(repository = memoryTaskRepository) {
         return res.status(400).json({ error: "title is required" });
       }
 
-      const taskId = req.body.taskId || `task_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`;
-      if (typeof taskId !== "string" || !taskId.trim()) return res.status(400).json({ error: "Invalid task ID" });
+      const taskId = req.body.taskId ?? `task_${randomUUID()}`;
+      if (typeof taskId !== "string" || !taskId.trim() || taskId.length > 200) {
+        return res.status(400).json({ error: "Invalid task ID" });
+      }
       if (taskId.startsWith("task_fu_")) return res.status(400).json({ error: "Reserved task ID" });
       const now = new Date().toISOString();
 
@@ -125,16 +130,14 @@ function createTaskRouter(repository = memoryTaskRepository) {
         updatedAt: now
       };
 
-      if (!await repository.create(task)) return res.status(409).json({ error: "Task already exists" });
-
-      await auditLogger.log({
+      if (!await repository.create(task, {
         firmId,
         actorId,
         action: "TASK_CREATED",
         entityType: "TASK",
         entityId: taskId,
         details: { clientId, title: task.title, priority: task.priority, source: task.source }
-      });
+      })) return res.status(409).json({ error: "Task already exists" });
 
       return res.status(201).json(task);
     } catch (err) {
@@ -177,6 +180,12 @@ function createTaskRouter(repository = memoryTaskRepository) {
       }
 
       const { status, ownerUserId, completionNote, snoozedUntil, blockReason, cancellationReason, title, description, priority } = req.body;
+      if ((title !== undefined && (typeof title !== "string" || !title.trim() || title.length > 250)) ||
+          (description !== undefined && (typeof description !== "string" || description.length > 5000)) ||
+          (ownerUserId !== undefined && (typeof ownerUserId !== "string" || !ownerUserId.trim())) ||
+          (priority !== undefined && !["LOW", "MEDIUM", "HIGH", "URGENT"].includes(priority))) {
+        return res.status(400).json({ error: "Invalid task update." });
+      }
       const now = new Date().toISOString();
       const auditEvents = [];
 
@@ -220,7 +229,7 @@ function createTaskRouter(repository = memoryTaskRepository) {
           action: status === "DONE" ? "TASK_COMPLETED" : "TASK_STATUS_CHANGED",
           entityType: "TASK",
           entityId: taskId,
-          details: { priorStatus, newStatus: status, note: completionNote }
+          details: { clientId: task.clientId, priorStatus, newStatus: status, note: completionNote }
         });
       }
 
@@ -233,19 +242,35 @@ function createTaskRouter(repository = memoryTaskRepository) {
           action: "TASK_ASSIGNED",
           entityType: "TASK",
           entityId: taskId,
-          details: { priorOwner, newOwner: ownerUserId }
+          details: { clientId: task.clientId, priorOwner, newOwner: ownerUserId }
         });
       }
 
-      if (title) task.title = title.trim();
-      if (description !== undefined) task.description = description;
-      if (priority) task.priority = priority;
+      const editedFields = [];
+      if (title && title.trim() !== task.title) {
+        task.title = title.trim();
+        editedFields.push("title");
+      }
+      if (description !== undefined && description !== task.description) {
+        task.description = description;
+        editedFields.push("description");
+      }
+      if (priority && priority !== task.priority) {
+        task.priority = priority;
+        editedFields.push("priority");
+      }
+      if (editedFields.length) {
+        auditEvents.push({
+          firmId, actorId, action: "TASK_UPDATED", entityType: "TASK", entityId: taskId,
+          details: { clientId: task.clientId, editedFields },
+        });
+      }
+      if (!auditEvents.length) return res.status(200).json(task);
       task.updatedAt = now;
 
-      if (!await repository.replace(task, revision)) {
+      if (!await repository.replace(task, revision, auditEvents)) {
         return res.status(409).json({ error: "Task changed. Reload it and retry." });
       }
-      for (const event of auditEvents) await auditLogger.log(event);
       return res.status(200).json(task);
     } catch (err) {
       return res.status(err.status || 500).json({ error: err.message });

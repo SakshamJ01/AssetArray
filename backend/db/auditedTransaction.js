@@ -9,7 +9,14 @@ function createAuditedTransaction({ getClient, audit }) {
       try {
         return await client.withSession(session => session.withTransaction(async () => {
           const result = await mutation(session);
-          if (result) await audit.logRequired(describeEvent(result), session);
+          if (result) {
+            const value = describeEvent(result);
+            const events = Array.isArray(value) ? value : [value];
+            if (!events.length || events.some(event => !event?.firmId)) {
+              throw new Error("A committed workflow change requires a firm-scoped audit event.");
+            }
+            for (const event of events) await audit.logRequired(event, session);
+          }
           return result;
         }, { readConcern: { level: "snapshot" }, writeConcern: { w: "majority" }, timeoutMS: 5000 }));
       } catch (error) {

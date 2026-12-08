@@ -36,22 +36,35 @@ const memoryMeetingRepository = {
   async get(tenantId, meetingId) {
     return structuredClone(meetingsStore.get(meetingKey(tenantId, meetingId)));
   },
-  async create(meeting) {
+  async create(meeting, event) {
     const key = meetingKey(meeting.tenantId, meeting.meetingId);
     if (meetingsStore.has(key)) return false;
     meetingsStore.set(key, structuredClone({ ...meeting, revision: 0 }));
+    if (event) await auditLogger.log(event);
     return true;
   },
-  async replace(meeting, revision) {
+  async replace(meeting, revision, event) {
     const key = meetingKey(meeting.tenantId, meeting.meetingId);
     if (meetingsStore.get(key)?.revision !== revision) return false;
     meetingsStore.set(key, structuredClone({ ...meeting, revision: revision + 1 }));
+    if (event) await auditLogger.log(event);
     return true;
   },
 };
 
 function publicMeeting({ revision, completionPlan, ...meeting }) {
   return { ...meeting, ...(completionPlan ? { completionPending: true } : {}) };
+}
+
+function meetingEvent(meeting, actorId, action, details = {}) {
+  return {
+    firmId: meeting.tenantId,
+    actorId,
+    action,
+    entityType: "MEETING",
+    entityId: meeting.meetingId,
+    details: { clientId: meeting.clientId, ...details },
+  };
 }
 
 function createMeetingRouter(taskRepository = memoryTaskRepository, meetings = memoryMeetingRepository) {
@@ -122,16 +135,10 @@ function createMeetingRouter(taskRepository = memoryTaskRepository, meetings = m
         updatedAt: now
       };
 
-      if (!await meetings.create(meeting)) return res.status(409).json({ error: "Meeting already exists" });
-
-      await auditLogger.log({
-        firmId,
-        actorId,
-        action: "MEETING_SCHEDULED",
-        entityType: "MEETING",
-        entityId: meetingId,
-        details: { clientId, title: meeting.title, scheduledAt }
+      const event = meetingEvent(meeting, actorId, "MEETING_SCHEDULED", {
+        title: meeting.title, scheduledAt: meeting.scheduledAt,
       });
+      if (!await meetings.create(meeting, event)) return res.status(409).json({ error: "Meeting already exists" });
 
       return res.status(201).json(meeting);
     } catch (err) {
@@ -204,7 +211,10 @@ function createMeetingRouter(taskRepository = memoryTaskRepository, meetings = m
       if (participants && Array.isArray(participants)) meeting.participants = participants;
 
       meeting.updatedAt = now;
-      if (!await meetings.replace(meeting, meeting.revision)) {
+      const event = meetingEvent(meeting, actorId, "MEETING_UPDATED", {
+        editedFields: ["note", "agenda", "title", "participants"].filter(field => req.body[field] !== undefined),
+      });
+      if (!await meetings.replace(meeting, meeting.revision, event)) {
         return res.status(409).json({ error: "Meeting changed. Reload and retry." });
       }
 
@@ -231,24 +241,17 @@ function createMeetingRouter(taskRepository = memoryTaskRepository, meetings = m
       if (meeting.status === "COMPLETED" || meeting.status === "CANCELLED") {
         return res.status(400).json({ error: "Cannot start a closed meeting" });
       }
+      if (meeting.status === "IN_PROGRESS") return res.status(200).json(publicMeeting(meeting));
 
       const now = new Date().toISOString();
       meeting.status = "IN_PROGRESS";
       meeting.startedAt = meeting.startedAt || now;
       meeting.updatedAt = now;
 
-      if (!await meetings.replace(meeting, meeting.revision)) {
+      const event = meetingEvent(meeting, actorId, "MEETING_STARTED", { title: meeting.title });
+      if (!await meetings.replace(meeting, meeting.revision, event)) {
         return res.status(409).json({ error: "Meeting changed. Reload and retry." });
       }
-
-      await auditLogger.log({
-        firmId,
-        actorId,
-        action: "MEETING_STARTED",
-        entityType: "MEETING",
-        entityId: meetingId,
-        details: { clientId: meeting.clientId, title: meeting.title }
-      });
 
       return res.status(200).json(publicMeeting(meeting));
     } catch (err) {
@@ -315,7 +318,8 @@ function createMeetingRouter(taskRepository = memoryTaskRepository, meetings = m
         });
         meeting.completionPlan = { tasks };
         meeting.updatedAt = plannedAt;
-        if (!await meetings.replace(meeting, meeting.revision)) {
+        const event = meetingEvent(meeting, actorId, "MEETING_COMPLETION_PLANNED", { followUpTaskCount: tasks.length });
+        if (!await meetings.replace(meeting, meeting.revision, event)) {
           return res.status(409).json({ error: "Meeting changed. Retry completion." });
         }
         meeting.revision++;
@@ -324,7 +328,14 @@ function createMeetingRouter(taskRepository = memoryTaskRepository, meetings = m
       const createdTaskIds = [];
       for (const task of meeting.completionPlan.tasks) {
         const { taskId } = task;
-        const inserted = await taskRepository.create(task);
+        const inserted = await taskRepository.create(task, {
+          firmId,
+          actorId,
+          action: "TASK_CREATED",
+          entityType: "TASK",
+          entityId: taskId,
+          details: { clientId: meeting.clientId, source: "MEETING_FOLLOW_UP", meetingId },
+        });
         if (!inserted) {
           const existing = await taskRepository.get(firmId, taskId);
           if (existing?.source !== "MEETING_FOLLOW_UP" || existing.sourceEntityId !== meetingId) {
@@ -332,16 +343,6 @@ function createMeetingRouter(taskRepository = memoryTaskRepository, meetings = m
           }
         }
         createdTaskIds.push(taskId);
-        if (!inserted) continue;
-
-        await auditLogger.log({
-          firmId,
-          actorId,
-          action: "TASK_CREATED",
-          entityType: "TASK",
-          entityId: taskId,
-          details: { clientId: meeting.clientId, source: "MEETING_FOLLOW_UP", meetingId }
-        });
       }
 
       const now = new Date().toISOString();
@@ -350,18 +351,12 @@ function createMeetingRouter(taskRepository = memoryTaskRepository, meetings = m
       meeting.endedAt = now;
       meeting.updatedAt = now;
       meeting.tasks = [...(meeting.tasks || []), ...createdTaskIds];
-      if (!await meetings.replace(meeting, meeting.revision)) {
+      const event = meetingEvent(meeting, actorId, "MEETING_COMPLETED", {
+        followUpTasksCount: createdTaskIds.length,
+      });
+      if (!await meetings.replace(meeting, meeting.revision, event)) {
         return res.status(409).json({ error: "Meeting changed. Reload and retry." });
       }
-
-      await auditLogger.log({
-        firmId,
-        actorId,
-        action: "MEETING_COMPLETED",
-        entityType: "MEETING",
-        entityId: meetingId,
-        details: { clientId: meeting.clientId, followUpTasksCount: createdTaskIds.length }
-      });
 
       return res.status(200).json({ meeting: publicMeeting(meeting), followUpTasksCreated: createdTaskIds });
     } catch (err) {

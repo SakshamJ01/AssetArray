@@ -16,7 +16,13 @@ async function invoke(router: any, method: Method, routePath: string, req: any) 
   };
   const handlers = layer.route.stack.map((entry: any) => entry.handle);
   const run = async (index: number): Promise<void> => {
-    if (index < handlers.length) await handlers[index](req, res, () => run(index + 1));
+    if (index >= handlers.length) return;
+    let downstream: Promise<void> | undefined;
+    await handlers[index](req, res, () => {
+      downstream = run(index + 1);
+      return downstream;
+    });
+    await downstream;
   };
   await run(0);
   return result;
@@ -52,7 +58,7 @@ describe("V4 route-level authorization and unsafe surface quarantine", () => {
     expect(resumed.status).toBe(200);
     expect(repository.create).toHaveBeenLastCalledWith(expect.objectContaining({
       tenantId: "firm_test", taskId: "task_fu_meeting_task_retry_1", sourceEntityId: meetingId, title: "Send notes",
-    }));
+    }), expect.objectContaining({ action: "TASK_CREATED", firmId: "firm_test" }));
   });
 
   test("analysts cannot create decisions or meetings", async () => {

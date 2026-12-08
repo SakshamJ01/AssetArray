@@ -27,3 +27,19 @@ test("audit sequence collisions retry the entire transaction but no-op mutations
   expect(mutation).toHaveBeenCalledTimes(2);
   expect(logRequired).toHaveBeenCalledTimes(1);
 });
+
+test("all audit events of one change are written in order in the same session", async () => {
+  const session = { withTransaction: (operation: () => Promise<unknown>) => operation() };
+  const logRequired = jest.fn().mockResolvedValue({});
+  const commit = createAuditedTransaction({
+    getClient: () => ({ withSession: (operation: (value: typeof session) => Promise<unknown>) => operation(session) }),
+    audit: { logRequired },
+  });
+  const events = [
+    { firmId: "firm-a", action: "TASK_COMPLETED" },
+    { firmId: "firm-a", action: "TASK_ASSIGNED" },
+  ];
+  await expect(commit(async () => true, () => events)).resolves.toBe(true);
+  expect(logRequired.mock.calls).toEqual(events.map(event => [event, session]));
+  await expect(commit(async () => true, () => [])).rejects.toThrow(/requires a firm-scoped audit event/);
+});

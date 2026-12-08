@@ -1,4 +1,6 @@
-function createWorkflowRepository(getCollection, { idField, sortField, versionField, initialVersion, commit }) {
+function createWorkflowRepository(getCollection, {
+  idField, sortField, versionField, initialVersion, commit, listProjection = { _id: 0 },
+}) {
   function collection() {
     const records = getCollection();
     if (!records) throw Object.assign(new Error("Workflow storage is unavailable."), { status: 503 });
@@ -7,7 +9,7 @@ function createWorkflowRepository(getCollection, { idField, sortField, versionFi
 
   return {
     list(tenantId, filters) {
-      return collection().find({ ...filters, tenantId }, { projection: { _id: 0 } })
+      return collection().find({ ...filters, tenantId }, { projection: listProjection })
         .sort({ [sortField]: -1 }).toArray();
     },
     get(tenantId, id) {

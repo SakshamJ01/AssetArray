@@ -102,6 +102,10 @@ class DatabaseManager {
         this.collections.clients.createIndex({ firmId: 1, assignedUserIds: 1 }),
         this.collections.clients.createIndex({ firmId: 1, householdId: 1 }),
         this.collections.clients.createIndex({ firmId: 1, pan: 1 }, { sparse: true }),
+        this.collections.clients.createIndex(
+          { firmId: 1, "identityImport.userId": 1, "identityImport.deviceClientId": 1 },
+          { unique: true, partialFilterExpression: { "identityImport.deviceClientId": { $type: "string" } } },
+        ),
         this.collections.clientIdentityLinks.createIndex({ firmId: 1, userId: 1, deviceClientId: 1 }, { unique: true }),
         this.collections.clientIdentityLinks.createIndex({ firmId: 1, userId: 1, clientId: 1 }, { unique: true }),
 

@@ -35,5 +35,9 @@ describe("Database readiness and required indexes", () => {
     expect(createIndex).toHaveBeenCalledWith({ firmId: 1, createdAt: -1 });
     expect(createIndex).toHaveBeenCalledWith({ firmId: 1, userId: 1, deviceClientId: 1 }, { unique: true });
     expect(createIndex).toHaveBeenCalledWith({ firmId: 1, userId: 1, clientId: 1 }, { unique: true });
+    expect(createIndex).toHaveBeenCalledWith(
+      { firmId: 1, "identityImport.userId": 1, "identityImport.deviceClientId": 1 },
+      { unique: true, partialFilterExpression: { "identityImport.deviceClientId": { $type: "string" } } },
+    );
   });
 });

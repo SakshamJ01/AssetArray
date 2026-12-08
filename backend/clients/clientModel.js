@@ -40,6 +40,11 @@ class ClientModel {
   static toPublic(client) {
     if (!client) return null;
     const safe = this.sanitize(client, client.firmId);
+    if (client.identityImport?.schemaVersion === 1) {
+      for (const field of ["category", "riskProfile", "riskProfileScore", "taxStatus", "relationshipRole", "preferredChannel"]) {
+        if (client[field] === undefined) safe[field] = null;
+      }
+    }
     // Serialization must not make a read look like a write or change source timestamps.
     safe.createdAt = client.createdAt || null;
     safe.updatedAt = client.updatedAt || null;

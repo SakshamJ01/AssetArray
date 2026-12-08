@@ -130,6 +130,29 @@ async function main() {
     assert.equal(await testDb.collection("audit_events").countDocuments({
       firmId: user.firmId, action: "CLIENT_IDENTITY_LINK_RECORDED", entityId: link.id,
     }), 1);
+    const backfillPath = "/api/v4/clients/review/backfill";
+    const identity = {
+      deviceClientId: "release-backfill-client", name: "Synthetic backfill client",
+      email: "synthetic@example.invalid", phone: null, reviewConfirmed: true,
+    };
+    assert.equal((await request(backfillPath, "POST", { ...identity, portfolio: [] }, accessToken)).status, 400);
+    assert.equal((await request(backfillPath, "POST", { ...identity, deviceClientId: clientId }, accessToken)).status, 409);
+    const backfills = await Promise.all([
+      request(backfillPath, "POST", identity, accessToken), request(backfillPath, "POST", identity, accessToken),
+    ]);
+    assert.deepEqual(backfills.map(response => response.status).sort(), [200, 201]);
+    const [{ link: migrated }, { link: duplicate }] = await Promise.all(backfills.map(response => response.json()));
+    assert.deepEqual(migrated, duplicate);
+    assert.equal((await request(backfillPath, "POST", { ...identity, name: "Changed source" }, accessToken)).status, 409);
+    const migratedIdentity = await testDb.collection("clients").findOne({ id: migrated.clientId, firmId: user.firmId });
+    assert.equal(migratedIdentity.identityImport.migrationId, migrated.id);
+    assert.match(migratedIdentity.identityImport.checksum, /^[0-9a-f]{64}$/);
+    assert.equal(migratedIdentity.category, undefined);
+    assert.equal(migratedIdentity.portfolio, undefined);
+    const migratedAuditEvents = await testDb.collection("audit_events").find({
+      firmId: user.firmId, entityId: { $in: [migrated.id, migrated.clientId] },
+    }).toArray();
+    assert.deepEqual(migratedAuditEvents.map(event => event.action).sort(), ["CLIENT_CREATED", "CLIENT_IDENTITY_LINK_RECORDED"]);
     const taskResponse = await request("/api/v4/tasks", "POST", { title: "Synthetic release smoke task", clientId }, accessToken);
     assert.equal(taskResponse.status, 201);
     const { taskId } = await taskResponse.json();
@@ -141,12 +164,26 @@ async function main() {
     assert.equal((await after.json()).clientId, clientId);
     const reviewAfterRestart = await request("/api/v4/clients/review/identities", "GET", undefined, accessToken);
     assert.equal(reviewAfterRestart.status, 200);
-    assert.deepEqual((await reviewAfterRestart.json()).links, [link]);
+    const reviewLinks = (await reviewAfterRestart.json()).links;
+    assert.equal(reviewLinks.length, 2);
+    assert.ok(reviewLinks.some(value => value.id === link.id && value.clientId === link.clientId));
+    assert.ok(reviewLinks.some(value => value.id === migrated.id && value.clientId === migrated.clientId));
+    const canonical = await request("/api/v4/clients/" + migrated.clientId, "GET", undefined, accessToken);
+    assert.equal(canonical.status, 200);
+    const { client: publicIdentity } = await canonical.json();
+    assert.equal(publicIdentity.name, identity.name);
+    assert.equal(publicIdentity.identityImport, undefined);
+    assert.equal(publicIdentity.status, "Lead");
+    assert.equal(publicIdentity.kycStatus, "PENDING");
+    assert.equal(publicIdentity.category, null);
+    assert.equal(publicIdentity.riskProfileScore, null);
+    assert.equal((await request(linksPath + "/" + migrated.id, "DELETE", undefined, accessToken)).status, 204);
+    assert.equal((await request(backfillPath, "POST", identity, accessToken)).status, 409);
     const auditVerification = await request("/api/v4/audit/verify", "GET", undefined, accessToken);
     assert.equal(auditVerification.status, 200);
     assert.equal((await auditVerification.json()).status, "VERIFIED");
     await verifyDeployedRelease(frontend, api, expected);
-    console.log("Release smoke passed: web hashes, matching revision, readiness, authentication, audited task and identity link, checkpoint, and restart persistence.");
+    console.log("Release smoke passed: web hashes, matching revision, readiness, authentication, audited task, identity migration, checkpoint, and restart persistence.");
   } finally {
     await stop(backend);
     await closeServer(web);

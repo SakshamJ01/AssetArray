@@ -10,6 +10,8 @@ export type ClientIdentitySnapshot = {
   canManageLinks: boolean;
 };
 export type ClientIdentityLinkInput = { deviceClientId: string; clientId: string; expectedVersion: number; reviewConfirmed: true };
+export type ClientIdentityBackfill = { deviceClientId: string; name: string; email: string | null; phone: string | null; reviewConfirmed: true };
+export type ClientIdentityChange = ClientIdentityLinkInput | { removeLinkId: string } | { backfill: ClientIdentityBackfill };
 
 type ReviewStatus = "Match" | "Different identity fields" | "Device only" | "Server only" | "Duplicate ID" | "Invalid ID";
 
@@ -21,6 +23,10 @@ export type IdentityReviewRow = {
 };
 
 const identityFields: IdentityField[] = ["name", "email", "phone"];
+
+export function compareIdentityFields(device: ClientIdentity, server: ClientIdentity) {
+  return identityFields.filter(field => (device[field] ?? "").trim() !== (server[field] ?? "").trim());
+}
 
 function byExactId(identities: readonly ClientIdentity[]) {
   const byId = new Map<string, ClientIdentity[]>();
@@ -53,9 +59,7 @@ export function reviewClientIdentities(localClients: readonly Client[], serverCl
     } else {
       const [deviceIdentity] = deviceRecords;
       const [serverIdentity] = serverRecords;
-      const differences = identityFields.filter(field =>
-        (deviceIdentity[field] ?? "").trim() !== (serverIdentity[field] ?? "").trim(),
-      );
+      const differences = compareIdentityFields(deviceIdentity, serverIdentity);
       rows.push({ id, name, status: differences.length ? "Different identity fields" : "Match", differences });
     }
   }

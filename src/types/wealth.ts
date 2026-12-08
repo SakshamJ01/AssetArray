@@ -718,13 +718,13 @@ export interface ClientMember {
   name: string;
   email?: string | null;
   phone?: string | null;
-  category: Category;
-  riskProfile: string;
-  riskProfileScore: number;
+  category: Category | null;
+  riskProfile: string | null;
+  riskProfileScore: number | null;
   pan?: string | null;
-  taxStatus: "Resident" | "NRI" | "HUF" | "Corporate";
+  taxStatus: "Resident" | "NRI" | "HUF" | "Corporate" | null;
   kycStatus: "VERIFIED" | "PENDING" | "EXPIRED";
-  relationshipRole: "PRIMARY" | "SPOUSE" | "CHILD" | "HUF_KARTA" | "MEMBER";
+  relationshipRole: "PRIMARY" | "SPOUSE" | "CHILD" | "HUF_KARTA" | "MEMBER" | null;
   status: "Active" | "Lead" | "Inactive";
   createdAt: string;
 }

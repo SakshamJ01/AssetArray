@@ -108,6 +108,80 @@ function createClientRouter(dbManager, commit, access) {
     }
   });
 
+  router.post("/review/backfill", requirePermission(PERMISSIONS.CLIENT_WRITE), async (req, res) => {
+    res.set("Cache-Control", "no-store");
+    const body = req.body || {};
+    const { deviceClientId, name, email, phone, reviewConfirmed } = body;
+    if (!validResourceId(deviceClientId) || reviewConfirmed !== true ||
+        typeof name !== "string" || !name.trim() || name.length > 200 ||
+        (email !== null && (typeof email !== "string" || email.length > 320)) ||
+        (phone !== null && (typeof phone !== "string" || phone.length > 40)) ||
+        Object.keys(body).some(field => !["deviceClientId", "name", "email", "phone", "reviewConfirmed"].includes(field))) {
+      return res.status(400).json({ error: "Confirm the device client ID and review the name, email, and phone before importing." });
+    }
+    const owner = enforceTenantScope(req, { userId: req.user.id });
+    const sourceFields = { name: name.trim(), email: email?.trim() || null, phone: phone?.trim() || null };
+    const checksum = crypto.createHash("sha256").update(JSON.stringify(sourceFields)).digest("hex");
+    const linkId = crypto.randomUUID();
+    const createdAt = new Date().toISOString();
+    const client = {
+      ...sourceFields, id: "client_" + crypto.randomUUID(), firmId: owner.firmId, assignedUserIds: [owner.userId],
+      status: "Lead", kycStatus: "PENDING", version: 1, createdAt, updatedAt: createdAt,
+      identityImport: { userId: owner.userId, deviceClientId, checksum, migrationId: linkId, schemaVersion: 1 },
+    };
+    const clients = dbManager.getCollection("clients");
+    const links = dbManager.getCollection("clientIdentityLinks");
+    const link = { id: linkId, deviceClientId, clientId: client.id };
+    let replay;
+    const migrate = () => commit(async session => {
+      const existingLink = await links.findOne({ ...owner, deviceClientId }, { session });
+      if (existingLink) {
+        const canonical = await clients.findOne(enforceTenantScope(req, {
+          id: existingLink.clientId, ...clientAccessFilter(req),
+        }), { session, projection: { identityImport: 1 } });
+        if (canonical?.identityImport?.migrationId === existingLink.id && canonical.identityImport.checksum === checksum) {
+          replay = { id: existingLink.id, deviceClientId, clientId: existingLink.clientId };
+          return false;
+        }
+        fail(409, "This device ID is already linked. Compare client identities to review it.");
+      }
+      const existingIdentity = await clients.findOne({
+        firmId: owner.firmId,
+        $or: [
+          { id: deviceClientId },
+          { "identityImport.userId": owner.userId, "identityImport.deviceClientId": deviceClientId },
+        ],
+      }, { session, projection: { _id: 1 } });
+      if (existingIdentity) fail(409, "A server record already exists for this device ID. Review the existing identity before linking.");
+      await clients.insertOne({ ...client }, { session });
+      await links.insertOne({
+        ...owner, ...link, reviewedClientVersion: client.version, schemaVersion: 1, createdAt: client.createdAt,
+      }, { session });
+      return true;
+    }, () => [
+      {
+        firmId: owner.firmId, actorId: owner.userId, action: "CLIENT_CREATED",
+        entityType: "CLIENT", entityId: client.id, metadata: { source: "DEVICE_IDENTITY_BACKFILL", migrationId: linkId },
+      },
+      {
+        firmId: owner.firmId, actorId: owner.userId, action: "CLIENT_IDENTITY_LINK_RECORDED",
+        entityType: "CLIENT_IDENTITY_LINK", entityId: linkId, metadata: { clientId: client.id },
+      },
+    ]);
+    try {
+      const created = await migrate().catch(error => {
+        if (error.code === 11000) return migrate();
+        throw error;
+      });
+      return res.status(created ? 201 : 200).json({ link: created ? link : replay });
+    } catch (error) {
+      if (error.code === 11000) return res.status(409).json({ error: "An identity was recorded concurrently. Compare client identities again." });
+      return res.status(error.status || 503).json({
+        error: error.status && error.status < 500 ? error.message : "Client identity backfill storage is unavailable.",
+      });
+    }
+  });
+
   router.delete("/review/links/:id", requirePermission(PERMISSIONS.CLIENT_WRITE), async (req, res) => {
     const { id } = req.params;
     if (!validResourceId(id)) return res.status(400).json({ error: "Invalid identity link ID." });

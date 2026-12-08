@@ -25,7 +25,7 @@ import type { createStatementImportClient } from "../services/secureSync";
 import { Client360Workspace, MobileExecutiveBriefCard } from "../components/client360";
 import { ClientIdentityReview } from "../components/ClientIdentityReview";
 import type { loadServerClientIdentities } from "../services/secureSync";
-import type { ClientIdentityLinkInput } from "../services/clientIdentityReview";
+import type { ClientIdentityChange } from "../services/clientIdentityReview";
 
 export interface ClientsScreenProps {
   theme: AppTheme;
@@ -45,7 +45,7 @@ export interface ClientsScreenProps {
     scope: string;
     clients: Client[];
     load: (signal: AbortSignal) => ReturnType<typeof loadServerClientIdentities>;
-    changeLink: (signal: AbortSignal, change: ClientIdentityLinkInput | { removeLinkId: string }) => Promise<void>;
+    changeLink: (signal: AbortSignal, change: ClientIdentityChange) => Promise<void>;
   };
   selectedClientId: string | null;
   setSelectedClientId: (id: string | null) => void;

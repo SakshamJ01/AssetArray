@@ -3,7 +3,7 @@ import { normalizeBackendEndpoint } from "./backendEndpoint";
 import { newPinSalt } from "./pinCrypto";
 import type { HistoricalPricePoint } from "./market/types";
 import type { ImportDiscrepancy, ImportHistory, ImportPreview, ImportTarget, StatementRow } from "./statementImport";
-import type { ClientIdentityLinkInput, ClientIdentitySnapshot } from "./clientIdentityReview";
+import type { ClientIdentityChange, ClientIdentitySnapshot } from "./clientIdentityReview";
 
 export type FinnhubQuote = {
   symbol: string;
@@ -177,14 +177,16 @@ export async function loadServerClientIdentities({ endpoint, accessToken, signal
 
 export async function changeClientIdentityLink({ endpoint, accessToken, signal, change }: TokenOptions & {
   signal: AbortSignal;
-  change: ClientIdentityLinkInput | { removeLinkId: string };
+  change: ClientIdentityChange;
 }): Promise<void> {
   const removing = "removeLinkId" in change;
-  const path = "/api/v4/clients/review/links" + (removing ? "/" + encodeURIComponent(change.removeLinkId) : "");
+  const backfilling = "backfill" in change;
+  const path = "/api/v4/clients/review/" + (backfilling ? "backfill" : "links") +
+    (removing ? "/" + encodeURIComponent(change.removeLinkId) : "");
   const response = await authorizedFetch(normalizeEndpoint(endpoint) + path, {
     method: removing ? "DELETE" : "POST",
     headers: removing ? undefined : { "Content-Type": "application/json" },
-    body: removing ? undefined : JSON.stringify(change),
+    body: removing ? undefined : JSON.stringify(backfilling ? change.backfill : change),
     signal, redirect: "error",
   }, accessToken);
   if (!response.ok) throw new Error(await readErrorMessage(response, "The identity link could not be updated."));

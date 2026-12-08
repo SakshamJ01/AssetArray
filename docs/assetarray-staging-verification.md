@@ -70,3 +70,9 @@ Drain previous backend instances before enabling checkpointed writers. An earlie
 ## Browser Document Vault
 
 Use synthetic PDFs and a disposable browser profile. Upload and download a valid PDF, then reopen the app and compare the downloaded bytes with the source. Confirm invalid PDFs, files above 1 MB, and quota failures leave the existing vault intact. Switch clients and accounts using the same local client ID and confirm each sees only its own PDFs. Verify the saved record is encrypted and that a reader without write permission cannot add or remove PDFs. Open the server-backed importer from the vault and confirm that opening it leaves holdings unchanged. Keep source files in the approved document system, since the cloud workspace backup contains document references and the browser PDFs stay on this device.
+
+## Active workspace storage
+
+Seed valid account-scoped legacy roster, goals, advisor messages, market message, and document references in a disposable profile. Sign in and confirm the application has not opened or migrated the workspace before PIN enrollment or unlock. Unlock and verify each field and the saved session are stored as ciphertext. Sign out and confirm the saved session is removed. Repeat using a second firm with the same local client ID. Simulate migration quota rejection and interruption during restore, then verify original records survive and restored fields remain encrypted. Repeat native verification using the device secure key store.
+
+Earlier web builds cannot read the new encrypted workspace values. Test a rollback using an isolated browser profile and a verified cloud backup, and preserve the migrated browser profile for recovery.

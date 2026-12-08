@@ -2,6 +2,7 @@ import { scopedCacheKey } from "./accountCache";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { Client } from "../types/wealth";
 import { openQuarantine, sealQuarantine } from "../platform/storage/quarantineCipher";
+import { isProtectedWorkspaceValue, unwrapWorkspaceValue, writeWorkspaceValue } from "./protectedWorkspace";
 import releaseContract from "../../backend/releaseContract.json";
 import {
   filterSyntheticClients,
@@ -34,14 +35,19 @@ const SCHEMA_VERSION_KEY = "asset_array_clients_schema_version";
 const QUARANTINE_PREFIX = "AQ1.";
 const ORIGINAL_ROSTER_KEY = "asset_array_roster_recovery";
 
-export function protectedRestoreStorage(journalKey: string) {
+export function protectedRestoreStorage(journalKey: string, workspaceKeys: readonly string[] = []) {
   return {
     async getItem(key: string) {
       const raw = await AsyncStorage.getItem(key);
       return key === journalKey && raw?.startsWith(QUARANTINE_PREFIX)
-        ? openQuarantine(key, raw.slice(QUARANTINE_PREFIX.length)) : raw;
+        ? openQuarantine(key, raw.slice(QUARANTINE_PREFIX.length))
+        : workspaceKeys.includes(key) ? unwrapWorkspaceValue(key, raw) : raw;
     },
     async setItem(key: string, value: string) {
+      if (workspaceKeys.includes(key)) {
+        await writeWorkspaceValue(key, value);
+        return;
+      }
       const stored = key === journalKey ? QUARANTINE_PREFIX + await sealQuarantine(key, value) : value;
       await AsyncStorage.setItem(key, stored);
     },
@@ -196,14 +202,17 @@ export async function loadAndMigrateClients(scope?: string): Promise<MigrationRe
   const rosterKey = scope ? scopedCacheKey(CLIENTS_KEY, scope) : CLIENTS_KEY;
   const quarantineKey = scope ? scopedCacheKey(CLIENTS_QUARANTINE_KEY, scope) : CLIENTS_QUARANTINE_KEY;
   try {
-    const raw = await AsyncStorage.getItem(rosterKey);
+    const stored = await AsyncStorage.getItem(rosterKey);
+    const raw = scope ? await unwrapWorkspaceValue(rosterKey, stored) : stored;
     const result = migrateClientPayload(raw === null ? null : parseRoster(raw));
     await archiveRecords(result.quarantined, quarantineKey);
-    if (result.didMigrate) {
-      if (await AsyncStorage.getItem(rosterKey) !== raw) {
+    if (result.didMigrate || (scope && stored !== null && !isProtectedWorkspaceValue(stored))) {
+      if (await AsyncStorage.getItem(rosterKey) !== stored) {
         throw new ClientRosterStorageError("The client roster changed during migration. Retry from the latest saved copy.");
       }
-      await writeVerified(rosterKey, encodeRoster(result.clients));
+      const value = result.didMigrate ? encodeRoster(result.clients) : raw!;
+      if (scope) await writeWorkspaceValue(rosterKey, value, stored);
+      else await writeVerified(rosterKey, value);
     }
     return result;
   } catch (error) {
@@ -224,17 +233,20 @@ function encodeRoster(clients: Client[]): string {
 export async function persistMigratedClients(clients: Client[], scope?: string): Promise<void> {
   const clean = filterSyntheticClients(clients);
   const key = scope ? scopedCacheKey(CLIENTS_KEY, scope) : CLIENTS_KEY;
-  const existing = await AsyncStorage.getItem(key);
+  const stored = await AsyncStorage.getItem(key);
+  const existing = scope ? await unwrapWorkspaceValue(key, stored) : stored;
   if (existing !== null) parseRoster(existing);
   const encoded = encodeRoster(clean);
   parseRoster(encoded);
-  await writeVerified(key, encoded);
+  if (scope) await writeWorkspaceValue(key, encoded, stored);
+  else await writeVerified(key, encoded);
 }
 
 /** Recovery entry point. The caller obtains confirmation and starts the restore journal first. */
 export async function restoreUnreadableRoster(clients: Client[], scope: string) {
   const key = scopedCacheKey(CLIENTS_KEY, scope);
-  const original = await AsyncStorage.getItem(key);
+  const stored = await AsyncStorage.getItem(key);
+  const original = await unwrapWorkspaceValue(key, stored);
   let replaceable = false;
   if (original !== null) {
     try {
@@ -250,10 +262,10 @@ export async function restoreUnreadableRoster(clients: Client[], scope: string) 
   const encoded = encodeRoster(filterSyntheticClients(clients));
   parseRoster(encoded);
   await archiveRecords([original], scopedCacheKey(ORIGINAL_ROSTER_KEY, scope));
-  if (await AsyncStorage.getItem(key) !== original) {
+  if (await AsyncStorage.getItem(key) !== stored) {
     throw new ClientRosterStorageError("The saved roster changed. Restart recovery before restoring.");
   }
-  await writeVerified(key, encoded);
+  await writeWorkspaceValue(key, encoded, stored);
 }
 
 /**

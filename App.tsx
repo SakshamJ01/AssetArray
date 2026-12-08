@@ -3,9 +3,13 @@ import { createDeskPinVerifier, deskPinStorageKey, matchesDeskPin, UnreadableDes
 import { recoverInterruptedRestore, saveWithRestoreJournal } from "./src/services/restoreJournal";
 import { createBackupManifest, readBackupManifest } from "./src/services/backupManifest";
 import { accountCacheScope, OFFLINE_CACHE_SCOPE, scopedCacheKey } from "./src/services/accountCache";
+import {
+  isProtectedWorkspaceValue, readAndProtectWorkspaceValue, readWorkspaceRecords, unwrapWorkspaceValue,
+  wrapWorkspaceValue, writeWorkspaceValue,
+} from "./src/services/protectedWorkspace";
 import "react-native-get-random-values";
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert,
   FlatList,
@@ -251,8 +255,8 @@ import {
 
 const BACKUP_REVISION_KEY = "asset_array_backup_revision";
 const RESTORE_JOURNAL_KEY = "asset_array_restore_journal";
-const workspaceRestoreKeys = (scope: string) => [
-  CLIENTS_KEY, MARKET_MESSAGE_KEY, GOALS_KEY, ADVISOR_MESSAGES_KEY, VAULT_DOCUMENTS_KEY, BACKUP_REVISION_KEY,
+const workspaceProtectedKeys = (scope: string) => [
+  CLIENTS_KEY, MARKET_MESSAGE_KEY, GOALS_KEY, ADVISOR_MESSAGES_KEY, VAULT_DOCUMENTS_KEY,
 ].map((key) => scopedCacheKey(key, scope));
 
 async function persistClients(clients: Client[], scope: string) {
@@ -272,24 +276,37 @@ async function persistCloudSettings(value: CloudSettings) {
   await storageService.setSecureItem(CLOUD_SETTINGS_KEY, JSON.stringify(value));
 }
 
-async function persistAuthSession(value: AuthSession | null) {
-  if (!value) {
-    await storageService.removeSecureItem(AUTH_SESSION_KEY);
-    return;
-  }
-  await storageService.setSecureItem(AUTH_SESSION_KEY, JSON.stringify(value));
+let authSessionWrites = Promise.resolve();
+function persistAuthSession(value: AuthSession | null) {
+  const write = authSessionWrites.catch(() => undefined).then(async () => {
+    if (!value) {
+      await storageService.removeSecureItem(AUTH_SESSION_KEY);
+      return;
+    }
+    await storageService.setSecureItem(AUTH_SESSION_KEY, await wrapWorkspaceValue(AUTH_SESSION_KEY, JSON.stringify(value)));
+  });
+  authSessionWrites = write;
+  return write;
 }
 
 async function persistGoals(goals: Goal[], scope: string) {
-  await AsyncStorage.setItem(scopedCacheKey(GOALS_KEY, scope), JSON.stringify(goals));
+  await writeWorkspaceValue(scopedCacheKey(GOALS_KEY, scope), JSON.stringify(goals));
 }
 
 async function persistAdvisorMessages(messages: AdvisorMessage[], scope: string) {
-  await AsyncStorage.setItem(scopedCacheKey(ADVISOR_MESSAGES_KEY, scope), JSON.stringify(messages));
+  await writeWorkspaceValue(scopedCacheKey(ADVISOR_MESSAGES_KEY, scope), JSON.stringify(messages));
 }
 
 async function persistVaultDocuments(documents: VaultDocument[], scope: string) {
-  await AsyncStorage.setItem(scopedCacheKey(VAULT_DOCUMENTS_KEY, scope), JSON.stringify(documents));
+  await writeWorkspaceValue(scopedCacheKey(VAULT_DOCUMENTS_KEY, scope), JSON.stringify(documents));
+}
+
+function scheduleWorkspaceSave(save: () => Promise<void>, settle: (failed: boolean) => void) {
+  let active = true;
+  const timeout = setTimeout(() => {
+    void save().then(() => { if (active) settle(false); }, () => { if (active) settle(true); });
+  }, 800);
+  return () => { active = false; clearTimeout(timeout); };
 }
 
 function isValidBackendEndpoint(value: string) {
@@ -342,8 +359,10 @@ function AppContent() {
   const [isSyncModalOpen, setIsSyncModalOpen] = useState(false);
   const [aboutSheet, setAboutSheet] = useState<AboutSheet | null>(null);
   const [cacheScope, setCacheScope] = useState(OFFLINE_CACHE_SCOPE);
-  const [rosterSaveError, setRosterSaveError] = useState(false);
   const [rosterSaveRetry, setRosterSaveRetry] = useState(0);
+  const [workspaceSaveErrors, setWorkspaceSaveErrors] = useState<string[]>([]);
+  const [isOpeningWorkspace, setIsOpeningWorkspace] = useState(false);
+  const loadedWorkspaceScope = useRef<string | null>(null);
   const [rosterIssue, setRosterIssue] = useState<ClientRosterStorageError | null>(null);
   const [recoveryPassphrase, setRecoveryPassphrase] = useState("");
   const [isRetryingRoster, setIsRetryingRoster] = useState(false);
@@ -540,18 +559,20 @@ function AppContent() {
   }, []);
 
   async function loadAccountCache(scope: string) {
-    const generation = ++accountGeneration.current;
+    const generation = accountGeneration.current;
     const journalKey = scopedCacheKey(RESTORE_JOURNAL_KEY, scope);
-    await recoverInterruptedRestore(protectedRestoreStorage(journalKey), journalKey, workspaceRestoreKeys(scope));
-    const [roster, goalsRaw, messagesRaw, documentsRaw, marketRaw] = await Promise.all([
+    const protectedKeys = workspaceProtectedKeys(scope);
+    await recoverInterruptedRestore(protectedRestoreStorage(journalKey, protectedKeys), journalKey,
+      [...protectedKeys, scopedCacheKey(BACKUP_REVISION_KEY, scope)]);
+    const [roster, savedGoals, messages, documents, market] = await Promise.all([
       loadAndMigrateClients(scope).catch((error: unknown) => {
-        if (scope !== OFFLINE_CACHE_SCOPE && error instanceof ClientRosterStorageError) return error;
+        if (error instanceof ClientRosterStorageError) return error;
         throw error;
       }),
-      AsyncStorage.getItem(scopedCacheKey(GOALS_KEY, scope)),
-      AsyncStorage.getItem(scopedCacheKey(ADVISOR_MESSAGES_KEY, scope)),
-      AsyncStorage.getItem(scopedCacheKey(VAULT_DOCUMENTS_KEY, scope)),
-      AsyncStorage.getItem(scopedCacheKey(MARKET_MESSAGE_KEY, scope)),
+      readWorkspaceRecords<Goal>(scopedCacheKey(GOALS_KEY, scope)),
+      readWorkspaceRecords<AdvisorMessage>(scopedCacheKey(ADVISOR_MESSAGES_KEY, scope)),
+      readWorkspaceRecords<VaultDocument>(scopedCacheKey(VAULT_DOCUMENTS_KEY, scope)),
+      readAndProtectWorkspaceValue(scopedCacheKey(MARKET_MESSAGE_KEY, scope), value => value, ""),
     ]);
     if (generation !== accountGeneration.current) {
       throw new Error("The active account changed while reading its cache.");
@@ -560,11 +581,11 @@ function AppContent() {
     setSelectedClientIds([]);
     setRosterIssue(roster instanceof ClientRosterStorageError ? roster : null);
     setClients(roster instanceof ClientRosterStorageError ? [] : roster.clients.map(client => ({ ...client, avatarUrl: getClientAvatar(client) })));
-    setGoals(parseStoredJson(goalsRaw, [] as Goal[]));
-    setAdvisorMessages(parseStoredJson(messagesRaw, [] as AdvisorMessage[]));
-    setVaultDocuments(parseStoredJson(documentsRaw, [] as VaultDocument[]));
-    setMarketMessage(marketRaw || "");
-    setBroadcastMessage(marketRaw || "");
+    setGoals(savedGoals);
+    setAdvisorMessages(messages);
+    setVaultDocuments(documents);
+    setMarketMessage(market);
+    setBroadcastMessage(market);
     setMarketResearchNotes("");
     setAiResearchQuery("");
     setAiResearchResult(null);
@@ -574,11 +595,14 @@ function AppContent() {
     setClientAiRecommendation(null);
     setAdvisorMessageDraft(emptyAdvisorMessageDraft);
     setVaultDocumentDraft(emptyVaultDocumentDraft);
-    setCacheScope(scope);
+    loadedWorkspaceScope.current = scope;
   }
 
   function clearAccountView() {
     accountGeneration.current += 1;
+    loadedWorkspaceScope.current = null;
+    setIsOpeningWorkspace(false);
+    setWorkspaceSaveErrors([]);
     setIsUnlocked(false);
     setDeskPinVerifier(null);
     setDeskPinError("");
@@ -588,7 +612,6 @@ function AppContent() {
     setSelectedClientId(null);
     setSelectedClientIds([]);
     setClients([]);
-    setRosterSaveError(false);
     setRosterIssue(null);
     setRecoveryPassphrase("");
     setPendingConfirm(null);
@@ -657,7 +680,10 @@ function AppContent() {
         const nextHapticsEnabled = parseStoredJson(rawHaptics, true);
         setHapticsEnabledState(nextHapticsEnabled);
         setHapticsEnabled(nextHapticsEnabled);
-        let parsedSession = parseStoredJson<AuthSession | null>(rawAuthSession, null);
+        let parsedSession = parseStoredJson<AuthSession | null>(
+          await unwrapWorkspaceValue(AUTH_SESSION_KEY, rawAuthSession).catch(() => null), null,
+        );
+        if (rawAuthSession && !parsedSession) await persistAuthSession(null).catch(() => undefined);
         if (parsedSession && !resetUnapprovedEndpoint) {
           try {
             const savedScope = accountCacheScope(loadedCloudSettings.endpoint, parsedSession.user);
@@ -685,15 +711,14 @@ function AppContent() {
             }
             const verifier = await readDeskLock(verifiedScope);
             if (!verifier) throw new Error("Sign in again to enroll a desk PIN.");
-            await loadAccountCache(verifiedScope);
+            if (rawAuthSession && !isProtectedWorkspaceValue(rawAuthSession)) await persistAuthSession(parsedSession);
+            setCacheScope(verifiedScope);
             setDeskPinVerifier(verifier);
           } catch (error) {
             if (error instanceof ClientRosterStorageError) setAuthErrorMessage(error.message);
             await persistAuthSession(null).catch(() => undefined);
             parsedSession = null;
           }
-        } else if (!parsedSession) {
-          await loadAccountCache(OFFLINE_CACHE_SCOPE);
         }
         if (parsedSession && resetUnapprovedEndpoint) {
           await persistAuthSession(null);
@@ -744,49 +769,42 @@ function AppContent() {
 
   // Debounced persistence: local state updates immediately, storage writes
   // fire after state settles (800ms), avoiding a write per keystroke/tick.
-  useEffect(() => {
-    if (!isReady || !isUnlocked || isSyncing || rosterIssue) return;
-    let current = true;
-    const t = setTimeout(() => {
-      void persistClients(clients, cacheScope)
-        .then(() => { if (current) setRosterSaveError(false); })
-        .catch(() => { if (current) setRosterSaveError(true); });
-    }, 800);
-    return () => { current = false; clearTimeout(t); };
-  }, [clients, isReady, isUnlocked, cacheScope, isSyncing, rosterSaveRetry, rosterIssue]);
+  const updateWorkspaceSaveStatus = useCallback((field: string, failed: boolean) => {
+    setWorkspaceSaveErrors(current => {
+      if (failed) return current.includes(field) ? current : [...current, field];
+      return current.includes(field) ? current.filter(value => value !== field) : current;
+    });
+  }, []);
 
   useEffect(() => {
     if (!isReady || !isUnlocked || isSyncing || rosterIssue) return;
-    const t = setTimeout(() => {
-      void AsyncStorage.setItem(scopedCacheKey(MARKET_MESSAGE_KEY, cacheScope), marketMessage)
-        .catch(() => setSyncState("Market message could not be saved on this device."));
-    }, 800);
-    return () => clearTimeout(t);
-  }, [isReady, isUnlocked, marketMessage, cacheScope, isSyncing, rosterIssue]);
+    return scheduleWorkspaceSave(() => persistClients(clients, cacheScope),
+      failed => updateWorkspaceSaveStatus("client roster", failed));
+  }, [clients, isReady, isUnlocked, cacheScope, isSyncing, rosterSaveRetry, rosterIssue, updateWorkspaceSaveStatus]);
 
   useEffect(() => {
     if (!isReady || !isUnlocked || isSyncing || rosterIssue) return;
-    const t = setTimeout(() => {
-      void persistGoals(goals, cacheScope);
-    }, 800);
-    return () => clearTimeout(t);
-  }, [goals, isReady, isUnlocked, cacheScope, isSyncing, rosterIssue]);
+    return scheduleWorkspaceSave(() => writeWorkspaceValue(scopedCacheKey(MARKET_MESSAGE_KEY, cacheScope), marketMessage),
+      failed => updateWorkspaceSaveStatus("market message", failed));
+  }, [isReady, isUnlocked, marketMessage, cacheScope, isSyncing, rosterIssue, rosterSaveRetry, updateWorkspaceSaveStatus]);
 
   useEffect(() => {
     if (!isReady || !isUnlocked || isSyncing || rosterIssue) return;
-    const t = setTimeout(() => {
-      void persistAdvisorMessages(advisorMessages, cacheScope);
-    }, 800);
-    return () => clearTimeout(t);
-  }, [advisorMessages, isReady, isUnlocked, cacheScope, isSyncing, rosterIssue]);
+    return scheduleWorkspaceSave(() => persistGoals(goals, cacheScope),
+      failed => updateWorkspaceSaveStatus("goals", failed));
+  }, [goals, isReady, isUnlocked, cacheScope, isSyncing, rosterIssue, rosterSaveRetry, updateWorkspaceSaveStatus]);
 
   useEffect(() => {
     if (!isReady || !isUnlocked || isSyncing || rosterIssue) return;
-    const t = setTimeout(() => {
-      void persistVaultDocuments(vaultDocuments, cacheScope);
-    }, 800);
-    return () => clearTimeout(t);
-  }, [vaultDocuments, isReady, isUnlocked, cacheScope, isSyncing, rosterIssue]);
+    return scheduleWorkspaceSave(() => persistAdvisorMessages(advisorMessages, cacheScope),
+      failed => updateWorkspaceSaveStatus("advisor messages", failed));
+  }, [advisorMessages, isReady, isUnlocked, cacheScope, isSyncing, rosterIssue, rosterSaveRetry, updateWorkspaceSaveStatus]);
+
+  useEffect(() => {
+    if (!isReady || !isUnlocked || isSyncing || rosterIssue) return;
+    return scheduleWorkspaceSave(() => persistVaultDocuments(vaultDocuments, cacheScope),
+      failed => updateWorkspaceSaveStatus("document references", failed));
+  }, [vaultDocuments, isReady, isUnlocked, cacheScope, isSyncing, rosterIssue, rosterSaveRetry, updateWorkspaceSaveStatus]);
 
   useEffect(() => {
     setSelectedClientIds((current) =>
@@ -1421,8 +1439,27 @@ function AppContent() {
     ? createStatementImportClient({ endpoint: cloudSettings.endpoint, accessToken: authSession.accessToken })
     : null, [authSession?.accessToken, cloudSettings.endpoint]);
 
+  async function openUnlockedWorkspace(generation: number) {
+    if (cacheScope === OFFLINE_CACHE_SCOPE || generation !== accountGeneration.current) return;
+    setIsOpeningWorkspace(true);
+    setDeskPinError("");
+    try {
+      if (loadedWorkspaceScope.current !== cacheScope) await loadAccountCache(cacheScope);
+      if (generation !== accountGeneration.current) return;
+      setLockedDueToInactivity(false);
+      setPinInput("");
+      setIsUnlocked(true);
+    } catch {
+      if (generation === accountGeneration.current) {
+        setDeskPinError("The saved workspace could not be opened. Its local records were preserved.");
+      }
+    } finally {
+      if (generation === accountGeneration.current) setIsOpeningWorkspace(false);
+    }
+  }
+
   async function handleBiometricUnlock() {
-    if (!authSession || !deskPinVerifier?.biometricEnabled) return;
+    if (!authSession || !deskPinVerifier?.biometricEnabled || isOpeningWorkspace) return;
     const generation = accountGeneration.current;
     const result = await localAuth.authenticateAsync({
       promptMessage: "Unlock Asset Array",
@@ -1431,14 +1468,12 @@ function AppContent() {
     }).catch(() => null);
 
     if (result?.success && generation === accountGeneration.current) {
-      setLockedDueToInactivity(false);
-      setIsUnlocked(true);
-      setPinInput("");
+      await openUnlockedWorkspace(generation);
     }
   }
 
   async function setupPinAction() {
-    if (!authSession || deskPinVerifier || isSavingDeskPin || cacheScope === OFFLINE_CACHE_SCOPE) return;
+    if (!authSession || deskPinVerifier || isSavingDeskPin || isOpeningWorkspace || cacheScope === OFFLINE_CACHE_SCOPE) return;
     const generation = accountGeneration.current;
     setDeskPinError("");
     if (pinSetup !== pinConfirmation) {
@@ -1454,8 +1489,7 @@ function AppContent() {
       setDeskPinVerifier(verifier);
       setPinSetup("");
       setPinConfirmation("");
-      setLockedDueToInactivity(false);
-      setIsUnlocked(true);
+      await openUnlockedWorkspace(generation);
     } catch (error) {
       if (generation === accountGeneration.current) {
         setDeskPinError(error instanceof Error ? error.message : "Unable to save the desk PIN.");
@@ -1466,7 +1500,7 @@ function AppContent() {
   }
 
   function unlockAction() {
-    if (!authSession || !deskPinVerifier) return;
+    if (!authSession || !deskPinVerifier || isOpeningWorkspace) return;
     const attemptKey = deskPinStorageKey(cacheScope);
     if (isPinLocked(attemptKey)) {
       const waitSec = Math.max(1, Math.ceil(pinLockDelayMs(attemptKey) / 1000));
@@ -1481,9 +1515,7 @@ function AppContent() {
 
     if (matchesDeskPin(pinInput, deskPinVerifier)) {
       clearPinFailures(attemptKey);
-      setLockedDueToInactivity(false);
-      setIsUnlocked(true);
-      setPinInput("");
+      void openUnlockedWorkspace(accountGeneration.current);
       return;
     }
 
@@ -1846,8 +1878,7 @@ function AppContent() {
 
   async function acceptDeskSignIn(session: AuthSession, endpoint: string) {
     const scope = accountCacheScope(endpoint, session.user);
-    setIsUnlocked(false);
-    await loadAccountCache(scope);
+    clearAccountView();
     const generation = accountGeneration.current;
     const resetting = resetDeskLockScope.current === scope;
     const verifier = resetting ? null : await readDeskLock(scope).catch(error => {
@@ -1858,6 +1889,7 @@ function AppContent() {
     resetDeskLockScope.current = null;
     await persistAuthSession(session);
     if (generation !== accountGeneration.current) return;
+    setCacheScope(scope);
     setDeskPinVerifier(verifier);
     setPinSetup("");
     setPinConfirmation("");
@@ -2380,15 +2412,16 @@ function AppContent() {
             const revisionKey = scopedCacheKey(BACKUP_REVISION_KEY, cacheScope);
             const messageKey = scopedCacheKey(MARKET_MESSAGE_KEY, cacheScope);
             const journalKey = scopedCacheKey(RESTORE_JOURNAL_KEY, cacheScope);
+            const protectedKeys = workspaceProtectedKeys(cacheScope);
             try {
               setIsSyncing(true);
               await saveWithRestoreJournal(
-                protectedRestoreStorage(journalKey), journalKey, workspaceRestoreKeys(cacheScope),
+                protectedRestoreStorage(journalKey, protectedKeys), journalKey, [...protectedKeys, revisionKey],
                 async () => {
                   if (generation !== accountGeneration.current) throw new Error("Account changed during restore.");
                   if (recovering) await restoreUnreadableRoster(safeClients, cacheScope);
                   else await persistClients(safeClients, cacheScope);
-                  await AsyncStorage.setItem(messageKey, restoredMessage);
+                  await writeWorkspaceValue(messageKey, restoredMessage);
                   if (decoded.goals) await persistGoals(decoded.goals, cacheScope);
                   if (decoded.advisorMessages) await persistAdvisorMessages(decoded.advisorMessages, cacheScope);
                   if (decoded.vaultDocuments) await persistVaultDocuments(decoded.vaultDocuments, cacheScope);
@@ -2938,11 +2971,11 @@ function AppContent() {
 
           <Pressable
             style={styles.primaryButton}
-            disabled={isSavingDeskPin}
+            disabled={isSavingDeskPin || isOpeningWorkspace}
             onPress={needsSetup ? () => void setupPinAction() : unlockAction}
           >
             <Text style={styles.primaryButtonText}>
-              {isSavingDeskPin ? "Saving PIN…" : needsSetup ? "Save PIN & Enter" : "Unlock with PIN"}
+              {isOpeningWorkspace ? "Opening workspace…" : isSavingDeskPin ? "Saving PIN…" : needsSetup ? "Save PIN & Enter" : "Unlock with PIN"}
             </Text>
           </Pressable>
 
@@ -3056,13 +3089,13 @@ function AppContent() {
         { backgroundColor: theme.colors.background },
       ]}
     >
-      {rosterSaveError ? (
+      {workspaceSaveErrors.length > 0 ? (
         <View style={{ padding: 12, backgroundColor: theme.colors.background }}>
           <Text accessibilityRole="alert" style={{ color: theme.colors.textPrimary }}>
-            Client changes could not be saved. Keep this page open, check browser storage, and retry.
+            Could not save {workspaceSaveErrors.join(", ")}. Keep this page open, check local storage, and retry.
           </Text>
           <Pressable accessibilityRole="button" onPress={() => setRosterSaveRetry(current => current + 1)}>
-            <Text style={{ color: theme.colors.textPrimary, textDecorationLine: "underline" }}>Retry roster save</Text>
+            <Text style={{ color: theme.colors.textPrimary, textDecorationLine: "underline" }}>Retry workspace save</Text>
           </Pressable>
         </View>
       ) : null}

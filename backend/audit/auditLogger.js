@@ -85,12 +85,13 @@ class AuditLogger {
   /**
    * Reads tenant-scoped audit records.
    */
-  async getEvents(firmId, { limit = 100, entityType, entityId, entityTypes, clientId, requireStorage = false } = {}) {
+  async getEvents(firmId, { limit = 100, entityType, entityId, entityTypes, clientId, clientIds, requireStorage = false } = {}) {
     const filter = { firmId: String(firmId) };
     if (entityType) filter.entityType = String(entityType).toUpperCase();
     else if (entityTypes) filter.entityType = { $in: entityTypes };
     if (entityId) filter.entityId = String(entityId);
     if (clientId) filter["metadata.clientId"] = String(clientId);
+    else if (clientIds) filter["metadata.clientId"] = { $in: clientIds };
 
     const safeLimit = Math.min(Math.max(Number(limit) || 50, 1), 200);
 
@@ -110,6 +111,7 @@ class AuditLogger {
         if (entityTypes && !entityTypes.includes(e.entityType)) return false;
         if (entityId && e.entityId !== entityId) return false;
         if (clientId && e.metadata?.clientId !== clientId) return false;
+        if (clientIds && !clientIds.includes(e.metadata?.clientId)) return false;
         return true;
       })
       .slice(0, safeLimit);

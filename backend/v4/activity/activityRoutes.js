@@ -18,7 +18,7 @@ const EVENT_PERMISSIONS = new Map([
   ["DISCREPANCY", PERMISSIONS.PORTFOLIO_READ],
 ]);
 
-function createActivityRouter(audit = auditLogger) {
+function createActivityRouter(audit = auditLogger, access) {
   const router = express.Router();
 
   // GET /api/v4/activity
@@ -41,8 +41,12 @@ function createActivityRouter(audit = auditLogger) {
       if (selectedType !== undefined && !entityTypes.includes(selectedType)) {
         return res.status(403).json({ error: "This activity type is unavailable." });
       }
+      const scoped = access ? await access.scopeFilters(req, clientId === undefined ? {} : { clientId }) : { clientId };
+      const clientFilter = typeof scoped.clientId === "object"
+        ? { clientIds: scoped.clientId.$in }
+        : { clientId: scoped.clientId };
       const logs = await audit.getEvents(firmId, {
-        entityType: selectedType, entityTypes, clientId, limit: queryLimit, requireStorage: true,
+        entityType: selectedType, entityTypes, ...clientFilter, limit: queryLimit, requireStorage: true,
       });
 
       const results = logs.map((l) => ({

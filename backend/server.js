@@ -1798,22 +1798,24 @@ const workflowReports = createWorkflowRepository(
   { idField: "reportId", sortField: "createdAt", versionField: "revision", initialVersion: 0, commit: auditedCommit },
 );
 const { createPortalRouter } = require("./v4/portal/portalRoutes");
+const { createClientAccess } = require("./auth/clientAccess");
+const clientAccess = createClientAccess(dbManager);
 
 app.use("/api/v4/firms", requireAuth, resolveTenant, createFirmRouter(dbManager));
 app.use("/api/v4/users", requireAuth, resolveTenant, createUserRouter(dbManager, TOKEN_SECRET));
-app.use("/api/v4/clients", requireAuth, resolveTenant, createClientRouter(dbManager));
+app.use("/api/v4/clients", requireAuth, resolveTenant, createClientRouter(dbManager, auditedCommit));
 app.use("/api/v4/households", requireAuth, resolveTenant, createHouseholdRouter(dbManager));
-app.use("/api/v4/portfolios", requireAuth, resolveTenant, createPortfolioRouter(dbManager));
+app.use("/api/v4/portfolios", requireAuth, resolveTenant, createPortfolioRouter(dbManager, clientAccess));
 app.use("/api/v4/audit", requireAuth, resolveTenant, createAuditRouter());
 app.use("/api/v4/ingestion", requireAuth, resolveTenant, createIngestionRouter(statementImports));
 app.use("/api/v4/reconciliation", requireAuth, resolveTenant, createReconciliationRouter(statementImports));
 app.use("/api/v4/rebalance", requireAuth, resolveTenant, createRebalancingRouter());
-app.use("/api/v4/tasks", requireAuth, resolveTenant, createTaskRouter(workflowTasks));
-app.use("/api/v4/decisions", requireAuth, resolveTenant, createDecisionRouter(workflowDecisions));
-app.use("/api/v4/meetings", requireAuth, resolveTenant, createMeetingRouter(workflowTasks, workflowMeetings));
-app.use("/api/v4/activity", requireAuth, resolveTenant, createActivityRouter());
+app.use("/api/v4/tasks", requireAuth, resolveTenant, createTaskRouter(workflowTasks, clientAccess));
+app.use("/api/v4/decisions", requireAuth, resolveTenant, createDecisionRouter(workflowDecisions, clientAccess));
+app.use("/api/v4/meetings", requireAuth, resolveTenant, createMeetingRouter(workflowTasks, workflowMeetings, clientAccess));
+app.use("/api/v4/activity", requireAuth, resolveTenant, createActivityRouter(undefined, clientAccess));
 app.use("/api/v4/ai", requireAuth, resolveTenant, createAiRouter());
-app.use("/api/v4/reports", requireAuth, resolveTenant, createReportingRouter(workflowReports));
+app.use("/api/v4/reports", requireAuth, resolveTenant, createReportingRouter(workflowReports, clientAccess));
 app.use("/api/v4/portal", requireAuth, resolveTenant, createPortalRouter());
 
 

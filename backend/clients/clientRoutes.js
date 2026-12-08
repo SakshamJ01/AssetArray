@@ -9,8 +9,9 @@ const { ClientModel } = require("./clientModel");
 const { requirePermission, enforceTenantScope } = require("../auth/middleware");
 const { PERMISSIONS } = require("../auth/rbac");
 const { auditLogger } = require("../audit/auditLogger");
+const { clientAccessFilter, validResourceId } = require("../auth/clientAccess");
 
-function createClientRouter(dbManager) {
+function createClientRouter(dbManager, commit) {
   const router = express.Router();
   const mutableClientFields = new Set([
     "name", "email", "phone", "category", "riskProfile", "riskProfileScore",
@@ -46,7 +47,7 @@ function createClientRouter(dbManager) {
   router.get("/", requirePermission(PERMISSIONS.CLIENT_READ), async (req, res) => {
     try {
       const clientsCol = dbManager.getCollection("clients");
-      const query = enforceTenantScope(req, {});
+      const query = enforceTenantScope(req, clientAccessFilter(req));
       const clients = await clientsCol.find(query).toArray();
       res.json({
         ok: true,
@@ -62,7 +63,7 @@ function createClientRouter(dbManager) {
   router.get("/:id", requirePermission(PERMISSIONS.CLIENT_READ), async (req, res) => {
     try {
       const clientsCol = dbManager.getCollection("clients");
-      const query = enforceTenantScope(req, { id: req.params.id });
+      const query = enforceTenantScope(req, { id: req.params.id, ...clientAccessFilter(req) });
       const client = await clientsCol.findOne(query);
       if (!client) {
         res.status(404).json({ error: "Client not found." });
@@ -91,6 +92,7 @@ function createClientRouter(dbManager) {
         },
         req.tenant.firmId
       );
+      newClient.assignedUserIds = [req.user.id];
 
       await clientsCol.insertOne(newClient);
 
@@ -117,7 +119,7 @@ function createClientRouter(dbManager) {
     try {
       const clientsCol = dbManager.getCollection("clients");
       const targetId = req.params.id;
-      const query = enforceTenantScope(req, { id: targetId });
+      const query = enforceTenantScope(req, { id: targetId, ...clientAccessFilter(req) });
 
       const current = await clientsCol.findOne(query);
       if (!current) {
@@ -171,6 +173,56 @@ function createClientRouter(dbManager) {
       res.json({ ok: true, client: ClientModel.toPublic(updated) });
     } catch (err) {
       res.status(500).json({ error: "Failed to update client." });
+    }
+  });
+
+  router.put("/:id/assignments", requirePermission(PERMISSIONS.USERS_MANAGE), async (req, res) => {
+    const { userIds, expectedVersion } = req.body || {};
+    if (!Array.isArray(userIds) || userIds.length > 100 || !userIds.every(validResourceId) ||
+        new Set(userIds).size !== userIds.length || !Number.isSafeInteger(expectedVersion) || expectedVersion < 0) {
+      return res.status(400).json({ error: "Provide unique firm user IDs and the current client version." });
+    }
+    if (!commit) return res.status(503).json({ error: "Assignment storage is unavailable." });
+    const query = enforceTenantScope(req, { id: req.params.id });
+    const clients = dbManager.getCollection("clients");
+    const users = dbManager.getCollection("users");
+    try {
+      const updated = await commit(async session => {
+        const current = await clients.findOne(query, { session });
+        if (!current) throw Object.assign(new Error("Client not found."), { status: 404 });
+        const currentVersion = Number.isInteger(current.version) ? current.version : 0;
+        if (currentVersion !== expectedVersion) return false;
+        const eligible = await users.countDocuments({
+          firmId: query.firmId, id: { $in: userIds }, active: true,
+          $or: [{ status: "ACTIVE" }, { status: { $exists: false } }],
+        }, { session });
+        if (eligible !== userIds.length) {
+          throw Object.assign(new Error("All assigned users must be active in the current firm."), { status: 400 });
+        }
+        const result = await clients.updateOne(
+          { ...query, version: current.version === undefined ? { $exists: false } : current.version },
+          { $set: { assignedUserIds: userIds, version: currentVersion + 1, updatedAt: new Date().toISOString() } },
+          { session },
+        );
+        return result.matchedCount === 1;
+      }, () => ({
+        firmId: query.firmId, actorId: req.user.id, action: "CLIENT_ASSIGNMENTS_UPDATED",
+        entityType: "CLIENT", entityId: query.id, details: { clientId: query.id, assignedUserIds: userIds },
+      }));
+      if (!updated) return res.status(409).json({ error: "Client record changed. Reload and retry." });
+      return res.json({ ok: true, userIds, version: expectedVersion + 1 });
+    } catch (error) {
+      return res.status(error.status || 503).json({ error: error.status ? error.message : "Assignment storage is unavailable." });
+    }
+  });
+
+  router.get("/:id/assignments", requirePermission(PERMISSIONS.USERS_MANAGE), async (req, res) => {
+    try {
+      const client = await dbManager.getCollection("clients").findOne(enforceTenantScope(req, { id: req.params.id }));
+      if (!client) return res.status(404).json({ error: "Client not found." });
+      return res.json({ ok: true, userIds: client.assignedUserIds ?? [], version: ClientModel.toPublic(client).version });
+    } catch {
+      return res.status(503).json({ error: "Assignment storage is unavailable." });
     }
   });
 

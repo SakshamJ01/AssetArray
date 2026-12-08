@@ -67,7 +67,7 @@ function meetingEvent(meeting, actorId, action, details = {}) {
   };
 }
 
-function createMeetingRouter(taskRepository = memoryTaskRepository, meetings = memoryMeetingRepository) {
+function createMeetingRouter(taskRepository = memoryTaskRepository, meetings = memoryMeetingRepository, access) {
   const router = express.Router();
 
   // GET /api/v4/meetings
@@ -83,7 +83,7 @@ function createMeetingRouter(taskRepository = memoryTaskRepository, meetings = m
         }
         if (value) filters[field] = value;
       }
-      const results = await meetings.list(firmId, filters);
+      const results = await meetings.list(firmId, access ? await access.scopeFilters(req, filters) : filters);
       return res.status(200).json(results.map(publicMeeting));
     } catch (err) {
       return res.status(err.status || 500).json({ error: err.message });
@@ -100,6 +100,7 @@ function createMeetingRouter(taskRepository = memoryTaskRepository, meetings = m
       const { clientId, householdId, title, scheduledAt, participants = [], agenda = [], preMeetingSnapshot } = req.body;
 
       if (typeof clientId !== "string" || !clientId.trim()) return res.status(400).json({ error: "clientId is required" });
+      await access?.check(req, clientId, { householdId });
       if (typeof title !== "string" || !title.trim() || title.length > 250) return res.status(400).json({ error: "Invalid meeting title" });
       if (typeof scheduledAt !== "string" || !Number.isFinite(Date.parse(scheduledAt))) {
         return res.status(400).json({ error: "Valid scheduledAt timestamp is required" });
@@ -155,8 +156,9 @@ function createMeetingRouter(taskRepository = memoryTaskRepository, meetings = m
 
       const meeting = await meetings.get(firmId, meetingId);
       if (!meeting || meeting.tenantId !== firmId) {
-        return res.status(404).json({ error: `Meeting ${meetingId} not found` });
+        return res.status(404).json({ error: "Record not found." });
       }
+      await access?.checkExisting(req, meeting);
 
       return res.status(200).json(publicMeeting(meeting));
     } catch (err) {
@@ -174,8 +176,9 @@ function createMeetingRouter(taskRepository = memoryTaskRepository, meetings = m
 
       const meeting = await meetings.get(firmId, meetingId);
       if (!meeting || meeting.tenantId !== firmId) {
-        return res.status(404).json({ error: `Meeting ${meetingId} not found` });
+        return res.status(404).json({ error: "Record not found." });
       }
+      await access?.checkExisting(req, meeting);
 
       if (meeting.completionPlan) return res.status(409).json({ error: "Meeting completion is pending." });
       if (meeting.status === "COMPLETED" || meeting.status === "CANCELLED") {
@@ -234,8 +237,9 @@ function createMeetingRouter(taskRepository = memoryTaskRepository, meetings = m
 
       const meeting = await meetings.get(firmId, meetingId);
       if (!meeting || meeting.tenantId !== firmId) {
-        return res.status(404).json({ error: `Meeting ${meetingId} not found` });
+        return res.status(404).json({ error: "Record not found." });
       }
+      await access?.checkExisting(req, meeting);
 
       if (meeting.completionPlan) return res.status(409).json({ error: "Meeting completion is pending." });
       if (meeting.status === "COMPLETED" || meeting.status === "CANCELLED") {
@@ -270,8 +274,9 @@ function createMeetingRouter(taskRepository = memoryTaskRepository, meetings = m
 
       const meeting = await meetings.get(firmId, meetingId);
       if (!meeting || meeting.tenantId !== firmId) {
-        return res.status(404).json({ error: `Meeting ${meetingId} not found` });
+        return res.status(404).json({ error: "Record not found." });
       }
+      await access?.checkExisting(req, meeting);
 
       if (meeting.status === "COMPLETED") {
         return res.status(409).json({ error: "Meeting is already completed (duplicate completion prevented)" });

@@ -57,7 +57,7 @@ function publicReport({ revision, ...report }) {
   return report;
 }
 
-function createReportingRouter(reports = memoryReports) {
+function createReportingRouter(reports = memoryReports, access) {
   const router = express.Router();
 
   // GET /api/v4/reports
@@ -71,7 +71,7 @@ function createReportingRouter(reports = memoryReports) {
         if (value !== undefined && typeof value !== "string") return res.status(400).json({ error: "Invalid report filter" });
         if (value) filters[field] = value;
       }
-      return res.status(200).json((await reports.list(firmId, filters)).map(publicReport));
+      return res.status(200).json((await reports.list(firmId, access ? await access.scopeFilters(req, filters) : filters)).map(publicReport));
     } catch (err) {
       return res.status(err.status || 500).json({ error: err.message });
     }
@@ -96,6 +96,7 @@ function createReportingRouter(reports = memoryReports) {
       } = req.body;
 
       if (typeof clientId !== "string" || !clientId.trim()) return res.status(400).json({ error: "clientId is required" });
+      await access?.check(req, clientId, { householdId, portfolioId });
       if (!["INTERNAL_ADVISOR_REPORT", "CLIENT_REVIEW_REPORT", "INVESTMENT_COMMITTEE_REPORT", "MEETING_FOLLOW_UP_PACK"].includes(reportType)) {
         return res.status(400).json({ error: "Invalid report type" });
       }
@@ -162,8 +163,9 @@ function createReportingRouter(reports = memoryReports) {
 
       const report = await reports.get(firmId, reportId);
       if (!report || report.tenantId !== firmId) {
-        return res.status(404).json({ error: `Report ${reportId} not found` });
+        return res.status(404).json({ error: "Record not found." });
       }
+      await access?.checkExisting(req, report);
 
       return res.status(200).json(publicReport(report));
     } catch (err) {
@@ -182,8 +184,9 @@ function createReportingRouter(reports = memoryReports) {
 
       const report = await reports.get(firmId, reportId);
       if (!report || report.tenantId !== firmId) {
-        return res.status(404).json({ error: `Report ${reportId} not found` });
+        return res.status(404).json({ error: "Record not found." });
       }
+      await access?.checkExisting(req, report);
 
       if (!["ADVISOR", "ADMIN", "COMPLIANCE"].includes(actorRole)) {
         return res.status(403).json({ error: `Role ${actorRole} is not authorized to approve reports` });
@@ -226,8 +229,9 @@ function createReportingRouter(reports = memoryReports) {
 
       const report = await reports.get(firmId, reportId);
       if (!report || report.tenantId !== firmId) {
-        return res.status(404).json({ error: `Report ${reportId} not found` });
+        return res.status(404).json({ error: "Record not found." });
       }
+      await access?.checkExisting(req, report);
 
       if (report.status !== "APPROVED") {
         return res.status(400).json({ error: "Report must be in APPROVED status before publishing" });

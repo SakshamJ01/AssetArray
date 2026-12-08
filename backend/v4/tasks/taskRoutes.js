@@ -11,6 +11,7 @@ const express = require("express");
 const { randomUUID } = require("node:crypto");
 const { enforceTenantScope, requirePermission } = require("../../auth/middleware");
 const { auditLogger } = require("../../audit/auditLogger");
+const { normalizeRole, ROLES } = require("../../auth/rbac");
 
 // In-memory adapter for isolated route tests. The server injects MongoDB.
 const tasksStore = new Map();
@@ -50,7 +51,7 @@ const memoryTaskRepository = {
   },
 };
 
-function createTaskRouter(repository = memoryTaskRepository) {
+function createTaskRouter(repository = memoryTaskRepository, access) {
   const router = express.Router();
 
   // GET /api/v4/tasks
@@ -66,7 +67,7 @@ function createTaskRouter(repository = memoryTaskRepository) {
         }
         if (value) filters[field] = value;
       }
-      return res.status(200).json(await repository.list(firmId, filters));
+      return res.status(200).json(await repository.list(firmId, access ? await access.scopeFilters(req, filters) : filters));
     } catch (err) {
       return res.status(err.status || 500).json({ error: err.message });
     }
@@ -78,7 +79,6 @@ function createTaskRouter(repository = memoryTaskRepository) {
       const scope = enforceTenantScope(req, {});
       const firmId = scope.firmId;
       const actorId = req.user?.id || req.body.createdBy || "system";
-      const actorRole = req.user?.role || "ADVISOR";
 
       const {
         clientId,
@@ -100,6 +100,10 @@ function createTaskRouter(repository = memoryTaskRepository) {
       }
       if (!title || typeof title !== "string" || title.trim().length === 0) {
         return res.status(400).json({ error: "title is required" });
+      }
+      if (access) {
+        const client = await access.check(req, clientId, { householdId, portfolioId });
+        await access.checkTaskAssignee(req, client, ownerUserId);
       }
 
       const taskId = req.body.taskId ?? `task_${randomUUID()}`;
@@ -154,9 +158,10 @@ function createTaskRouter(repository = memoryTaskRepository) {
 
       const storedTask = await repository.get(firmId, taskId);
       const { revision, ...task } = storedTask || {};
-      if (!task || task.tenantId !== firmId) {
-        return res.status(404).json({ error: `Task ${taskId} not found` });
+      if (!storedTask || task.tenantId !== firmId) {
+        return res.status(404).json({ error: "Record not found." });
       }
+      await access?.checkExisting(req, task);
 
       return res.status(200).json(task);
     } catch (err) {
@@ -170,13 +175,18 @@ function createTaskRouter(repository = memoryTaskRepository) {
       const scope = enforceTenantScope(req, {});
       const firmId = scope.firmId;
       const actorId = req.user?.id || "system";
-      const actorRole = req.user?.role || "ADVISOR";
       const taskId = req.params.id;
 
       const storedTask = await repository.get(firmId, taskId);
       const { revision, ...task } = storedTask || {};
-      if (!task || task.tenantId !== firmId) {
-        return res.status(404).json({ error: `Task ${taskId} not found` });
+      if (!storedTask || task.tenantId !== firmId) {
+        return res.status(404).json({ error: "Record not found." });
+      }
+      if (access) {
+        await access.checkExisting(req, task);
+        if (normalizeRole(req.user.role) !== ROLES.ADMIN && task.ownerUserId !== actorId) {
+          return res.status(403).json({ error: "Only the task assignee or a firm administrator can update this task." });
+        }
       }
 
       const { status, ownerUserId, completionNote, snoozedUntil, blockReason, cancellationReason, title, description, priority } = req.body;
@@ -234,6 +244,10 @@ function createTaskRouter(repository = memoryTaskRepository) {
       }
 
       if (ownerUserId && ownerUserId !== task.ownerUserId) {
+        if (access) {
+          const client = await access.check(req, task.clientId);
+          await access.checkTaskAssignee(req, client, ownerUserId);
+        }
         const priorOwner = task.ownerUserId;
         task.ownerUserId = ownerUserId;
         auditEvents.push({

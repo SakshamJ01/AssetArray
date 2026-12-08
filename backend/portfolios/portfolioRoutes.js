@@ -30,7 +30,7 @@ function holdingsForWrite(holdings, previous = []) {
   });
 }
 
-function createPortfolioRouter(dbManager) {
+function createPortfolioRouter(dbManager, access) {
   const router = express.Router();
 
   // GET /api/v4/portfolios — List portfolios in current firm
@@ -38,9 +38,13 @@ function createPortfolioRouter(dbManager) {
     try {
       const portfoliosCol = dbManager.getCollection("portfolios");
       const { clientId, householdId } = req.query;
-      const query = enforceTenantScope(req, {});
-      if (clientId) query.clientId = String(clientId);
-      if (householdId) query.householdId = String(householdId);
+      if ([clientId, householdId].some(id => id !== undefined && (typeof id !== "string" || !id.trim()))) {
+        return res.status(400).json({ error: "Invalid portfolio filter." });
+      }
+      const filters = {};
+      if (clientId) filters.clientId = clientId;
+      if (householdId) filters.householdId = householdId;
+      const query = enforceTenantScope(req, access ? await access.scopeFilters(req, filters) : filters);
 
       const portfolios = await portfoliosCol.find(query).toArray();
       res.json({
@@ -49,6 +53,7 @@ function createPortfolioRouter(dbManager) {
         portfolios: portfolios.map((p) => PortfolioModel.toPublic(p)),
       });
     } catch (err) {
+      if (err.status) return res.status(err.status).json({ error: err.message });
       res.status(500).json({ error: "Failed to list portfolios." });
     }
   });
@@ -60,11 +65,13 @@ function createPortfolioRouter(dbManager) {
       const query = enforceTenantScope(req, { id: req.params.id });
       const portfolio = await portfoliosCol.findOne(query);
       if (!portfolio) {
-        res.status(404).json({ error: "Portfolio not found." });
+        res.status(404).json({ error: "Record not found." });
         return;
       }
+      await access?.checkExisting(req, portfolio);
       res.json({ ok: true, portfolio: PortfolioModel.toPublic(portfolio) });
     } catch (err) {
+      if (err.status) return res.status(err.status).json({ error: err.message });
       res.status(500).json({ error: "Failed to load portfolio." });
     }
   });
@@ -73,13 +80,15 @@ function createPortfolioRouter(dbManager) {
   router.post("/", requirePermission(PERMISSIONS.PORTFOLIO_WRITE), async (req, res) => {
     try {
       const portfoliosCol = dbManager.getCollection("portfolios");
-      const clientsCol = dbManager.getCollection("clients");
       const data = req.body || {};
       if (typeof data.clientId !== "string" || !data.clientId.trim()) {
         res.status(400).json({ error: "A linked clientId is required." });
         return;
       }
-      const client = await clientsCol.findOne(enforceTenantScope(req, { id: data.clientId.trim() }));
+      const clientId = data.clientId.trim();
+      const client = access
+        ? await access.check(req, clientId, { householdId: data.householdId })
+        : await dbManager.getCollection("clients").findOne(enforceTenantScope(req, { id: clientId }));
       if (!client) {
         res.status(400).json({ error: "The linked client does not exist in the current firm." });
         return;
@@ -88,6 +97,7 @@ function createPortfolioRouter(dbManager) {
       const newPortfolio = PortfolioModel.sanitize(
         {
           ...data,
+          clientId,
           id: data.id || `port_${Date.now()}_${crypto.randomUUID().substring(0, 6)}`,
           holdings: Array.isArray(data.holdings) ? holdingsForWrite(data.holdings) : [],
         },
@@ -110,6 +120,7 @@ function createPortfolioRouter(dbManager) {
 
       res.status(201).json({ ok: true, portfolio: PortfolioModel.toPublic(newPortfolio) });
     } catch (err) {
+      if (err.status) return res.status(err.status).json({ error: err.message });
       if (err.code === "INVALID_FIXED_INCOME_TERMS") return res.status(400).json({ error: err.message });
       res.status(500).json({ error: "Failed to create portfolio." });
     }
@@ -124,9 +135,10 @@ function createPortfolioRouter(dbManager) {
 
       const current = await portfoliosCol.findOne(query);
       if (!current) {
-        res.status(404).json({ error: "Portfolio not found." });
+        res.status(404).json({ error: "Record not found." });
         return;
       }
+      await access?.checkExisting(req, current);
 
       const body = req.body || {};
       if (!Object.prototype.hasOwnProperty.call(body, "holdings") || !Array.isArray(body.holdings)) {
@@ -179,6 +191,7 @@ function createPortfolioRouter(dbManager) {
 
       res.json({ ok: true, portfolio: PortfolioModel.toPublic(updated) });
     } catch (err) {
+      if (err.status) return res.status(err.status).json({ error: err.message });
       if (err.code === "INVALID_FIXED_INCOME_TERMS") return res.status(400).json({ error: err.message });
       res.status(500).json({ error: "Failed to update portfolio holdings." });
     }

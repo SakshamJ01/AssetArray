@@ -97,6 +97,7 @@ class DatabaseManager {
 
         // Clients: Partitioned by firmId
         this.collections.clients.createIndex({ firmId: 1, id: 1 }, { unique: true }),
+        this.collections.clients.createIndex({ firmId: 1, assignedUserIds: 1 }),
         this.collections.clients.createIndex({ firmId: 1, householdId: 1 }),
         this.collections.clients.createIndex({ firmId: 1, pan: 1 }, { sparse: true }),
 

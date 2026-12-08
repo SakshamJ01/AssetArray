@@ -50,7 +50,7 @@ const memoryDecisions = {
   },
 };
 
-function createDecisionRouter(decisions = memoryDecisions) {
+function createDecisionRouter(decisions = memoryDecisions, access) {
   const router = express.Router();
 
   // GET /api/v4/decisions
@@ -66,7 +66,7 @@ function createDecisionRouter(decisions = memoryDecisions) {
         }
         if (value) filters[field] = value;
       }
-      return res.status(200).json(await decisions.list(firmId, filters));
+      return res.status(200).json(await decisions.list(firmId, access ? await access.scopeFilters(req, filters) : filters));
     } catch (err) {
       return res.status(err.status || 500).json({ error: err.message });
     }
@@ -94,6 +94,7 @@ function createDecisionRouter(decisions = memoryDecisions) {
       } = req.body;
 
       if (typeof clientId !== "string" || !clientId.trim()) return res.status(400).json({ error: "clientId is required" });
+      await access?.check(req, clientId, { householdId, portfolioId });
       if (typeof subject !== "string" || !subject.trim() || subject.length > 250) return res.status(400).json({ error: "Invalid decision subject" });
       if (typeof decisionType !== "string" || !decisionType.trim() || decisionType.length > 100) return res.status(400).json({ error: "Invalid decision type" });
       if (decisionStatus !== "PENDING_APPROVAL" && decisionStatus !== "DRAFT") {
@@ -149,8 +150,9 @@ function createDecisionRouter(decisions = memoryDecisions) {
 
       const dec = await decisions.get(firmId, decisionId);
       if (!dec || dec.tenantId !== firmId) {
-        return res.status(404).json({ error: `Decision ${decisionId} not found` });
+        return res.status(404).json({ error: "Record not found." });
       }
+      await access?.checkExisting(req, dec);
 
       return res.status(200).json(dec);
     } catch (err) {
@@ -169,8 +171,9 @@ function createDecisionRouter(decisions = memoryDecisions) {
 
       const dec = await decisions.get(firmId, decisionId);
       if (!dec || dec.tenantId !== firmId) {
-        return res.status(404).json({ error: `Decision ${decisionId} not found` });
+        return res.status(404).json({ error: "Record not found." });
       }
+      await access?.checkExisting(req, dec);
 
       if (!["PENDING_APPROVAL", "DRAFT"].includes(dec.decisionStatus)) {
         return res.status(409).json({ error: "Decision is already finalized." });
@@ -223,8 +226,9 @@ function createDecisionRouter(decisions = memoryDecisions) {
 
       const dec = await decisions.get(firmId, decisionId);
       if (!dec || dec.tenantId !== firmId) {
-        return res.status(404).json({ error: `Decision ${decisionId} not found` });
+        return res.status(404).json({ error: "Record not found." });
       }
+      await access?.checkExisting(req, dec);
 
       if (!["PENDING_APPROVAL", "DRAFT"].includes(dec.decisionStatus)) {
         return res.status(409).json({ error: "Decision is already finalized." });

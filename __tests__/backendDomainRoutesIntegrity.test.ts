@@ -5,6 +5,7 @@ function matches(doc: any, query: any) {
   if (!doc) return false;
   return Object.entries(query).every(([key, value]: [string, any]) => {
     if (value && typeof value === "object" && "$exists" in value) return (key in doc) === value.$exists;
+    if (Array.isArray(doc[key])) return doc[key].includes(value);
     return doc[key] === value;
   });
 }
@@ -66,6 +67,7 @@ describe("Backend domain route validation and optimistic concurrency", () => {
       id: "client_test", firmId: "firm_test", name: "Before", email: null, phone: null,
       category: "HNI", riskProfile: "Moderate", riskProfileScore: 60, kycStatus: "PENDING",
       status: "Lead", version: 1, createdAt: "2025-01-01T00:00:00.000Z", updatedAt: "2025-01-01T00:00:00.000Z",
+      assignedUserIds: ["advisor_test"],
     }]);
     const router = createClientRouter({ getCollection: () => clients });
 
@@ -80,6 +82,21 @@ describe("Backend domain route validation and optimistic concurrency", () => {
     expect(updated.status).toBe(200);
     expect(updated.body.client.name).toBe("After");
     expect(updated.body.client.version).toBe(2);
+  });
+
+  test("a writer cannot read, edit, or grant access to an unrelated same-firm client", async () => {
+    const clients = mockCollection([{
+      id: "client_test", firmId: "firm_test", name: "Protected", version: 1, assignedUserIds: ["second_advisor"],
+    }]);
+    const router = createClientRouter({ getCollection: () => clients });
+    const params = { id: "client_test" };
+    const found = await invoke(router, "get", "/:id", request({}, params));
+    const missing = await invoke(router, "get", "/:id", request({}, { id: "missing" }));
+    expect(found).toEqual(missing);
+    expect(found.status).toBe(404);
+    expect((await invoke(router, "patch", "/:id", request({ expectedVersion: 1, name: "Changed" }, params))).status).toBe(404);
+    expect((await invoke(router, "put", "/:id/assignments", request({ expectedVersion: 1, userIds: ["advisor_test"] }, params))).status).toBe(403);
+    expect(clients.documents.get("client_test")).toMatchObject({ name: "Protected", assignedUserIds: ["second_advisor"] });
   });
 
   test("portfolio creation requires a same-tenant client and holdings writes require explicit versioned arrays", async () => {

@@ -64,7 +64,8 @@ describe("AI Streaming Proxy & Grounded RAG Client", () => {
 
     expect(tokens.length).toBeGreaterThanOrEqual(4);
     const fullText = tokens.join("");
-    expect(fullText).toContain("Alpha Capital Mandate");
+    expect(fullText).toContain("Client Mandate");
+    expect(fullText).not.toContain("Alpha Capital Mandate");
     expect(completedModel).toBe("gemini-2.5-flash");
   });
 
@@ -117,6 +118,7 @@ describe("AI Streaming Proxy & Grounded RAG Client", () => {
 
     const text = tokens.join("");
     expect(text).toContain("Attribution");
-    expect(text).toContain("Siddharth Verma");
+    expect(text).toContain("Client Mandate");
+    expect(text).not.toContain("Siddharth Verma");
   });
 });

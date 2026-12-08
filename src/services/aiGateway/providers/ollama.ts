@@ -97,7 +97,7 @@ export class OllamaProvider implements AiProvider {
         body: {
           provider: "ollama",
           model: activeModel,
-          query: prompt,
+          query,
           taskType,
           portfolioContext: {
             totalAum: context?.totalAum,
@@ -107,10 +107,10 @@ export class OllamaProvider implements AiProvider {
             topHoldings: context?.topHoldings,
           },
           clientContext: {
-            name: context?.clientName,
+
             riskProfile: context?.riskProfile,
           },
-          macroContext: context?.macroContext,
+
         },
       });
 

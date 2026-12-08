@@ -9,7 +9,6 @@
  */
 
 import { AiProvider, AiStreamCallbacks, AiTaskType, ProviderStatus, StreamContextPayload } from "../types";
-import { buildTaskPrompt } from "../schemas";
 import { fetchBackendStream } from "./backendStream";
 
 export class OpenRouterProvider implements AiProvider {
@@ -53,7 +52,6 @@ export class OpenRouterProvider implements AiProvider {
     const modelName = options?.model || "openrouter/free";
     callbacks.onStateChange?.("CONNECTING", `Connecting to OpenRouter (${modelName})...`);
 
-    const prompt = buildTaskPrompt(query, taskType, context);
     const startTime = Date.now();
 
     try {
@@ -68,7 +66,7 @@ export class OpenRouterProvider implements AiProvider {
         body: {
           provider: "openrouter",
           model: modelName,
-          query: prompt,
+          query,
           taskType,
           portfolioContext: {
             totalAum: context?.totalAum,
@@ -78,11 +76,11 @@ export class OpenRouterProvider implements AiProvider {
             topHoldings: context?.topHoldings,
           },
           clientContext: {
-            name: context?.clientName,
+
             riskProfile: context?.riskProfile,
           },
-          macroContext: context?.macroContext,
-          rawContextPrompt: context?.rawContextPrompt,
+
+
         },
       });
 

@@ -33,7 +33,12 @@ describe("OpenRouter client security boundary", () => {
     const onToken = jest.fn();
     const onComplete = jest.fn();
     try {
-      await new OpenRouterProvider(backendUrl).streamResponse("hello", "FAST_SUMMARY", undefined, {
+      await new OpenRouterProvider(backendUrl).streamResponse("Assess risk", "FAST_SUMMARY", {
+        clientName: "Private test client",
+        rawContextPrompt: "Private test record",
+        macroContext: "Private macro note",
+        totalAum: 10,
+      }, {
         onToken,
         onComplete,
       }, { accessToken: "synthetic-session-token" });
@@ -42,6 +47,10 @@ describe("OpenRouter client security boundary", () => {
       expect(requestUrl).toBe(`${backendUrl}/api/ai/stream`);
       expect(requestInit?.headers).toMatchObject({ Authorization: "Bearer synthetic-session-token" });
       expect(String(requestInit?.body)).not.toContain("synthetic-test-key");
+      expect(JSON.parse(String(requestInit?.body))).toMatchObject({
+        query: "Assess risk", portfolioContext: { totalAum: 10 },
+      });
+      expect(String(requestInit?.body)).not.toMatch(/Private test client|Private test record|Private macro note/);
       expect(onToken).toHaveBeenCalledWith("Sample response");
       expect(onComplete).toHaveBeenCalledWith(expect.objectContaining({ provider: "openrouter" }));
     } finally {

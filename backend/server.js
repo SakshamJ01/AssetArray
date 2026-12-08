@@ -227,7 +227,9 @@ function isConversationalGreeting(text) {
   return greetings.has(clean);
 }
 
-function buildStreamPrompt(query, taskType, portfolioContext, clientContext, macroContext, rawContextPrompt) {
+const { selectStreamContext } = require("./aiStreamContext");
+
+function buildStreamPrompt(query, taskType, portfolioContext, clientContext) {
   if (isConversationalGreeting(query)) {
     const scopeName = clientContext?.name || portfolioContext?.clientName || "Entire Practice";
     return [
@@ -254,27 +256,14 @@ function buildStreamPrompt(query, taskType, portfolioContext, clientContext, mac
     "You are the AssetArray AI Wealth Intelligence Engine, an institutional wealth copilot.",
     modelSpecialization,
     "GROUNDING RULES:",
-    "1. Cite exact quantitative metrics (AUM, specific tickers, weights %, return %, tax lots, gains/losses) from the VERIFIED CLIENT PORTFOLIO CONTEXT provided below.",
+    "1. Cite exact quantitative metrics (AUM, specific tickers, weights %, return %, tax lots, gains/losses) only when present in the advisor-supplied context below; do not present these inputs as independently verified.",
     "2. Do not hallucinate numbers or cite generic hypotheticals when concrete data is provided.",
     "3. Adhere strictly to institutional claims policy: never claim GIPS compliance, never guarantee returns, never promise tax savings.",
     "4. Answer the user's specific inquiry directly and concisely in clean Markdown. Do NOT generate unnecessary boilerplate headers, memorandum dates, or 'OBSERVED FACTS' sections unless specifically asked.",
     "5. Whenever relevant, propose concrete advisor action items (e.g. Rebalance Holdings, Draft WhatsApp, Export PDF, View Goals).",
   ];
 
-  if (rawContextPrompt) {
-    promptSections.push("--- VERIFIED CLIENT & PORTFOLIO RECORD ---", rawContextPrompt);
-  } else {
-    promptSections.push(
-      "--- PORTFOLIO DATA ---",
-      portfolioStr,
-      "--- CLIENT MANDATE ---",
-      clientStr
-    );
-  }
-
-  if (macroContext && String(macroContext).trim() && !isConversationalGreeting(query)) {
-    promptSections.push("--- MACRO CONTEXT ---", String(macroContext));
-  }
+  promptSections.push("--- PORTFOLIO DATA ---", portfolioStr, "--- CLIENT MANDATE ---", clientStr);
 
   promptSections.push(
     "--- USER / ADVISOR INQUIRY ---",
@@ -1023,11 +1012,11 @@ app.get("/api/ai/status", requireAuth, (req, res) => {
 
 // Streaming AI Intelligence Proxy with SSE, Model Ensemble & Grounded Token Generator
 app.post("/api/ai/stream", requireAuth, async (req, res) => {
-  const { provider = "gemini", query, taskType = "briefing", portfolioContext, clientContext, macroContext, rawContextPrompt: explicitPrompt } = req.body || {};
-  const effectiveRawContext = explicitPrompt || portfolioContext?.rawContextPrompt || null;
+  const { provider = "gemini", query, taskType = "briefing" } = req.body || {};
+  const { portfolioContext, clientContext } = selectStreamContext(req.body?.portfolioContext, req.body?.clientContext);
 
-  if (!query || typeof query !== "string") {
-    res.status(400).json({ error: "query string is required." });
+  if (typeof query !== "string" || !query.trim() || query.length > 4000) {
+    res.status(400).json({ error: "A query of 1 to 4000 characters is required." });
     return;
   }
 
@@ -1044,7 +1033,7 @@ app.post("/api/ai/stream", requireAuth, async (req, res) => {
   if (provider === "ollama") {
     try {
       const selectedModel = req.body.model || OLLAMA_MODEL;
-      const fullPrompt = buildStreamPrompt(query, taskType, portfolioContext, clientContext, macroContext, effectiveRawContext);
+      const fullPrompt = buildStreamPrompt(query, taskType, portfolioContext, clientContext);
       const ollamaRes = await fetch(`${OLLAMA_BASE_URL}/api/generate`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -1104,7 +1093,7 @@ app.post("/api/ai/stream", requireAuth, async (req, res) => {
 
     try {
       const selectedModel = taskType === "DEEP_RESEARCH" ? AI_OPENAI_RESEARCH_MODEL : AI_OPENAI_FAST_MODEL;
-      const fullPrompt = buildStreamPrompt(query, taskType, portfolioContext, clientContext, macroContext);
+      const fullPrompt = buildStreamPrompt(query, taskType, portfolioContext, clientContext);
       const openAiRes = await fetch("https://api.openai.com/v1/chat/completions", {
         method: "POST",
         headers: {
@@ -1170,7 +1159,7 @@ app.post("/api/ai/stream", requireAuth, async (req, res) => {
 
     try {
       const selectedModel = taskType === "DEEP_RESEARCH" ? AI_ANTHROPIC_RESEARCH_MODEL : AI_ANTHROPIC_FAST_MODEL;
-      const fullPrompt = buildStreamPrompt(query, taskType, portfolioContext, clientContext, macroContext);
+      const fullPrompt = buildStreamPrompt(query, taskType, portfolioContext, clientContext);
       const anthropicRes = await fetch("https://api.anthropic.com/v1/messages", {
         method: "POST",
         headers: {
@@ -1236,7 +1225,7 @@ app.post("/api/ai/stream", requireAuth, async (req, res) => {
 
     try {
       const selectedModel = req.body.model || (taskType === "DEEP_RESEARCH" ? AI_OPENROUTER_RESEARCH_MODEL : AI_OPENROUTER_FAST_MODEL);
-      const fullPrompt = buildStreamPrompt(query, taskType, portfolioContext, clientContext, macroContext, effectiveRawContext);
+      const fullPrompt = buildStreamPrompt(query, taskType, portfolioContext, clientContext);
       const openRouterRes = await fetch("https://openrouter.ai/api/v1/chat/completions", {
         method: "POST",
         headers: {
@@ -1309,7 +1298,7 @@ app.post("/api/ai/stream", requireAuth, async (req, res) => {
 
   if (gemini) {
     try {
-      const fullPrompt = buildStreamPrompt(query, taskType, portfolioContext, clientContext, macroContext, effectiveRawContext);
+      const fullPrompt = buildStreamPrompt(query, taskType, portfolioContext, clientContext);
       const responseStream = await gemini.models.generateContentStream({
         model: selectedModel,
         contents: fullPrompt,

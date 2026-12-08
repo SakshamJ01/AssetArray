@@ -5,7 +5,6 @@
  */
 
 import { AiProvider, AiStreamCallbacks, AiTaskType, ProviderStatus, StreamContextPayload } from "../types";
-import { buildTaskPrompt } from "../schemas";
 import { fetchBackendStream } from "./backendStream";
 
 export class OpenAIProvider implements AiProvider {
@@ -42,7 +41,7 @@ export class OpenAIProvider implements AiProvider {
     callbacks.onStateChange?.("CONNECTING", "Connecting to OpenAI via secure backend proxy...");
 
     const modelName = taskType === "DEEP_RESEARCH" ? "gpt-4o" : "gpt-4o-mini";
-    const prompt = buildTaskPrompt(query, taskType, context);
+
     const startTime = Date.now();
 
     try {
@@ -56,7 +55,7 @@ export class OpenAIProvider implements AiProvider {
         signal: options?.signal || controller.signal,
         body: {
           provider: "openai",
-          query: prompt,
+          query,
           taskType,
           portfolioContext: {
             totalAum: context?.totalAum,
@@ -66,10 +65,10 @@ export class OpenAIProvider implements AiProvider {
             topHoldings: context?.topHoldings,
           },
           clientContext: {
-            name: context?.clientName,
+
             riskProfile: context?.riskProfile,
           },
-          macroContext: context?.macroContext,
+
         },
       });
 

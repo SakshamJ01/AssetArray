@@ -5,7 +5,6 @@
  */
 
 import { AiProvider, AiStreamCallbacks, AiTaskType, ProviderStatus, StreamContextPayload } from "../types";
-import { buildTaskPrompt } from "../schemas";
 import { fetchBackendStream } from "./backendStream";
 
 export class GeminiProvider implements AiProvider {
@@ -42,7 +41,7 @@ export class GeminiProvider implements AiProvider {
     callbacks.onStateChange?.("CONNECTING", "Establishing connection to Gemini model via secure backend proxy...");
 
     try {
-      const prompt = buildTaskPrompt(query, taskType, context);
+
       const modelName = taskType === "DEEP_RESEARCH" ? "gemini-2.5-pro" : "gemini-2.5-flash";
 
       callbacks.onStateChange?.("STREAMING", `Streaming from ${modelName}...`);
@@ -55,7 +54,7 @@ export class GeminiProvider implements AiProvider {
         signal: options?.signal || controller.signal,
         body: {
           provider: "gemini",
-          query: prompt,
+          query,
           taskType,
           portfolioContext: {
             totalAum: context?.totalAum,
@@ -65,10 +64,10 @@ export class GeminiProvider implements AiProvider {
             topHoldings: context?.topHoldings,
           },
           clientContext: {
-            name: context?.clientName,
+
             riskProfile: context?.riskProfile,
           },
-          macroContext: context?.macroContext,
+
         },
       });
 

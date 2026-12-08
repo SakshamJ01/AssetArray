@@ -1,11 +1,13 @@
 const express = require("express");
 const cors = require("cors");
 const crypto = require("crypto");
+const { releaseMetadata } = require("./releaseMetadata");
 const { GoogleGenAI } = require("@google/genai");
 require("dotenv").config({ path: require("node:path").join(__dirname, ".env"), quiet: true });
 require("dotenv").config({ quiet: true });
 
 const app = express();
+const release = releaseMetadata();
 const port = process.env.PORT || 4000;
 
 const MONGO_URI = process.env.MONGO_URI || process.env.MONGODB_URI || "mongodb://127.0.0.1:27017";
@@ -530,14 +532,34 @@ async function initMongo() {
 }
 
 app.get("/api/health", (_req, res) => {
+  res.set("Cache-Control", "no-store");
   res.json({
     status: "ok",
     app: "Asset Array backend",
-    version: "3.3.1",
+    version: release.version,
+    release,
     authRequired: AUTH_REQUIRED,
     db: isDbConnected ? "connected" : "connecting",
     transactionalWrites: isDbConnected && dbManager.supportsTransactions,
     date: new Date().toISOString(),
+  });
+});
+
+app.get("/api/ready", async (_req, res) => {
+  res.set("Cache-Control", "no-store");
+  let dbReady = false;
+  if (isDbConnected && dbManager.db) {
+    try {
+      await dbManager.db.command({ ping: 1 }, { timeoutMS: 2000 });
+      dbReady = true;
+    } catch {
+      // Liveness remains available while the database is disconnected.
+    }
+  }
+  const transactionalWrites = dbReady && dbManager.supportsTransactions;
+  return res.status(transactionalWrites ? 200 : 503).json({
+    ready: transactionalWrites, db: dbReady ? "connected" : "unavailable", transactionalWrites,
+    authRequired: AUTH_REQUIRED, release,
   });
 });
 

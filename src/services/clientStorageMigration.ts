@@ -2,6 +2,7 @@ import { scopedCacheKey } from "./accountCache";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { Client } from "../types/wealth";
 import { openQuarantine, sealQuarantine } from "../platform/storage/quarantineCipher";
+import releaseContract from "../../backend/releaseContract.json";
 import {
   filterSyntheticClients,
   isLegacyTestClient,
@@ -25,7 +26,7 @@ import {
  *  - Guarantee a brand-new public user can never inherit old test client state.
  */
 
-export const CLIENTS_SCHEMA_VERSION = 2;
+export const CLIENTS_SCHEMA_VERSION = releaseContract.schemas.clientRoster;
 
 const CLIENTS_KEY = "asset_array_clients";
 const CLIENTS_QUARANTINE_KEY = "asset_array_clients_quarantine";

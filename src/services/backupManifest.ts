@@ -1,4 +1,5 @@
 import type { AdvisorMessage, Client, Goal, VaultDocument } from "../types/wealth";
+import releaseContract from "../../backend/releaseContract.json";
 
 export type BackupScope = { ownerId: string; firmId: string };
 export type BackupWorkspace = {
@@ -24,7 +25,7 @@ function records(value: unknown, stringFields: readonly string[]): boolean {
 export function createBackupManifest(scope: BackupScope, workspace: BackupWorkspace) {
   return {
     app: "Asset Array",
-    schemaVersion: 2,
+    schemaVersion: releaseContract.schemas.workspaceBackup,
     ...scope,
     exportedAt: new Date().toISOString(),
     ...workspace,

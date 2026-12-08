@@ -2,6 +2,12 @@
 
 Deploy the repair commit to a separate backend and frontend with an isolated, transaction-capable MongoDB deployment containing synthetic records. Report, decision, task, and meeting mutations and backup saves require a replica set or sharded cluster. Set distinct stable signing keys, set an explicit staging frontend CORS origin, and enable authentication. Keep the staging frontend API origin and its approved endpoint configuration in agreement.
 
+## Release identity and readiness
+
+Serve the built web directory as a unit, including `release.json`. Build from a clean checkout of the intended release. The backend reports its commit from the checkout or the hosting build's revision environment variable. The stage gate compares both advertised revisions with the expected full Git SHA, verifies the served HTML and entry script hashes, and requires authenticated transactional readiness. Run `node scripts/verify-deployed-release.js <frontend-origin> <backend-origin> <full-git-sha>` before starting workflow QA.
+
+`/api/health` reports process liveness. `/api/ready` requires a successful database ping and transaction support. Use the release SHA and readiness result as part of the staging evidence. CI runs the same release check locally, scans the built web artifacts for secret patterns and synthetic private credentials, and verifies an audited task across a server restart with an isolated replica set. This check is independent of provider credentials and hosted proxy configuration.
+
 ## Accounts and fixtures
 
 Use an administrator and an analyst in firm A, and an administrator in firm B. Include an empty firm, a portfolio with incomplete targets, an on-target portfolio, and a portfolio that holds 80% in a position with a 60% target. Include a holding valued at zero and a holding with an unknown value.

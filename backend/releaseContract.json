@@ -1,0 +1,14 @@
+{
+  "manifestVersion": 1,
+  "schemas": {
+    "clientRoster": 2,
+    "workspaceBackup": 2
+  },
+  "features": {
+    "investorPortal": false,
+    "accountAggregator": false,
+    "custodianFeeds": false,
+    "liveBrokerOrders": false,
+    "currentTaxEstimates": false
+  }
+}

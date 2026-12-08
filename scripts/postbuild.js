@@ -1,5 +1,7 @@
 const fs = require('fs');
 const path = require('path');
+const { releaseMetadata } = require('../backend/releaseMetadata');
+const { buildWebManifest } = require('./releaseAssets');
 
 const distDir = path.join(__dirname, '..', 'dist');
 const indexPath = path.join(distDir, 'index.html');
@@ -10,6 +12,8 @@ if (!fs.existsSync(distDir)) {
   console.error(`postbuild: dist/ not found at ${distDir}. Run expo export first.`);
   process.exit(1);
 }
+
+const releasePath = path.join(distDir, 'release.json');
 
 // 1. Write manifest.json
 const manifestContent = {
@@ -108,3 +112,7 @@ if (fs.existsSync(indexPath)) {
     console.log('postbuild: already applied, skipping duplicate injection.');
   }
 }
+
+const release = releaseMetadata();
+if (release.version !== require('../package.json').version) throw new Error('Frontend and backend package versions differ.');
+fs.writeFileSync(releasePath, JSON.stringify(buildWebManifest(distDir, release), null, 2) + '\n', 'utf8');

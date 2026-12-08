@@ -14,7 +14,8 @@ const AUTH_REQUIRED = process.env.AUTH_REQUIRED !== "false";
 const IS_PRODUCTION = process.env.NODE_ENV === "production";
 
 const { validateEnv, DEFAULT_DEV_TOKEN_SECRET, DEFAULT_DEV_REFRESH_SECRET } = require("./config/env");
-const { createExpiringBuckets, createRateLimiter } = require("./auth/expiringBuckets");
+const { createSharedRateLimiter } = require("./auth/sharedRateLimiter");
+const { readPortfolioDataQuality } = require("./portfolios/dataQuality");
 const securityConfig = validateEnv({ strict: IS_PRODUCTION });
 if (!securityConfig.isValid) {
   throw new Error(`Production config invalid: ${securityConfig.errors.join(" ")}`);
@@ -78,12 +79,18 @@ const { createPortfolioRouter } = require("./portfolios/portfolioRoutes");
 const { createPortfolioAnalyticsRouter } = require("./portfolios/portfolioAnalyticsRoutes");
 const { createAuditRouter } = require("./audit/auditRoutes");
 
-const checkRequestRate = createRateLimiter({ windowMs: RATE_LIMIT_WINDOW_MS, limit: RATE_LIMIT_MAX });
-const authAttemptMap = createExpiringBuckets({ capacity: 10000, sweepIntervalMs: 1000 });
+if (!Number.isSafeInteger(RATE_LIMIT_WINDOW_MS) || RATE_LIMIT_WINDOW_MS <= 0 ||
+    !Number.isSafeInteger(RATE_LIMIT_MAX) || RATE_LIMIT_MAX <= 0) {
+  throw new Error("Rate limit configuration must use positive integers.");
+}
 const dbManager = new DatabaseManager(MONGO_URI, MONGO_DB_NAME);
 const gemini = GEMINI_API_KEY ? new GoogleGenAI({ apiKey: GEMINI_API_KEY }) : null;
 
 let isDbConnected = false;
+const consumeSharedRate = createSharedRateLimiter({
+  getCollection: () => isDbConnected ? dbManager.getCollection("rateLimits") : null,
+  secret: TOKEN_SECRET,
+});
 let isConnecting = false;
 
 let usersCol;
@@ -371,42 +378,6 @@ function getClientIp(req) {
   return req.ip || req.socket?.remoteAddress || "unknown";
 }
 
-function getAuthAttemptKey(req, username) {
-  return `${getClientIp(req)}:${String(username || "").trim().toLowerCase()}`;
-}
-
-function getAuthAttemptState(req, username) {
-  const key = getAuthAttemptKey(req, username);
-  const current = authAttemptMap.get(key);
-
-  if (!current) {
-    return { key, count: 0, lockedUntil: 0 };
-  }
-
-
-  return { key, ...current };
-}
-
-function recordAuthFailure(req, username) {
-  const key = getAuthAttemptKey(req, username);
-  const current = getAuthAttemptState(req, username);
-  const nextCount = current.count + 1;
-  const lockedUntil =
-    nextCount >= AUTH_MAX_FAILURES ? Date.now() + AUTH_LOCK_WINDOW_MS : current.lockedUntil || 0;
-
-  authAttemptMap.set(key, {
-    count: nextCount,
-    lockedUntil,
-    expiresAt: lockedUntil || Date.now() + AUTH_LOCK_WINDOW_MS,
-  });
-
-  return { count: nextCount, lockedUntil };
-}
-
-function clearAuthFailures(req, username) {
-  authAttemptMap.delete(getAuthAttemptKey(req, username));
-}
-
 async function buildTokens(user) {
   const tokenVersion = crypto.randomUUID();
   const firmId = typeof user.firmId === "string" ? user.firmId.trim() : "";
@@ -437,13 +408,22 @@ async function buildTokens(user) {
   return { accessToken, refreshToken };
 }
 
-function rateLimiter(req, res, next) {
-  const result = checkRequestRate(getClientIp(req));
-  if (!result.allowed) {
-    res.setHeader("Retry-After", String(result.retryAfter));
-    return res.status(429).json({ error: "Too many requests. Try again shortly." });
+async function rateLimiter(req, res, next) {
+  const key = getClientIp(req);
+  try {
+    const shared = await consumeSharedRate({
+      namespace: "requests", key, windowMs: RATE_LIMIT_WINDOW_MS, limit: RATE_LIMIT_MAX,
+    });
+    if (!shared.allowed) return sendRateLimit(res, shared.retryAfter);
+  } catch {
+    return res.status(503).json({ error: "Request limiting is temporarily unavailable." });
   }
   next();
+}
+
+function sendRateLimit(res, retryAfter) {
+  res.setHeader("Retry-After", String(retryAfter));
+  return res.status(429).json({ error: "Too many requests. Try again shortly." });
 }
 
 async function requireAuth(req, res, next) {
@@ -611,8 +591,6 @@ async function initMongo() {
   }
 }
 
-app.use(rateLimiter);
-
 app.get("/api/health", (_req, res) => {
   res.json({
     status: "ok",
@@ -624,6 +602,8 @@ app.get("/api/health", (_req, res) => {
   });
 });
 
+app.use(rateLimiter);
+
 app.post("/api/auth/login", requireDb, async (req, res) => {
   try {
     const { username, password } = req.body || {};
@@ -632,37 +612,29 @@ app.post("/api/auth/login", requireDb, async (req, res) => {
       res.status(400).json({ error: "username and password are required." });
       return;
     }
-    const attemptState = getAuthAttemptState(req, username);
-    if (!attemptState.expiresAt && !authAttemptMap.set(attemptState.key, {
-      count: 0, lockedUntil: 0, expiresAt: Date.now() + AUTH_LOCK_WINDOW_MS,
-    })) {
-      res.setHeader("Retry-After", String(Math.ceil(AUTH_LOCK_WINDOW_MS / 1000)));
-      return res.status(429).json({ error: "Too many login attempts. Try again later." });
-    }
-    if (attemptState.lockedUntil && attemptState.lockedUntil > Date.now()) {
-      res.setHeader("Retry-After", String(Math.max(1, Math.ceil((attemptState.lockedUntil - Date.now()) / 1000))));
-      await audit("auth.login_locked", {
-        username,
-        ip: getClientIp(req),
-        lockedUntil: new Date(attemptState.lockedUntil).toISOString(),
+    let attempt;
+    try {
+      attempt = await consumeSharedRate({
+        namespace: "password-login",
+        key: [getClientIp(req), username.trim().toLowerCase()],
+        windowMs: AUTH_LOCK_WINDOW_MS,
+        limit: AUTH_MAX_FAILURES,
       });
-      res.status(429).json({ error: "Too many failed attempts. Try again later." });
-      return;
+    } catch {
+      return res.status(503).json({ error: "Login limiting is temporarily unavailable." });
     }
+    if (!attempt.allowed) return sendRateLimit(res, attempt.retryAfter);
 
     const user = await usersCol.findOne({ username, active: true });
     if (!user || !verifyPasswordHash(password, user)) {
-      const failure = recordAuthFailure(req, username);
       await audit("auth.login_failed", {
         username,
         ip: getClientIp(req),
-        failures: failure.count,
       });
       res.status(401).json({ error: "Invalid credentials." });
       return;
     }
 
-    clearAuthFailures(req, username);
     const { accessToken, refreshToken } = await buildTokens(user);
     await audit("auth.login_success", { userId: user.id, username: user.username, role: user.role });
     res.json({
@@ -1720,12 +1692,22 @@ app.post("/api/advisor/decisions", requireAuth, async (req, res) => {
 });
 
 // Legacy metrics have no verified source in these endpoints.
-app.get(["/api/advisor/opportunities", "/api/advisor/data-quality"], requireAuth, (_req, res) => {
+app.get("/api/advisor/opportunities", requireAuth, (_req, res) => {
   res.status(503).json({
     ok: false,
     status: "UNAVAILABLE",
     error: "Verified advisor metrics are unavailable.",
   });
+});
+
+app.get("/api/advisor/data-quality", requireAuth, requirePermission(PERMISSIONS.PORTFOLIO_READ), requireDb, async (req, res) => {
+  try {
+    const { firmId } = enforceTenantScope(req);
+    const metrics = await readPortfolioDataQuality(dbManager.getCollection("portfolios"), firmId);
+    return res.json(metrics);
+  } catch {
+    return res.status(503).json({ ok: false, status: "UNAVAILABLE", error: "Portfolio data quality is unavailable." });
+  }
 });
 
 // 7. Grounded AI Advisor Brief

@@ -1,25 +1,19 @@
-const { createExpiringBuckets, createRateLimiter } = require("../backend/auth/expiringBuckets");
+const { createSharedRateLimiter } = require("../backend/auth/sharedRateLimiter");
 const { validateEnv } = require("../backend/config/env");
 
-test("rate buckets deny at the limit, cap new keys and recover after expiry", () => {
+test("shared rate buckets use the same hashed key for replicas and a new key after expiry", async () => {
   let now = 100;
-  const consume = createRateLimiter({ windowMs: 1000, limit: 2, capacity: 1, clock: () => now });
-  expect(consume("a").allowed).toBe(true);
-  expect(consume("a").allowed).toBe(true);
-  expect(consume("a")).toEqual({ allowed: false, retryAfter: 1 });
-  expect(consume("b").allowed).toBe(false);
+  const findOneAndUpdate = jest.fn().mockResolvedValueOnce({ count: 1 })
+    .mockResolvedValueOnce({ count: 2 }).mockResolvedValueOnce({ count: 1 });
+  const setup = { getCollection: () => ({ findOneAndUpdate }), secret: "synthetic", clock: () => now };
+  const input = { namespace: "requests", key: "127.0.0.1", windowMs: 1000, limit: 1 };
+  expect((await createSharedRateLimiter(setup)(input)).allowed).toBe(true);
+  expect(await createSharedRateLimiter(setup)(input)).toEqual({ allowed: false, retryAfter: 1 });
+  expect(findOneAndUpdate.mock.calls[1][0]).toEqual(findOneAndUpdate.mock.calls[0][0]);
+  expect(JSON.stringify(findOneAndUpdate.mock.calls[0][0])).not.toContain(input.key);
   now += 1000;
-  expect(consume("b").allowed).toBe(true);
-});
-
-test("login attempt buckets expire even when the threshold was never reached", () => {
-  let now = 1;
-  const buckets = createExpiringBuckets({ capacity: 1, sweepIntervalMs: 1, clock: () => now });
-  expect(buckets.set("a", { count: 1, expiresAt: 10 })).toBe(true);
-  expect(buckets.set("b", { count: 1, expiresAt: 20 })).toBe(false);
-  now = 10;
-  expect(buckets.get("a")).toBeUndefined();
-  expect(buckets.set("b", { count: 1, expiresAt: 20 })).toBe(true);
+  expect((await createSharedRateLimiter(setup)(input)).allowed).toBe(true);
+  expect(findOneAndUpdate.mock.calls[2][0]).not.toEqual(findOneAndUpdate.mock.calls[0][0]);
 });
 
 test("production requires distinct signing secrets and enabled authentication", () => {

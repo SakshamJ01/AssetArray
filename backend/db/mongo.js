@@ -33,6 +33,7 @@ class DatabaseManager {
         firms: this.db.collection("firms"),
         users: this.db.collection("users"),
         sessions: this.db.collection("refresh_sessions"),
+        rateLimits: this.db.collection("rate_limit_buckets"),
         clients: this.db.collection("clients"),
         households: this.db.collection("households"),
         portfolios: this.db.collection("portfolios"),
@@ -79,6 +80,7 @@ class DatabaseManager {
         this.collections.sessions.createIndex({ id: 1 }, { unique: true }),
         this.collections.sessions.createIndex({ userId: 1 }),
         this.collections.sessions.createIndex({ expiresAt: 1 }),
+        this.collections.rateLimits.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
 
         // Clients: Partitioned by firmId
         this.collections.clients.createIndex({ firmId: 1, id: 1 }, { unique: true }),

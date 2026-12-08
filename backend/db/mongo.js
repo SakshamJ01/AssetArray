@@ -127,7 +127,12 @@ class DatabaseManager {
             { firmId: 1, ownerId: 1 }, { unique: true, name: "sync_unique_firm_owner" },
           );
         }),
-        this.collections.sync.createIndex({ ownerId: 1 }),
+        this.collections.sync.createIndex({ ownerId: 1 }).catch(async error => {
+          if (![85, 86].includes(error.code)) throw error;
+          const indexes = await this.collections.sync.indexes();
+          if (!indexes.some(index => index.name === "ownerId_1" && index.key.ownerId === 1 &&
+            Object.keys(index.key).length === 1 && !index.partialFilterExpression)) throw error;
+        }),
 
         // Audit Events: Partitioned by firmId and indexed by timestamp
         this.collections.auditEvents.createIndex({ firmId: 1, timestamp: -1 }),

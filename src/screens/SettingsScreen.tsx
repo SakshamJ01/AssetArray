@@ -424,7 +424,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
       <View style={localStyles.sectionPanel}>
         <Text style={localStyles.sectionTitle}>Encrypted Cloud Backup</Text>
         <Text style={localStyles.sectionSubtitle}>
-          Use a separate backup passphrase of at least 16 characters. Leave it blank only when restoring a backup created with your old PIN. Status: {syncState}
+          Use a separate backup passphrase of at least 16 characters. To restore an older PIN-protected backup, enter its original PIN here. Status: {syncState}
         </Text>
         <TextInput
           accessibilityLabel="Backup passphrase"

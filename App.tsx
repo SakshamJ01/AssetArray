@@ -1,3 +1,5 @@
+import { readDeskLock, removeDeskLock, saveDeskLock } from "./src/services/deskLockStorage";
+import { createDeskPinVerifier, deskPinStorageKey, matchesDeskPin, UnreadableDeskLockError, type DeskPinVerifier } from "./src/services/deskPin";
 import { recoverInterruptedRestore, saveWithRestoreJournal } from "./src/services/restoreJournal";
 import { createBackupManifest, readBackupManifest } from "./src/services/backupManifest";
 import { accountCacheScope, OFFLINE_CACHE_SCOPE, scopedCacheKey } from "./src/services/accountCache";
@@ -65,7 +67,6 @@ import { AdvisorMessagesScreen } from "./src/screens/workspace/AdvisorMessagesSc
 import { setHapticsEnabled, triggerSuccessHaptic } from "./src/services/haptics";
 import { DEFAULT_BACKEND_ENDPOINT, normalizeBackendEndpoint } from "./src/services/backendEndpoint";
 import { AppModalsHost } from "./src/components/modals/AppModalsHost";
-import { FirstLoginPinModal } from "./src/components/modals/FirstLoginPinModal";
 import { ClientOnboardingWizardModal } from "./src/components/modals/ClientOnboardingWizardModal";
 import {
   AiResearchResult,
@@ -106,7 +107,6 @@ import {
   WorkspaceScreen,
   SettingsScreen,
   AiResearchScreen,
-  InvestorPortalScreen,
 } from "./src/screens";
 import { PortfolioManagerSection } from "./src/components/PortfolioManagerSection";
 import { getClientAvatar } from "./src/services/avatars";
@@ -257,10 +257,6 @@ async function persistClients(clients: Client[], scope: string) {
   await persistMigratedClients(clients, scope);
 }
 
-async function persistBiometric(value: boolean) {
-  await storageService.setSecureItem(BIOMETRIC_KEY, JSON.stringify(value));
-}
-
 async function persistDarkMode(value: boolean) {
   await storageService.setSecureItem(DARK_MODE_KEY, JSON.stringify(value));
 }
@@ -308,14 +304,18 @@ function AppContent() {
   const insets = useSafeAreaInsets();
   const isDesktop = windowWidth >= 1024;
   const [isReady, setIsReady] = useState(false);
-  const [storedPin, setStoredPin] = useState<string | null>(null);
+  const [deskPinVerifier, setDeskPinVerifier] = useState<DeskPinVerifier | null>(null);
+  const [pinConfirmation, setPinConfirmation] = useState("");
+  const [deskPinError, setDeskPinError] = useState("");
+  const [isSavingDeskPin, setIsSavingDeskPin] = useState(false);
+  const resetDeskLockScope = useRef<string | null>(null);
   const [darkModeEnabled, setDarkModeEnabled] = useState(systemColorScheme === "dark");
   const [themeMode, setThemeMode] = useState<ThemeMode>(systemColorScheme === "dark" ? "dark" : "light");
   const [hapticsEnabled, setHapticsEnabledState] = useState(true);
   const [pinInput, setPinInput] = useState("");
   const [pinSetup, setPinSetup] = useState("");
   const [isUnlocked, setIsUnlocked] = useState(false);
-  const [biometricEnabled, setBiometricEnabled] = useState(false);
+  const biometricEnabled = deskPinVerifier?.biometricEnabled ?? false;
   const [biometricAvailable, setBiometricAvailable] = useState(false);
   const [clients, setClients] = useState<Client[]>([]);
   const [selectedClientId, setSelectedClientId] = useState<string | null>(null);
@@ -359,7 +359,6 @@ function AppContent() {
   const [isAiCopilotOpen, setIsAiCopilotOpen] = useState(false);
   const [isDocumentVaultOpen, setIsDocumentVaultOpen] = useState(false);
   const [activeCurrency, setActiveCurrency] = useState<CurrencyCode>("INR");
-  const [isFirstLoginPinSetupOpen, setIsFirstLoginPinSetupOpen] = useState(false);
   const [isOnboardingWizardOpen, setIsOnboardingWizardOpen] = useState(false);
   const [lockedDueToInactivity, setLockedDueToInactivity] = useState(false);
   const [portalClientId, setPortalClientId] = useState<string | null>(() => {
@@ -621,6 +620,11 @@ function AppContent() {
   function clearAccountView() {
     accountGeneration.current += 1;
     setIsUnlocked(false);
+    setDeskPinVerifier(null);
+    setDeskPinError("");
+    setPinSetup("");
+    setPinConfirmation("");
+    setPinInput("");
     setSelectedClientId(null);
     setSelectedClientIds([]);
     setClients([]);
@@ -644,16 +648,12 @@ function AppContent() {
       }
       try {
         const [
-          pin,
-          rawBiometric,
           rawCloudSettings,
           rawDarkMode,
           rawAuthSession,
           rawHaptics,
           rawThemeMode,
         ] = await Promise.all([
-          storageService.getSecureItem(PIN_KEY),
-          storageService.getSecureItem(BIOMETRIC_KEY),
           storageService.getSecureItem(CLOUD_SETTINGS_KEY),
           storageService.getSecureItem(DARK_MODE_KEY),
           storageService.getSecureItem(AUTH_SESSION_KEY),
@@ -661,8 +661,8 @@ function AppContent() {
           storageService.getSecureItem(THEME_MODE_KEY),
         ]);
 
-        setStoredPin(pin);
-        setBiometricEnabled(parseStoredJson(rawBiometric, false));
+        // Device-wide PINs from earlier builds cannot be assigned to an account.
+        await storageService.removeSecureItem(PIN_KEY).catch(() => undefined);
         const loadedCloudSettings = parseStoredJson(rawCloudSettings, emptyCloudSettings);
         let resetUnapprovedEndpoint = false;
         try {
@@ -712,7 +712,10 @@ function AppContent() {
             if (verifiedScope !== savedScope) {
               throw new Error("Saved session identity changed.");
             }
+            const verifier = await readDeskLock(verifiedScope);
+            if (!verifier) throw new Error("Sign in again to enroll a desk PIN.");
             await loadAccountCache(verifiedScope);
+            setDeskPinVerifier(verifier);
           } catch {
             await persistAuthSession(null);
             parsedSession = null;
@@ -727,16 +730,15 @@ function AppContent() {
           setIsUnlocked(false);
         } else if (parsedSession) {
           setAuthSession(parsedSession);
-          setIsUnlocked(true);
+          setIsUnlocked(false);
           setAuthState(`Connected as ${parsedSession.user.username}`);
         } else {
           setAuthSession(null);
           setAuthState("Not connected");
         }
       } catch {
-        setStoredPin(null);
-        setBiometricEnabled(false);
-        setClients([]);
+        setDeskPinVerifier(null);
+            setClients([]);
         setCloudSettings(emptyCloudSettings);
         setHapticsEnabledState(true);
         setHapticsEnabled(true);
@@ -1465,47 +1467,54 @@ function AppContent() {
   const mobileTabs = useMemo(() => MOBILE_TABS, []);
 
   async function handleBiometricUnlock() {
+    if (!authSession || !deskPinVerifier?.biometricEnabled) return;
+    const generation = accountGeneration.current;
     const result = await localAuth.authenticateAsync({
       promptMessage: "Unlock Asset Array",
       cancelLabel: "Cancel",
       fallbackLabel: "Use PIN",
-    });
+    }).catch(() => null);
 
-    if (result.success) {
+    if (result?.success && generation === accountGeneration.current) {
       setLockedDueToInactivity(false);
       setIsUnlocked(true);
       setPinInput("");
     }
   }
 
-  async function handleSaveNewDeskPin(newPin: string) {
-    await storageService.setSecureItem(PIN_KEY, newPin);
-    setStoredPin(newPin);
-    setIsFirstLoginPinSetupOpen(false);
-    await triggerSuccessHaptic();
-    if (Platform.OS === "web") {
-      window.alert("Personal Desk PIN successfully set!");
-    } else {
-      Alert.alert("PIN Updated", "Your personal desk PIN is now configured.");
-    }
-  }
-
   async function setupPinAction() {
-    if (pinSetup.length < 4) {
-      Alert.alert("PIN too short", "Please create a PIN with at least 4 digits.");
+    if (!authSession || deskPinVerifier || isSavingDeskPin || cacheScope === OFFLINE_CACHE_SCOPE) return;
+    const generation = accountGeneration.current;
+    setDeskPinError("");
+    if (pinSetup !== pinConfirmation) {
+      setDeskPinError("The PINs do not match.");
       return;
     }
-
-    await storageService.setSecureItem(PIN_KEY, pinSetup);
-    setStoredPin(pinSetup);
-    setPinSetup("");
-    setLockedDueToInactivity(false);
-    setIsUnlocked(true);
+    setIsSavingDeskPin(true);
+    try {
+      const verifier = createDeskPinVerifier(pinSetup);
+      await saveDeskLock(cacheScope, verifier);
+      if (generation !== accountGeneration.current) return;
+      clearPinFailures(deskPinStorageKey(cacheScope));
+      setDeskPinVerifier(verifier);
+      setPinSetup("");
+      setPinConfirmation("");
+      setLockedDueToInactivity(false);
+      setIsUnlocked(true);
+    } catch (error) {
+      if (generation === accountGeneration.current) {
+        setDeskPinError(error instanceof Error ? error.message : "Unable to save the desk PIN.");
+      }
+    } finally {
+      setIsSavingDeskPin(false);
+    }
   }
 
   function unlockAction() {
-    if (isPinLocked()) {
-      const waitSec = Math.max(1, Math.ceil(pinLockDelayMs() / 1000));
+    if (!authSession || !deskPinVerifier) return;
+    const attemptKey = deskPinStorageKey(cacheScope);
+    if (isPinLocked(attemptKey)) {
+      const waitSec = Math.max(1, Math.ceil(pinLockDelayMs(attemptKey) / 1000));
       const msg = `Desk is temporarily locked due to repeated incorrect PIN attempts. Please wait ${waitSec} second${waitSec === 1 ? "" : "s"}.`;
       if (Platform.OS === "web") {
         window.alert(msg);
@@ -1515,15 +1524,15 @@ function AppContent() {
       return;
     }
 
-    if (pinInput === storedPin) {
-      clearPinFailures();
+    if (matchesDeskPin(pinInput, deskPinVerifier)) {
+      clearPinFailures(attemptKey);
       setLockedDueToInactivity(false);
       setIsUnlocked(true);
       setPinInput("");
       return;
     }
 
-    const { count, lockedUntil } = recordPinFailure();
+    const { count, lockedUntil } = recordPinFailure(attemptKey);
     if (lockedUntil > Date.now()) {
       const waitSec = Math.max(1, Math.ceil((lockedUntil - Date.now()) / 1000));
       const msg = `Incorrect PIN. Desk is locked for ${waitSec} seconds due to repeated failed attempts.`;
@@ -1782,16 +1791,20 @@ function AppContent() {
   }
 
   async function toggleBiometric(value: boolean) {
-    if (value && !biometricAvailable) {
-      Alert.alert(
-        "Biometric unavailable",
-        "This device does not have biometric authentication enabled."
-      );
-      return;
+    if (!authSession || !deskPinVerifier || !isUnlocked) return;
+    const generation = accountGeneration.current;
+    try {
+      if (value) {
+        if (!biometricAvailable) throw new Error("This device does not have biometric authentication enabled.");
+        const result = await localAuth.authenticateAsync({ promptMessage: "Enable biometric unlock for this account" });
+        if (!result.success || generation !== accountGeneration.current) return;
+      }
+      const updated = { ...deskPinVerifier, biometricEnabled: value };
+      await saveDeskLock(cacheScope, updated);
+      if (generation === accountGeneration.current) setDeskPinVerifier(updated);
+    } catch (error) {
+      Alert.alert("Biometric setting not saved", error instanceof Error ? error.message : "Try again.");
     }
-
-    setBiometricEnabled(value);
-    await persistBiometric(value);
   }
 
   async function toggleDarkMode(value: boolean) {
@@ -1859,6 +1872,30 @@ function AppContent() {
     }
   }
 
+  async function acceptDeskSignIn(session: AuthSession, endpoint: string) {
+    const scope = accountCacheScope(endpoint, session.user);
+    setIsUnlocked(false);
+    await loadAccountCache(scope);
+    const generation = accountGeneration.current;
+    const resetting = resetDeskLockScope.current === scope;
+    const verifier = resetting ? null : await readDeskLock(scope).catch(error => {
+      if (error instanceof UnreadableDeskLockError) return null;
+      throw error;
+    });
+    if (generation !== accountGeneration.current) return;
+    resetDeskLockScope.current = null;
+    await persistAuthSession(session);
+    if (generation !== accountGeneration.current) return;
+    setDeskPinVerifier(verifier);
+    setPinSetup("");
+    setPinConfirmation("");
+    setPinInput("");
+    setDeskPinError("");
+    setAuthSession(session);
+    setAuthPassword("");
+    setLockedDueToInactivity(false);
+  }
+
   async function loginToBackend() {
     setAuthErrorMessage(null);
     const endpoint = cloudSettings.endpoint.trim() || DEFAULT_BACKEND_ENDPOINT;
@@ -1887,18 +1924,7 @@ function AppContent() {
         refreshToken: response.refreshToken,
         expiresAt: Date.now() + response.expiresIn * 1000,
       };
-      setIsUnlocked(false);
-      await loadAccountCache(accountCacheScope(endpoint, session.user));
-      setAuthSession(session);
-      await persistAuthSession(session);
-      setAuthPassword("");
-      setLockedDueToInactivity(false);
-      setIsUnlocked(true);
-      if (!storedPin) {
-        setStoredPin("0000");
-        await storageService.setSecureItem(PIN_KEY, "0000");
-        setIsFirstLoginPinSetupOpen(true);
-      }
+      await acceptDeskSignIn(session, endpoint);
       setAuthState(`Connected as ${session.user.username}`);
       setSyncState("Cloud sync configured + auth active");
     } catch (error) {
@@ -1926,18 +1952,7 @@ function AppContent() {
         refreshToken: response.refreshToken,
         expiresAt: Date.now() + response.expiresIn * 1000,
       };
-      setIsUnlocked(false);
-      await loadAccountCache(accountCacheScope(endpoint, session.user));
-      setAuthSession(session);
-      await persistAuthSession(session);
-      setAuthPassword("");
-      setLockedDueToInactivity(false);
-      setIsUnlocked(true);
-      if (!storedPin) {
-        setStoredPin("0000");
-        await storageService.setSecureItem(PIN_KEY, "0000");
-        setIsFirstLoginPinSetupOpen(true);
-      }
+      await acceptDeskSignIn(session, endpoint);
       const displayName = session.user.username || session.user.email || "Advisor";
       setAuthState(`Connected as ${displayName}`);
       setSyncState("Cloud sync configured + Google auth active");
@@ -2323,8 +2338,8 @@ function AppContent() {
       });
       if (generation !== accountGeneration.current) return;
 
-      const restoreSecret = passphrase || storedPin;
-      if (!restoreSecret) throw new Error("Enter the passphrase used to create this backup.");
+      const restoreSecret = passphrase;
+      if (!restoreSecret) throw new Error("Enter the passphrase or old PIN used to create this backup.");
       const decoded = readBackupManifest(decryptPayload<unknown>(payload.ciphertext, restoreSecret), {
         ownerId: authSession.user.id, firmId: authSession.user.firmId!,
       });
@@ -2708,13 +2723,10 @@ function AppContent() {
   }
 
   async function resetLock() {
-    await storageService.removeSecureItem(PIN_KEY);
-    await storageService.removeSecureItem(BIOMETRIC_KEY);
-    setStoredPin(null);
-    setPinInput("");
-    setPinSetup("");
-    setBiometricEnabled(false);
-    setIsUnlocked(false);
+    if (!authSession || cacheScope === OFFLINE_CACHE_SCOPE) return;
+    resetDeskLockScope.current = cacheScope;
+    await logoutFromBackend();
+    setAuthState("Sign in again to reset your desk PIN.");
   }
 
   // Full wipe of ALL locally stored Asset Array state: client roster, goals,
@@ -2723,6 +2735,7 @@ function AppContent() {
   // session, cloud settings, dark mode and haptics preferences. Cloud backup
   // data on the server is NOT deleted; users can restore from the cloud.
   async function clearAllLocalData() {
+    if (cacheScope !== OFFLINE_CACHE_SCOPE) await removeDeskLock(cacheScope);
     // 1) Wipe every secure/platform item owned by Asset Array
     await Promise.all(
       [
@@ -2794,10 +2807,9 @@ function AppContent() {
     setAuthPassword("");
     setAuthState("Not connected");
     setSyncState("Offline only");
-    setStoredPin(null);
+    setDeskPinVerifier(null);
     setPinInput("");
     setPinSetup("");
-    setBiometricEnabled(false);
     setIsUnlocked(false);
     setDarkModeEnabled(systemColorScheme === "dark");
     setHapticsEnabledState(true);
@@ -2814,47 +2826,23 @@ function AppContent() {
   }
 
   if (portalClientId) {
-    const activePortalClient: Client = clients.find(
-      (c) => c.id === portalClientId || c.name.toLowerCase() === portalClientId.toLowerCase()
-    ) || {
-      id: portalClientId,
-      name: `Private Investor Mandate (${portalClientId})`,
-      phone: "+91 98200 12345",
-      email: "investor@assetarray.app",
-      category: "HNI",
-      priority: "High",
-      riskProfile: "Moderate Growth",
-      preferredChannel: "Email",
-      watchlist: [],
-      notes: "Investor Portal Client Session",
-      city: "Mumbai",
-      allocation: "Balanced (65:25:10)",
-      reminderDate: todayISO(),
-      lastContact: todayISO(),
-      updateHistory: [],
-      portfolio: [],
-    };
-
     return (
-      <SafeAreaView style={{ flex: 1, backgroundColor: "#030712" }}>
+      <SafeAreaView style={[styles.authScreen, darkModeEnabled ? styles.authScreenDark : null]}>
         <StatusBar style="light" />
-        <InvestorPortalScreen
-          client={activePortalClient}
-          advisorName={authSession?.user?.username ? `${authSession.user.username} Advisory Desk` : "Senior Wealth Advisory Desk"}
-          currencySymbol={activeCurrency === "INR" ? "₹" : activeCurrency}
-          backendEndpoint={cloudSettings.endpoint}
-          authToken={authSession?.accessToken}
-          onExitPortal={() => {
+        <View style={styles.authCard}>
+          <Text style={styles.authTitle}>Investor portal unavailable</Text>
+          <Text style={styles.authText}>Contact your advisor for portfolio information.</Text>
+          <Pressable style={styles.secondaryAction} onPress={() => {
             setPortalClientId(null);
             if (Platform.OS === "web" && typeof window !== "undefined" && window.history) {
               const url = new URL(window.location.href);
-              url.searchParams.delete("portal");
-              url.searchParams.delete("token");
-              url.searchParams.delete("clientId");
+              for (const key of ["portal", "token", "clientId"]) url.searchParams.delete(key);
               window.history.replaceState({}, "", url.pathname + (url.search || ""));
             }
-          }}
-        />
+          }}>
+            <Text style={styles.secondaryActionText}>Back to AssetArray</Text>
+          </Pressable>
+        </View>
       </SafeAreaView>
     );
   }
@@ -3079,8 +3067,8 @@ function AppContent() {
   }
 
   // Workstation Lock Screen (only when logged in and desk explicitly locked)
-  if (!isUnlocked) {
-    const needsSetup = !storedPin;
+  if (!isUnlocked || !deskPinVerifier) {
+    const needsSetup = !deskPinVerifier;
 
     return (
       <SafeAreaView style={[styles.authScreen, darkModeEnabled ? styles.authScreenDark : null]}>
@@ -3129,12 +3117,27 @@ function AppContent() {
             style={styles.authInput}
           />
 
+          {needsSetup ? (
+            <TextInput
+              value={pinConfirmation}
+              onChangeText={setPinConfirmation}
+              placeholder="Confirm PIN"
+              placeholderTextColor="#7f90a8"
+              keyboardType="number-pad"
+              secureTextEntry
+              maxLength={6}
+              style={styles.authInput}
+            />
+          ) : null}
+          {deskPinError ? <Text accessibilityRole="alert" style={styles.authText}>{deskPinError}</Text> : null}
+
           <Pressable
             style={styles.primaryButton}
+            disabled={isSavingDeskPin}
             onPress={needsSetup ? () => void setupPinAction() : unlockAction}
           >
             <Text style={styles.primaryButtonText}>
-              {needsSetup ? "Save PIN & Enter" : "Unlock with PIN"}
+              {isSavingDeskPin ? "Saving PIN…" : needsSetup ? "Save PIN & Enter" : "Unlock with PIN"}
             </Text>
           </Pressable>
 
@@ -3735,15 +3738,6 @@ function AppContent() {
             current.map((c) => (c.id === cId ? { ...c, portfolio: updated } : c))
           );
         }}
-      />
-
-      <FirstLoginPinModal
-        visible={isFirstLoginPinSetupOpen}
-        isDesktop={isDesktop}
-        advisorName={authSession?.user?.username || authSession?.user?.email || "Advisor"}
-        theme={theme}
-        onSavePin={handleSaveNewDeskPin}
-        onSkip={() => setIsFirstLoginPinSetupOpen(false)}
       />
 
       <ClientOnboardingWizardModal

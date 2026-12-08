@@ -69,6 +69,7 @@ const { CLOUD_PROVIDERS, CLOUD_TASKS, selectPublicQuery, selectLoopbackOrigin, h
 const OLLAMA_BASE_URL = selectLoopbackOrigin(process.env.OLLAMA_BASE_URL || "http://127.0.0.1:11434");
 const OLLAMA_MODEL = process.env.OLLAMA_MODEL || "llama3.2";
 
+const { verifyGoogleIdToken, registeredGoogleEmail, isGoogleCredential } = require("./auth/googleIdentity");
 const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID || "902530205082-pn6q621bbjfsdvofpp6svsuljss9ekk7.apps.googleusercontent.com";
 
 const { DatabaseManager } = require("./db/mongo");
@@ -167,6 +168,7 @@ function sanitizeUser(user) {
     email: user.email || null,
     picture: user.picture || null,
     authProvider: user.authProvider || (user.googleId ? "GOOGLE" : "LOCAL"),
+    googleLinked: typeof user.googleId === "string" && !!user.googleId.trim(),
     createdAt: user.createdAt,
     active: user.active,
   };
@@ -604,123 +606,93 @@ app.post("/api/auth/login", requireDb, async (req, res) => {
   }
 });
 
-async function verifyGoogleIdToken(idToken) {
-  if (!idToken || typeof idToken !== "string") {
-    throw new Error("idToken string is required.");
-  }
-  const tokenUrl = `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(idToken)}`;
-  const response = await fetch(tokenUrl);
-  if (!response.ok) {
-    const errBody = await response.json().catch(() => ({}));
-    throw new Error(errBody.error_description || "Invalid Google token signature.");
-  }
-  const payload = await response.json();
-  if (GOOGLE_CLIENT_ID && payload.aud !== GOOGLE_CLIENT_ID) {
-    throw new Error("Token audience mismatch: not issued for AssetArray.");
-  }
-  const validIssuers = ["accounts.google.com", "https://accounts.google.com"];
-  if (!validIssuers.includes(payload.iss)) {
-    throw new Error("Invalid token issuer.");
-  }
-  const nowSec = Math.floor(Date.now() / 1000);
-  if (Number(payload.exp) < nowSec) {
-    throw new Error("Google ID token has expired.");
-  }
-  if (payload.email_verified !== "true" && payload.email_verified !== true) {
-    throw new Error("Google account email must be verified.");
-  }
-  return {
-    googleId: payload.sub,
-    email: (payload.email || "").toLowerCase(),
-    name: payload.name || (payload.email || "").split("@")[0],
-    picture: payload.picture || null,
-  };
+async function activeGoogleMember(user, session) {
+  if (user?.active !== true || (user.status && user.status !== "ACTIVE") ||
+      !normalizeRole(user.role) || typeof user.firmId !== "string" || !user.firmId.trim()) return false;
+  const firm = await dbManager.getCollection("firms").findOne(
+    { id: user.firmId, status: "ACTIVE" }, { session, projection: { _id: 1 } },
+  );
+  return Boolean(firm);
 }
 
 app.post("/api/auth/google", requireDb, async (req, res) => {
+  const { idToken } = req.body || {};
+  if (!isGoogleCredential(idToken)) return res.status(400).json({ error: "A valid Google idToken is required." });
+  let identity;
   try {
-    const { idToken } = req.body || {};
-    if (!idToken || typeof idToken !== "string") {
-      res.status(400).json({ error: "idToken is required." });
-      return;
+    identity = await verifyGoogleIdToken(idToken, GOOGLE_CLIENT_ID);
+  } catch {
+    await audit("auth.google_login_failed", { reason: "invalid_google_credential", ip: getClientIp(req) });
+    return res.status(401).json({ error: "Google credentials could not be verified." });
+  }
+
+  try {
+    const user = await usersCol.findOne({ googleId: identity.googleId, active: true });
+    if (!await activeGoogleMember(user) || registeredGoogleEmail(user) !== identity.email) {
+      return res.status(403).json({
+        error: "This Google identity is not linked to an active account. Sign in with your password and link Google in Settings.",
+        code: "GOOGLE_IDENTITY_NOT_LINKED",
+      });
     }
 
-    let googleProfile;
+    const tokens = await buildTokens(user);
+    await audit("auth.google_login_success", { firmId: user.firmId, userId: user.id, role: user.role });
+    return res.json({ ok: true, user: sanitizeUser(user), ...tokens, expiresIn: ACCESS_TOKEN_TTL_SECONDS });
+  } catch {
+    return res.status(503).json({ error: "Google sign-in is temporarily unavailable." });
+  }
+});
+
+app.post("/api/auth/google/link", requireAuth, requireDb, async (req, res) => {
+  const { idToken, password } = req.body || {};
+  if (!req.user.sessionId) return res.status(403).json({ error: "Sign in before linking Google." });
+  if (!isGoogleCredential(idToken) || typeof password !== "string" || !password || password.length > 1024) {
+    return res.status(400).json({ error: "Google credentials and your current password are required." });
+  }
+  const { id, firmId } = req.user;
+  try {
+    const attempt = await consumeSharedRate({
+      namespace: "google-link-password", key: [firmId, id],
+      windowMs: AUTH_LOCK_WINDOW_MS, limit: AUTH_MAX_FAILURES,
+    });
+    if (!attempt.allowed) return sendRateLimit(res, attempt.retryAfter);
+    const user = await usersCol.findOne({ id, firmId, active: true });
+    if (!await activeGoogleMember(user) || !verifyPasswordHash(password, user)) {
+      return res.status(401).json({ error: "Could not verify the active account password." });
+    }
+
+    let identity;
     try {
-      const verifier = req.app.get("mockGoogleVerifier") || verifyGoogleIdToken;
-      googleProfile = await verifier(idToken);
-    } catch (err) {
-      await audit("auth.google_login_failed", {
-        reason: err.message,
-        ip: getClientIp(req),
-      });
-      res.status(401).json({ error: err.message || "Invalid Google token." });
-      return;
+      identity = await verifyGoogleIdToken(idToken, GOOGLE_CLIENT_ID);
+    } catch {
+      return res.status(400).json({ error: "Google credentials could not be verified." });
     }
-
-    const { googleId, email, name, picture } = googleProfile;
-    if (!email) {
-      res.status(400).json({ error: "Google account did not return a valid email address." });
-      return;
+    if (registeredGoogleEmail(user) !== identity.email) {
+      return res.status(403).json({ error: "Use the Google account with the email registered for this advisor account." });
     }
+    if (user.googleId === identity.googleId) return res.json({ ok: true, googleLinked: true });
+    if (user.googleId) return res.status(409).json({ error: "This account is already linked to another Google identity." });
 
-    const cleanEmail = email.toLowerCase().trim();
-    let user = await usersCol.findOne({
-      $or: [
-        { googleId },
-        { email: cleanEmail },
-        { username: cleanEmail },
-      ],
-    });
-
-    if (!user) {
-      await audit("auth.google_login_unregistered", {
-        email: cleanEmail,
-        ip: getClientIp(req),
-      });
-      res.status(403).json({
-        error: `Your Google account (${cleanEmail}) is not registered with an authorized firm. Please contact your firm administrator to invite your email.`,
-        unregistered: true,
-        email: cleanEmail,
-      });
-      return;
-    } else {
-      if (user.active === false) {
-        await audit("auth.google_login_disabled", { userId: user.id, email: cleanEmail, ip: getClientIp(req) });
-        res.status(403).json({ error: "Account is disabled. Contact your firm administrator." });
-        return;
-      }
-
-      const updates = {};
-      if (!user.googleId) updates.googleId = googleId;
-      if (!user.email) updates.email = cleanEmail;
-      if (picture && !user.picture) updates.picture = picture;
-      if (!user.authProvider) updates.authProvider = "GOOGLE";
-      if (Object.keys(updates).length > 0) {
-        await usersCol.updateOne({ id: user.id }, { $set: updates });
-        user = { ...user, ...updates };
-      }
-    }
-
-    const { accessToken, refreshToken } = await buildTokens(user);
-    await audit("auth.google_login_success", {
-      firmId: user.firmId,
-      userId: user.id,
-      username: user.username,
-      email: user.email,
-      role: user.role,
-    });
-
-    res.json({
-      ok: true,
-      user: sanitizeUser(user),
-      accessToken,
-      refreshToken,
-      expiresIn: ACCESS_TOKEN_TTL_SECONDS,
-    });
+    const linked = await auditedCommit(async session => {
+      const liveSession = await sessionsCol.findOne(
+        { id: req.user.sessionId, userId: id, firmId, revoked: false }, { session },
+      );
+      if (!liveSession || !isRefreshSessionUsable(liveSession, Date.now()) || !await activeGoogleMember(user, session)) return false;
+      const result = await usersCol.updateOne({
+        id, firmId, active: true, role: user.role, passwordHash: user.passwordHash,
+        username: user.username, email: user.email ?? null, googleId: { $in: [null, ""] },
+      }, { $set: { googleId: identity.googleId, googleLinkedAt: new Date().toISOString() } }, { session });
+      return result.modifiedCount === 1;
+    }, () => ({
+      firmId, actorId: id, action: "GOOGLE_IDENTITY_LINKED", entityType: "USER", entityId: id,
+    }));
+    if (linked) return res.json({ ok: true, googleLinked: true });
+    return res.status(409).json({ error: "The account changed while linking. Sign in and retry." });
   } catch (error) {
-    console.error("[Auth] Google sign-in exception:", error);
-    res.status(500).json({ error: "Google authentication failed." });
+    if (error.code === 11000 && error.keyPattern?.googleId) {
+      return res.status(409).json({ error: "This Google identity is already linked." });
+    }
+    return res.status(503).json({ error: "Google linking is temporarily unavailable." });
   }
 });
 

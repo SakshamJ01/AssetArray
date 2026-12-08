@@ -80,6 +80,7 @@ import {
   getAiProviderStatus,
   loginAdvisor,
   loginWithGoogle,
+  linkGoogleIdentity,
   logoutAdvisor,
   pullPayload,
   pushPayload,
@@ -782,6 +783,8 @@ function AppContent() {
         });
         if (!current) return;
         setAuthState(`Connected as ${profile.user.username}`);
+        setAuthSession(session => session?.user.id === profile.user.id && session.user.googleLinked !== profile.user.googleLinked
+          ? { ...session, user: { ...session.user, googleLinked: profile.user.googleLinked } } : session);
         void createBackendMarketClient({ endpoint: cloudSettings.endpoint, accessToken }).status()
           .then(configured => { if (current) setFinnhubConfigured(configured); })
           .catch(() => { if (current) setFinnhubConfigured(undefined); });
@@ -1880,6 +1883,15 @@ function AppContent() {
           : "Google authentication failed. Please verify your Google account."
       );
     }
+  }
+
+  async function linkDeskGoogle(idToken: string, password: string) {
+    const generation = accountGeneration.current;
+    const accessToken = await refreshAccessTokenIfNeeded();
+    if (!accessToken || generation !== accountGeneration.current) throw new Error("Sign in before linking Google.");
+    await linkGoogleIdentity({ endpoint: cloudSettings.endpoint, accessToken, idToken, password });
+    if (generation !== accountGeneration.current) return;
+    setAuthSession(current => current ? { ...current, user: { ...current.user, googleLinked: true } } : current);
   }
 
   async function logoutFromBackend() {
@@ -3277,6 +3289,8 @@ function AppContent() {
 
         {activeTab === "Settings" ? (
           <SettingsScreen
+            googleLinked={authSession?.user.googleLinked}
+            linkGoogle={authSession ? linkDeskGoogle : undefined}
             theme={theme}
             authState={authState}
             syncState={syncState}

@@ -4,6 +4,7 @@ import { AppTheme } from "../theme";
 import { radiusTokens, surfaceTokens, semanticStatusColors } from "../theme/tokens";
 import { storageService } from "../platform/storage";
 import { FirmProfile, defaultFirmProfile } from "../types/wealth";
+import { GoogleSignInButton } from "../components/auth/GoogleSignInButton";
 import {
   getShowSampleDataSetting,
   setShowSampleDataSetting,
@@ -14,6 +15,8 @@ export interface SettingsScreenProps {
   theme: AppTheme;
   authState: string;
   syncState: string;
+  googleLinked?: boolean;
+  linkGoogle?: (idToken: string, password: string) => Promise<void>;
   isPro: boolean;
   setIsPro: (val: boolean) => void;
   setIsPaywallVisible: (val: boolean) => void;
@@ -109,6 +112,8 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   theme,
   authState,
   syncState,
+  googleLinked,
+  linkGoogle,
   isPro,
   setIsPro,
   setIsPaywallVisible,
@@ -140,6 +145,26 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   const [isFirmProfileSaved, setIsFirmProfileSaved] = useState(false);
   const [showSampleData, setShowSampleData] = useState<boolean>(true);
   const [backupPassphrase, setBackupPassphrase] = useState("");
+  const [googleLinkOpen, setGoogleLinkOpen] = useState(false);
+  const [googleLinkPassword, setGoogleLinkPassword] = useState("");
+  const [googleLinkBusy, setGoogleLinkBusy] = useState(false);
+  const [googleLinkError, setGoogleLinkError] = useState("");
+
+  async function confirmGoogleLink(idToken: string) {
+    if (!linkGoogle || !googleLinkPassword || googleLinkBusy) return;
+    setGoogleLinkBusy(true);
+    setGoogleLinkError("");
+    const password = googleLinkPassword;
+    setGoogleLinkPassword("");
+    try {
+      await linkGoogle(idToken, password);
+      setGoogleLinkOpen(false);
+    } catch (error) {
+      setGoogleLinkError(error instanceof Error ? error.message : "Could not link Google.");
+    } finally {
+      setGoogleLinkBusy(false);
+    }
+  }
 
   function useBackupPassphrase(action: (passphrase: string) => Promise<void>) {
     const passphrase = backupPassphrase;
@@ -262,6 +287,37 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
         <Text style={localStyles.sectionSubtitle}>
           Zero-knowledge cryptographic boundaries and hardware biometric credentials.
         </Text>
+
+        {Platform.OS === "web" && linkGoogle ? (
+          <View style={localStyles.rowItem}>
+            <View style={{ flex: 1, gap: 8 }}>
+              <Text style={localStyles.rowTitle}>Google sign-in</Text>
+              {googleLinked ? <Text style={localStyles.rowSubtitle}>Google identity linked</Text> : googleLinkOpen ? (
+                <>
+                  <Text style={localStyles.rowSubtitle}>Enter your AssetArray password, then choose the Google account with your registered email.</Text>
+                  <TextInput accessibilityLabel="Current AssetArray password" secureTextEntry autoComplete="current-password"
+                    value={googleLinkPassword} onChangeText={setGoogleLinkPassword} editable={!googleLinkBusy}
+                    placeholder="Current AssetArray password" placeholderTextColor={theme.colors.textMuted}
+                    style={{ color: theme.colors.textPrimary, borderColor: theme.colors.border, borderWidth: 1, borderRadius: 8, padding: 10 }} />
+                  <GoogleSignInButton manualOnly disabled={!googleLinkPassword || googleLinkBusy}
+                    onSuccess={idToken => void confirmGoogleLink(idToken)} onError={setGoogleLinkError} />
+                  {googleLinkError ? <Text accessibilityRole="alert" style={{ color: theme.colors.danger }}>{googleLinkError}</Text> : null}
+                  <Pressable accessibilityRole="button" disabled={googleLinkBusy} onPress={() => {
+                    setGoogleLinkPassword("");
+                    setGoogleLinkError("");
+                    setGoogleLinkOpen(false);
+                  }}>
+                    <Text style={{ color: theme.colors.brand }}>{googleLinkBusy ? "Linking…" : "Cancel"}</Text>
+                  </Pressable>
+                </>
+              ) : (
+                <Pressable accessibilityRole="button" onPress={() => setGoogleLinkOpen(true)}>
+                  <Text style={{ color: theme.colors.brand }}>Link Google account</Text>
+                </Pressable>
+              )}
+            </View>
+          </View>
+        ) : null}
 
         <View style={localStyles.rowItem}>
           <View style={{ flex: 1 }}>

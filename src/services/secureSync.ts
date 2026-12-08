@@ -46,6 +46,7 @@ type AiResearchOptions = {
 };
 
 export type AuthUser = {
+  googleLinked?: boolean;
   id: string;
   username: string;
   role: string;
@@ -391,6 +392,7 @@ export async function loginWithGoogle({ endpoint, idToken }: GoogleLoginOptions)
       "Content-Type": "application/json",
     },
     body: JSON.stringify({ idToken }),
+    redirect: "error",
   });
 
   if (!response.ok) {
@@ -406,6 +408,18 @@ export async function loginWithGoogle({ endpoint, idToken }: GoogleLoginOptions)
     refreshToken: string;
     expiresIn: number;
   }>;
+}
+
+export async function linkGoogleIdentity({ endpoint, idToken, password, accessToken }:
+  GoogleLoginOptions & { password: string; accessToken: string }) {
+  const response = await authorizedFetch(`${normalizeEndpoint(endpoint)}/api/auth/google/link`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ idToken, password }),
+    redirect: "error",
+  }, accessToken);
+  if (!response.ok) throw new Error(await readErrorMessage(response, "Google identity could not be linked."));
+  return response.json() as Promise<{ ok: true; googleLinked: true }>;
 }
 
 export async function refreshAdvisorToken({ endpoint, refreshToken }: RefreshOptions) {

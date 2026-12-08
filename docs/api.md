@@ -58,6 +58,12 @@ Authenticates advisor credentials and issues JWT token pair.
 
 ---
 
+### Google identity enrollment
+
+`POST /api/auth/google` accepts `{ "idToken": "…" }`. The server verifies the token signature, issuer, audience, expiry, and verified email. A successful sign-in requires a Google subject already linked to an active member of an active firm.
+
+From web Settings, a signed-in advisor can enroll Google with `POST /api/auth/google/link` using the current session bearer token and `{ "idToken": "…", "password": "…" }`. The Google email must match the registered advisor email. The link and its audit event commit together. A Google subject can belong to only one account, and linking cannot replace an existing subject. Old unlinked accounts continue to use their normal password flow.
+
 ## 3. Zero-Knowledge Synchronization
 
 ### `POST /api/sync/push`

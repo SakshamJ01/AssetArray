@@ -85,6 +85,9 @@ class DatabaseManager {
         this.collections.users.createIndex({ username: 1 }, { unique: true }),
         this.collections.users.createIndex({ firmId: 1, id: 1 }),
         this.collections.users.createIndex({ firmId: 1, role: 1 }),
+        this.collections.users.createIndex({ googleId: 1 }, {
+          unique: true, partialFilterExpression: { googleId: { $type: "string", $gt: "" } },
+        }),
 
         // Refresh Sessions
         this.collections.sessions.createIndex({ id: 1 }, { unique: true }),

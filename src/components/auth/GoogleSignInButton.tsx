@@ -36,6 +36,7 @@ export interface GoogleSignInButtonProps {
   onSuccess: (idToken: string) => void;
   onError: (error: string) => void;
   disabled?: boolean;
+  manualOnly?: boolean;
 }
 
 const DEFAULT_CLIENT_ID =
@@ -47,8 +48,11 @@ export const GoogleSignInButton: React.FC<GoogleSignInButtonProps> = ({
   onSuccess,
   onError,
   disabled = false,
+  manualOnly = false,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const callbacks = useRef({ onSuccess, onError, disabled });
+  callbacks.current = { onSuccess, onError, disabled };
   const [scriptLoaded, setScriptLoaded] = useState(false);
   const [isInitializing, setIsInitializing] = useState(true);
 
@@ -84,10 +88,10 @@ export const GoogleSignInButton: React.FC<GoogleSignInButtonProps> = ({
     };
     script.onerror = () => {
       setIsInitializing(false);
-      onError("Failed to load Google Identity Services. Check your internet connection.");
+      callbacks.current.onError("Failed to load Google Identity Services. Check your internet connection.");
     };
     document.head.appendChild(script);
-  }, [onError]);
+  }, []);
 
   useEffect(() => {
     if (Platform.OS !== "web" || !scriptLoaded || !window.google?.accounts?.id) {
@@ -98,13 +102,14 @@ export const GoogleSignInButton: React.FC<GoogleSignInButtonProps> = ({
       window.google.accounts.id.initialize({
         client_id: clientId,
         callback: (response) => {
+          if (callbacks.current.disabled) return;
           if (response.credential) {
-            onSuccess(response.credential);
+            callbacks.current.onSuccess(response.credential);
           } else {
-            onError("Google sign-in did not return a credential.");
+            callbacks.current.onError("Google sign-in did not return a credential.");
           }
         },
-        auto_select: true,
+        auto_select: !manualOnly,
         cancel_on_tap_outside: true,
       });
 
@@ -122,12 +127,12 @@ export const GoogleSignInButton: React.FC<GoogleSignInButtonProps> = ({
       }
 
       // Automatically trigger One Tap / auto-login if account is recognized
-      window.google.accounts.id.prompt();
+      if (!manualOnly) window.google.accounts.id.prompt();
     } catch (err) {
       console.error("[GoogleSignIn] Initialization error:", err);
-      onError(err instanceof Error ? err.message : "Google Sign-In initialization failed.");
+      callbacks.current.onError(err instanceof Error ? err.message : "Google Sign-In initialization failed.");
     }
-  }, [clientId, scriptLoaded, onSuccess, onError]);
+  }, [clientId, scriptLoaded, manualOnly]);
 
   const handleManualTrigger = () => {
     if (Platform.OS !== "web") {
@@ -136,7 +141,7 @@ export const GoogleSignInButton: React.FC<GoogleSignInButtonProps> = ({
     }
     if (window.google?.accounts?.id) {
       window.google.accounts.id.prompt();
-      const mount = document.getElementById("google-signin-mount");
+      const mount = containerRef.current;
       if (mount) {
         const btn = mount.querySelector<HTMLElement>("div[role='button'], iframe");
         if (btn) btn.click();
@@ -147,15 +152,15 @@ export const GoogleSignInButton: React.FC<GoogleSignInButtonProps> = ({
   };
 
   useEffect(() => {
-    if (Platform.OS === "web" && typeof window !== "undefined") {
+    if (!manualOnly && Platform.OS === "web" && typeof window !== "undefined") {
       (window as any).triggerGoogleSignIn = handleManualTrigger;
     }
     return () => {
-      if (Platform.OS === "web" && typeof window !== "undefined") {
+      if (!manualOnly && Platform.OS === "web" && typeof window !== "undefined") {
         delete (window as any).triggerGoogleSignIn;
       }
     };
-  }, []);
+  }, [manualOnly]);
 
   if (Platform.OS !== "web") {
     return null;
@@ -173,7 +178,6 @@ export const GoogleSignInButton: React.FC<GoogleSignInButtonProps> = ({
       {/* Official Google GSI Rendered Button Mount Point */}
       <div
         ref={containerRef}
-        id="google-signin-mount"
         style={{
           display: isInitializing ? "none" : "flex",
           justifyContent: "center",

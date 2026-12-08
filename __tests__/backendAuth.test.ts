@@ -162,16 +162,16 @@ describe("AUTH REGRESSION", () => {
     expect(serverSrc).not.toMatch(/ALLOW_GOOGLE_AUTO_PROVISION/);
     expect(serverSrc).not.toMatch(/advisor-owner-|const ownerEmail/);
     expect(serverSrc).not.toMatch(/auth.google_user_provisioned/);
-    expect(serverSrc).toMatch(/is not registered with an authorized firm/);
-    expect(serverSrc).toMatch(/unregistered: true/);
+    expect(serverSrc).toMatch(/GOOGLE_IDENTITY_NOT_LINKED/);
+    expect(serverSrc).toMatch(/findOne\(\{ googleId: identity.googleId, active: true \}\)/);
   });
 
   test("TEST 11: Google token verification checks audience, issuer, expiration, and email_verified", () => {
-    const serverSrc = readRepo("backend/server.js");
-    expect(serverSrc).toMatch(/Token audience mismatch/);
-    expect(serverSrc).toMatch(/Invalid token issuer/);
-    expect(serverSrc).toMatch(/Google ID token has expired/);
-    expect(serverSrc).toMatch(/Google account email must be verified/);
+    const verifier = readRepo("backend/auth/googleIdentity.js");
+    expect(verifier).toMatch(/Token audience mismatch/);
+    expect(verifier).toMatch(/Invalid token issuer/);
+    expect(verifier).toMatch(/Google ID token has expired/);
+    expect(verifier).toMatch(/Google account email must be verified/);
   });
 
   test("TEST 12: Frontend exposes GoogleSignInButton and loginWithGoogle safely", () => {

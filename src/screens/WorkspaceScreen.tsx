@@ -161,7 +161,7 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
           <View style={[styles.panel, styles.calculatorPanel]}>
             <Text style={styles.panelTitle}>AI market research</Text>
             <Text style={styles.panelSubtitle}>
-              Run a real Gemini-powered brief for a stock, fund, sector, or macro topic and turn it into advisor-ready outreach.
+              Open AI Research to send a public market question. Workspace notes stay in your workspace.
             </Text>
             <TextInput
               value={marketResearchNotes}
@@ -177,7 +177,7 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
                 disabled={isAiResearchLoading}
               >
                 <Text style={styles.primaryButtonText}>
-                  {isAiResearchLoading ? "Researching..." : "Generate Brief"}
+                  {isAiResearchLoading ? "Researching..." : "Open AI Research"}
                 </Text>
               </Pressable>
               <Pressable style={styles.secondaryButton} onPress={useAiBriefAsDailyMessage}>

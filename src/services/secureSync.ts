@@ -40,6 +40,7 @@ export type AiResearchResult = {
 type AiResearchOptions = {
   endpoint: string;
   query: string;
+  publicResearchConfirmed: true;
   accessToken?: string | null;
   onUnauthorized?: () => Promise<string | null>;
 };
@@ -330,6 +331,7 @@ export function createBroadcastClient({ endpoint, accessToken }: Omit<TokenOptio
 export async function requestAiResearch({
   endpoint,
   query,
+  publicResearchConfirmed,
   accessToken,
   onUnauthorized,
 }: AiResearchOptions) {
@@ -340,7 +342,8 @@ export async function requestAiResearch({
       headers: {
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({ query }),
+      body: JSON.stringify({ query, publicResearchConfirmed }),
+      redirect: "error",
     },
     accessToken,
     onUnauthorized

@@ -127,6 +127,7 @@ class DatabaseManager {
           unique: true, partialFilterExpression: { requestId: { $type: "string" } },
         }),
         this.collections.aiResearch.createIndex({ userId: 1, timestamp: -1 }),
+        this.collections.legacyAudit.createIndex({ firmId: 1, date: -1 }),
         this.collections.workflowTasks.createIndex({ tenantId: 1, taskId: 1 }, { unique: true }),
         this.collections.workflowTasks.createIndex({ tenantId: 1, createdAt: -1 }),
         this.collections.workflowMeetings.createIndex({ tenantId: 1, meetingId: 1 }, { unique: true }),

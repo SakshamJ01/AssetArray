@@ -41,14 +41,14 @@ describe("OpenRouter client security boundary", () => {
       }, {
         onToken,
         onComplete,
-      }, { accessToken: "synthetic-session-token" });
+      }, { accessToken: "synthetic-session-token", publicResearchConfirmed: true });
 
       expect(fetchMock).toHaveBeenCalledTimes(1);
       expect(requestUrl).toBe(`${backendUrl}/api/ai/stream`);
       expect(requestInit?.headers).toMatchObject({ Authorization: "Bearer synthetic-session-token" });
       expect(String(requestInit?.body)).not.toContain("synthetic-test-key");
-      expect(JSON.parse(String(requestInit?.body))).toMatchObject({
-        query: "Assess risk", portfolioContext: { totalAum: 10 },
+      expect(JSON.parse(String(requestInit?.body))).toEqual({
+        provider: "openrouter", taskType: "FAST_SUMMARY", query: "Assess risk", publicResearchConfirmed: true,
       });
       expect(String(requestInit?.body)).not.toMatch(/Private test client|Private test record|Private macro note/);
       expect(onToken).toHaveBeenCalledWith("Sample response");

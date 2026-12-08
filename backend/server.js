@@ -65,7 +65,8 @@ const AI_ANTHROPIC_RESEARCH_MODEL = process.env.AI_ANTHROPIC_RESEARCH_MODEL || "
 const AI_OPENROUTER_FAST_MODEL = process.env.AI_OPENROUTER_FAST_MODEL || "openrouter/free";
 const AI_OPENROUTER_RESEARCH_MODEL = process.env.AI_OPENROUTER_RESEARCH_MODEL || "openrouter/free";
 
-const OLLAMA_BASE_URL = process.env.OLLAMA_BASE_URL || "http://127.0.0.1:11434";
+const { CLOUD_PROVIDERS, CLOUD_TASKS, selectPublicQuery, selectLoopbackOrigin, hasUnsourcedFinancialClaim } = require("./aiPublicQuery");
+const OLLAMA_BASE_URL = selectLoopbackOrigin(process.env.OLLAMA_BASE_URL || "http://127.0.0.1:11434");
 const OLLAMA_MODEL = process.env.OLLAMA_MODEL || "llama3.2";
 
 const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID || "902530205082-pn6q621bbjfsdvofpp6svsuljss9ekk7.apps.googleusercontent.com";
@@ -222,6 +223,7 @@ function buildResearchPrompt(query) {
     "You do not guarantee returns, tax savings, or legal/tax outcomes. You do not provide legal or tax advice.",
     "You clearly distinguish: FACT, MODEL RESULT, SCENARIO INTERPRETATION, and ADVISOR DECISION.",
     "RESEARCH HANDLING RULES:",
+    "No verified sources are attached. Describe market themes qualitatively and do not state numeric financial claims.",
     "1. For known companies/macro topics: Provide factual fundamentals, verifiable growth drivers, and primary risks.",
     "2. For unknown/fictitious companies: Clearly state that the entity cannot be identified in recognized market databases and refuse to invent financial data.",
     "3. For historical questions: Synthesize established historical market data (e.g. 1970s stagflation, 2008 GFC) clearly differentiating past empirical performance from forward estimates.",
@@ -270,6 +272,7 @@ function buildStreamPrompt(query, taskType, portfolioContext, clientContext) {
     "You are the AssetArray AI Wealth Intelligence Engine, an institutional wealth copilot.",
     modelSpecialization,
     "GROUNDING RULES:",
+    "When no verified source is attached, do not state numeric financial claims.",
     "1. Cite exact quantitative metrics (AUM, specific tickers, weights %, return %, tax lots, gains/losses) only when present in the advisor-supplied context below; do not present these inputs as independently verified.",
     "2. Do not hallucinate numbers or cite generic hypotheticals when concrete data is provided.",
     "3. Adhere strictly to institutional claims policy: never claim GIPS compliance, never guarantee returns, do not estimate tax or recommend tax harvesting.",
@@ -439,17 +442,6 @@ async function requireAuth(req, res, next) {
   next();
 }
 
-function requireRole(roles) {
-  const normRoles = roles.map((r) => normalizeRole(r));
-  return (req, res, next) => {
-    if (!req.user || (!roles.includes(req.user.role) && !normRoles.includes(normalizeRole(req.user.role)))) {
-      res.status(403).json({ error: "Forbidden." });
-      return;
-    }
-    next();
-  };
-}
-
 function requireDb(_req, res, next) {
   if (!isDbConnected || !usersCol) {
     res.status(503).json({
@@ -599,7 +591,7 @@ app.post("/api/auth/login", requireDb, async (req, res) => {
     }
 
     const { accessToken, refreshToken } = await buildTokens(user);
-    await audit("auth.login_success", { userId: user.id, username: user.username, role: user.role });
+    await audit("auth.login_success", { firmId: user.firmId, userId: user.id, username: user.username, role: user.role });
     res.json({
       ok: true,
       user: sanitizeUser(user),
@@ -712,6 +704,7 @@ app.post("/api/auth/google", requireDb, async (req, res) => {
 
     const { accessToken, refreshToken } = await buildTokens(user);
     await audit("auth.google_login_success", {
+      firmId: user.firmId,
       userId: user.id,
       username: user.username,
       email: user.email,
@@ -760,7 +753,7 @@ app.post("/api/auth/refresh", requireDb, async (req, res) => {
     );
     if (!rotated.modifiedCount) return res.status(401).json({ error: "Refresh session not active." });
     const tokens = await buildTokens(user);
-    await audit("auth.refreshed", { userId: user.id, username: user.username });
+    await audit("auth.refreshed", { firmId: user.firmId, userId: user.id, username: user.username });
     res.json({ ok: true, user: sanitizeUser(user), ...tokens, expiresIn: ACCESS_TOKEN_TTL_SECONDS });
   } catch (error) {
     res.status(500).json({ error: "Refresh failed." });
@@ -775,7 +768,7 @@ app.post("/api/auth/logout", requireAuth, requireDb, async (req, res) => {
         { $set: { revoked: true, revokedAt: new Date().toISOString() } }
       );
     }
-    await audit("auth.logout", { userId: req.user.id, username: req.user.username });
+    await audit("auth.logout", { firmId: req.tenant.firmId, userId: req.user.id, username: req.user.username });
     res.json({ ok: true });
   } catch (error) {
     res.status(500).json({ error: "Logout failed." });
@@ -791,22 +784,31 @@ app.get("/api/auth/me", requireAuth, requireDb, async (req, res) => {
   res.json({ ok: true, user: sanitizeUser(user) });
 });
 
-app.get("/api/audit", requireAuth, requireRole(["advisor"]), requireDb, async (_req, res) => {
-  const logs = await auditCol.find({}).sort({ date: -1 }).limit(200).toArray();
-  res.json({ ok: true, total: logs.length, logs });
+app.get("/api/audit", requireAuth, requirePermission(PERMISSIONS.AUDIT_READ), requireDb, async (req, res) => {
+  try {
+    const logs = await auditCol.find({ firmId: req.tenant.firmId }, {
+      projection: { _id: 0, id: 1, action: 1, date: 1, userId: 1, ownerId: 1, campaignId: 1, taskId: 1, decisionId: 1, status: 1 },
+    }).sort({ date: -1 }).limit(200).toArray();
+    res.json({ ok: true, total: logs.length, logs });
+  } catch {
+    res.status(503).json({ error: "Audit history is unavailable." });
+  }
 });
 
-app.post("/api/ai/research", requireAuth, requireDb, async (req, res) => {
-  const query = typeof req.body?.query === "string" ? req.body.query.trim() : "";
-
-  if (!query || query.length < 2 || query.length > 4000) {
-    res.status(400).json({ error: "query is required and must be 2-4000 characters." });
-    return;
+app.post("/api/ai/research", requireAuth, requirePermission(PERMISSIONS.FINANCIAL_READ), requireDb, async (req, res) => {
+  let query;
+  try {
+    query = selectPublicQuery(req.body?.query, req.body?.publicResearchConfirmed);
+  } catch (error) {
+    return res.status(error.status).json({ error: error.message, code: error.code });
+  }
+  if (isTaxAnalysis("DEEP_RESEARCH", query)) {
+    return res.status(503).json({ ok: false, error: TAX_AVAILABILITY.message, ...TAX_AVAILABILITY });
   }
 
   if (!gemini) {
     await audit("ai.research_unavailable", {
-      query,
+      firmId: req.tenant.firmId,
       userId: req.user.id,
       username: req.user.username,
       reason: "missing_gemini_api_key",
@@ -826,6 +828,9 @@ app.post("/api/ai/research", requireAuth, requireDb, async (req, res) => {
     });
 
     const response = parseGeminiJson(geminiResponse.text);
+    if (hasUnsourcedFinancialClaim(JSON.stringify(response))) {
+      return res.status(422).json({ error: "The response contained financial figures without verified sources.", code: "UNSOURCED_FINANCIAL_CLAIM" });
+    }
     const timestamp = new Date().toISOString();
 
     try {
@@ -834,7 +839,7 @@ app.post("/api/ai/research", requireAuth, requireDb, async (req, res) => {
         return;
       }
       await aiResearchCol.insertOne({
-        query,
+        firmId: req.tenant.firmId,
         userId: req.user.id,
         username: req.user.username,
         response,
@@ -846,7 +851,7 @@ app.post("/api/ai/research", requireAuth, requireDb, async (req, res) => {
     }
 
     await audit("ai.research_requested", {
-      query,
+      firmId: req.tenant.firmId,
       userId: req.user.id,
       username: req.user.username,
       sentiment: response.sentiment,
@@ -855,10 +860,10 @@ app.post("/api/ai/research", requireAuth, requireDb, async (req, res) => {
     res.json(response);
   } catch (error) {
     await audit("ai.research_failed", {
-      query,
+      firmId: req.tenant.firmId,
       userId: req.user.id,
       username: req.user.username,
-      reason: error.message,
+      reason: "provider_or_store_error",
     });
 
     res.status(502).json({
@@ -917,17 +922,33 @@ app.get("/api/ai/status", requireAuth, (req, res) => {
 });
 
 // Streaming AI Intelligence Proxy with SSE, Model Ensemble & Grounded Token Generator
-app.post("/api/ai/stream", requireAuth, async (req, res) => {
-  const { provider = "gemini", query, taskType = "briefing" } = req.body || {};
-  if (isTaxAnalysis(taskType, query)) {
+app.post("/api/ai/stream", requireAuth, requirePermission(PERMISSIONS.FINANCIAL_READ), async (req, res) => {
+  const { provider = "deterministic", query: input, taskType = "briefing" } = req.body || {};
+  if (isTaxAnalysis(taskType, input)) {
     return res.status(503).json({ ok: false, error: TAX_AVAILABILITY.message, ...TAX_AVAILABILITY });
   }
-  const { portfolioContext, clientContext } = selectStreamContext(req.body?.portfolioContext, req.body?.clientContext);
 
-  if (typeof query !== "string" || !query.trim() || query.length > 4000) {
-    res.status(400).json({ error: "A query of 1 to 4000 characters is required." });
-    return;
+  const isCloud = CLOUD_PROVIDERS.has(provider);
+  if (!isCloud && provider !== "deterministic" && provider !== "ollama") {
+    return res.status(400).json({ error: "Unknown AI provider." });
   }
+  if (typeof taskType !== "string" || taskType.length > 64 || typeof input !== "string" || !input.trim() || input.length > 4000) {
+    return res.status(400).json({ error: "A valid task and a query of 1 to 4000 characters are required." });
+  }
+  let query = input;
+  if (isCloud) {
+    if (!CLOUD_TASKS.has(taskType)) {
+      return res.status(400).json({ error: "This task cannot use a cloud provider.", code: "PRIVATE_AI_TASK" });
+    }
+    try {
+      query = selectPublicQuery(input, req.body.publicResearchConfirmed);
+    } catch (error) {
+      return res.status(error.status).json({ error: error.message, code: error.code });
+    }
+  }
+  const { portfolioContext, clientContext } = isCloud
+    ? { portfolioContext: undefined, clientContext: undefined }
+    : selectStreamContext(req.body?.portfolioContext, req.body?.clientContext);
 
   // Configure Server-Sent Events headers
   res.setHeader("Content-Type", "text/event-stream");
@@ -938,13 +959,38 @@ app.post("/api/ai/stream", requireAuth, async (req, res) => {
 
   const groundedAt = new Date().toISOString();
 
+  let publicText = "";
+  let publicTextTooLong = false;
+
+  function capturePublicToken(token) {
+    if (typeof token !== "string" || publicTextTooLong) return;
+    if (publicText.length + token.length > 24000) {
+      publicTextTooLong = true;
+      return;
+    }
+    publicText += token;
+  }
+
+  function completePublicStream(model, provider) {
+    if (!publicText.trim() || publicTextTooLong || hasUnsourcedFinancialClaim(publicText)) {
+      res.write("data: " + JSON.stringify({
+        provider, error: "No verified financial figures are available for this response.",
+      }) + "\n\n");
+    } else {
+      res.write("data: " + JSON.stringify({ token: publicText, model, provider, taskType }) + "\n\n");
+      res.write("data: " + JSON.stringify({ done: true, model, provider, taskType, groundedAt }) + "\n\n");
+    }
+    res.end();
+  }
+
   // 0. OLLAMA Provider Stream (Zero-Cost Local Inference)
-  if (provider === "ollama") {
+  if (provider === "ollama" && OLLAMA_BASE_URL) {
     try {
-      const selectedModel = req.body.model || OLLAMA_MODEL;
+      const selectedModel = OLLAMA_MODEL;
       const fullPrompt = buildStreamPrompt(query, taskType, portfolioContext, clientContext);
       const ollamaRes = await fetch(`${OLLAMA_BASE_URL}/api/generate`, {
         method: "POST",
+        redirect: "error",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           model: selectedModel,
@@ -988,7 +1034,7 @@ app.post("/api/ai/stream", requireAuth, async (req, res) => {
       res.end();
       return;
     } catch (err) {
-      console.warn("[AI Stream] Ollama local stream exception:", err.message);
+      console.warn("[AI Stream] Ollama local stream exception:");
     }
   }
 
@@ -1035,8 +1081,7 @@ app.post("/api/ai/stream", requireAuth, async (req, res) => {
         for (const line of lines) {
           const trimmed = line.trim();
           if (trimmed === "data: [DONE]") {
-            res.write(`data: ${JSON.stringify({ done: true, model: selectedModel, provider: "openai", taskType, groundedAt })}\n\n`);
-            res.end();
+            completePublicStream(selectedModel, "openai");
             return;
           }
           if (trimmed.startsWith("data:")) {
@@ -1044,17 +1089,16 @@ app.post("/api/ai/stream", requireAuth, async (req, res) => {
               const parsed = JSON.parse(trimmed.replace(/^data:\s*/, ""));
               const token = parsed.choices?.[0]?.delta?.content;
               if (token) {
-                res.write(`data: ${JSON.stringify({ token, model: selectedModel, provider: "openai", taskType })}\n\n`);
+                capturePublicToken(token);
               }
             } catch {}
           }
         }
       }
-      res.write(`data: ${JSON.stringify({ done: true, model: selectedModel, provider: "openai", taskType, groundedAt })}\n\n`);
-      res.end();
+      completePublicStream(selectedModel, "openai");
       return;
     } catch (err) {
-      console.warn("[AI Stream] OpenAI stream exception:", err.message);
+      console.warn("[AI Stream] OpenAI stream exception:");
     }
   }
 
@@ -1105,22 +1149,20 @@ app.post("/api/ai/stream", requireAuth, async (req, res) => {
             try {
               const parsed = JSON.parse(trimmed.replace(/^data:\s*/, ""));
               if (parsed.type === "content_block_delta" && parsed.delta?.text) {
-                res.write(`data: ${JSON.stringify({ token: parsed.delta.text, model: selectedModel, provider: "anthropic", taskType })}\n\n`);
+                capturePublicToken(parsed.delta.text);
               }
               if (parsed.type === "message_stop") {
-                res.write(`data: ${JSON.stringify({ done: true, model: selectedModel, provider: "anthropic", taskType, groundedAt })}\n\n`);
-                res.end();
+                completePublicStream(selectedModel, "anthropic");
                 return;
               }
             } catch {}
           }
         }
       }
-      res.write(`data: ${JSON.stringify({ done: true, model: selectedModel, provider: "anthropic", taskType, groundedAt })}\n\n`);
-      res.end();
+      completePublicStream(selectedModel, "anthropic");
       return;
     } catch (err) {
-      console.warn("[AI Stream] Anthropic stream exception:", err.message);
+      console.warn("[AI Stream] Anthropic stream exception:");
     }
   }
 
@@ -1133,7 +1175,7 @@ app.post("/api/ai/stream", requireAuth, async (req, res) => {
     }
 
     try {
-      const selectedModel = req.body.model || (taskType === "DEEP_RESEARCH" ? AI_OPENROUTER_RESEARCH_MODEL : AI_OPENROUTER_FAST_MODEL);
+      const selectedModel = taskType === "DEEP_RESEARCH" ? AI_OPENROUTER_RESEARCH_MODEL : AI_OPENROUTER_FAST_MODEL;
       const fullPrompt = buildStreamPrompt(query, taskType, portfolioContext, clientContext);
       const openRouterRes = await fetch("https://openrouter.ai/api/v1/chat/completions", {
         method: "POST",
@@ -1175,8 +1217,7 @@ app.post("/api/ai/stream", requireAuth, async (req, res) => {
         for (const line of lines) {
           const trimmed = line.trim();
           if (trimmed === "data: [DONE]") {
-            res.write(`data: ${JSON.stringify({ done: true, model: selectedModel, provider: "openrouter", taskType, groundedAt })}\n\n`);
-            res.end();
+            completePublicStream(selectedModel, "openrouter");
             return;
           }
           if (trimmed.startsWith("data:")) {
@@ -1184,7 +1225,7 @@ app.post("/api/ai/stream", requireAuth, async (req, res) => {
               const parsed = JSON.parse(trimmed.replace(/^data:\s*/, ""));
               const token = parsed.choices?.[0]?.delta?.content;
               if (token) {
-                res.write(`data: ${JSON.stringify({ token, model: selectedModel, provider: "openrouter", taskType })}\n\n`);
+                capturePublicToken(token);
               }
             } catch {}
           }
@@ -1192,7 +1233,7 @@ app.post("/api/ai/stream", requireAuth, async (req, res) => {
       }
       throw new Error("OpenRouter ended the stream before completion.");
     } catch (err) {
-      console.warn("[AI Stream] OpenRouter stream exception:", err.message);
+      console.warn("[AI Stream] OpenRouter stream exception:");
       res.write(`data: ${JSON.stringify({ error: "OpenRouter could not complete the response.", provider: "openrouter" })}\n\n`);
       res.end();
       return;
@@ -1205,7 +1246,7 @@ app.post("/api/ai/stream", requireAuth, async (req, res) => {
       ? AI_GEMINI_RESEARCH_MODEL
       : AI_GEMINI_FAST_MODEL;
 
-  if (gemini) {
+  if (provider === "gemini" && gemini) {
     try {
       const fullPrompt = buildStreamPrompt(query, taskType, portfolioContext, clientContext);
       const responseStream = await gemini.models.generateContentStream({
@@ -1219,19 +1260,24 @@ app.post("/api/ai/stream", requireAuth, async (req, res) => {
 
       for await (const chunk of responseStream) {
         if (chunk.text) {
-          res.write(`data: ${JSON.stringify({ token: chunk.text, model: selectedModel, provider: "gemini", taskType })}\n\n`);
+          capturePublicToken(chunk.text);
         }
       }
 
-      res.write(`data: ${JSON.stringify({ done: true, model: selectedModel, provider: "gemini", taskType, groundedAt })}\n\n`);
-      res.end();
+      completePublicStream(selectedModel, "gemini");
       return;
     } catch (err) {
-      console.warn("[AI Stream] Gemini stream exception, invoking grounded resilience engine:", err.message);
+      console.warn("[AI Stream] Gemini stream exception, invoking grounded resilience engine:");
     }
   }
 
   // 4. Resilient token-by-token streamer (ensures real-time typewriter responsiveness & portfolio grounding)
+  if (isCloud) {
+    res.write("data: " + JSON.stringify({ error: "The selected public research provider is unavailable.", provider }) + "\n\n");
+    res.end();
+    return;
+  }
+
   const fullText = generateGroundedFallbackText(query, taskType, portfolioContext, clientContext);
   const tokens = fullText.split(/(\s+)/);
 
@@ -1546,7 +1592,7 @@ app.post("/api/advisor/tasks", requireAuth, requirePermission(PERMISSIONS.TASKS_
 
     await advisorTasksCol.insertOne(newTask);
 
-    await audit("advisor.task_created", { userId, taskId: newTask.id, title: newTask.title });
+    await audit("advisor.task_created", { firmId: req.tenant.firmId, userId, taskId: newTask.id, title: newTask.title });
     res.status(201).json({ ok: true, task: newTask });
   } catch (err) {
     res.status(500).json({ error: "Failed to create advisor task." });
@@ -1583,7 +1629,7 @@ app.patch("/api/advisor/tasks/:id", requireAuth, requirePermission(PERMISSIONS.T
       return;
     }
 
-    await audit("advisor.task_updated", { userId, taskId, status });
+    await audit("advisor.task_updated", { firmId: req.tenant.firmId, userId, taskId, status });
     res.json({ ok: true, task: updated });
   } catch (err) {
     res.status(500).json({ error: "Failed to update advisor task." });
@@ -1673,7 +1719,7 @@ app.post("/api/advisor/decisions", requireAuth, requirePermission(PERMISSIONS.DE
 
     await advisorDecisionsCol.insertOne(newDecision);
 
-    await audit("advisor.decision_logged", { userId, clientId, decisionId: newDecision.id });
+    await audit("advisor.decision_logged", { firmId: req.tenant.firmId, userId, clientId, decisionId: newDecision.id });
     res.status(201).json({ ok: true, decision: newDecision });
   } catch (err) {
     res.status(500).json({ error: "Failed to record advisor decision." });

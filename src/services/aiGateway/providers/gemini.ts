@@ -32,7 +32,7 @@ export class GeminiProvider implements AiProvider {
     taskType: AiTaskType,
     context: StreamContextPayload | undefined,
     callbacks: AiStreamCallbacks,
-    options?: { timeoutMs?: number; signal?: AbortSignal; accessToken?: string | null; endpoint?: string; onUnauthorized?: () => Promise<string | null> }
+    options?: { timeoutMs?: number; signal?: AbortSignal; accessToken?: string | null; endpoint?: string; onUnauthorized?: () => Promise<string | null>; publicResearchConfirmed?: boolean }
   ): Promise<void> {
     const timeout = options?.timeoutMs || 15000;
     const controller = new AbortController();
@@ -52,22 +52,11 @@ export class GeminiProvider implements AiProvider {
         endpoint: options?.endpoint,
         onUnauthorized: options?.onUnauthorized,
         signal: options?.signal || controller.signal,
+        publicResearchConfirmed: options?.publicResearchConfirmed,
         body: {
           provider: "gemini",
           query,
           taskType,
-          portfolioContext: {
-            totalAum: context?.totalAum,
-            healthScore: context?.healthScore,
-            criticalAlertsCount: context?.criticalAlertsCount,
-            taxLossAvailable: context?.taxLossAvailable,
-            topHoldings: context?.topHoldings,
-          },
-          clientContext: {
-
-            riskProfile: context?.riskProfile,
-          },
-
         },
       });
 

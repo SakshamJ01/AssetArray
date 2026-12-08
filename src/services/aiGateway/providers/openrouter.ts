@@ -41,7 +41,7 @@ export class OpenRouterProvider implements AiProvider {
       signal?: AbortSignal;
       accessToken?: string | null;
       endpoint?: string;
-      onUnauthorized?: () => Promise<string | null>;
+      onUnauthorized?: () => Promise<string | null>; publicResearchConfirmed?: boolean;
       model?: string;
     }
   ): Promise<void> {
@@ -63,24 +63,12 @@ export class OpenRouterProvider implements AiProvider {
         endpoint: options?.endpoint,
         onUnauthorized: options?.onUnauthorized,
         signal: options?.signal || controller.signal,
+        publicResearchConfirmed: options?.publicResearchConfirmed,
         body: {
           provider: "openrouter",
           model: modelName,
           query,
           taskType,
-          portfolioContext: {
-            totalAum: context?.totalAum,
-            healthScore: context?.healthScore,
-            criticalAlertsCount: context?.criticalAlertsCount,
-            taxLossAvailable: context?.taxLossAvailable,
-            topHoldings: context?.topHoldings,
-          },
-          clientContext: {
-
-            riskProfile: context?.riskProfile,
-          },
-
-
         },
       });
 

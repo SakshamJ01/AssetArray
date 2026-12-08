@@ -31,14 +31,13 @@ export interface AiResearchScreenProps {
   clients: Client[];
   aiResearchQuery: string;
   setAiResearchQuery: (query: string) => void;
-  runAiResearch: () => Promise<void>;
+  runAiResearch: (publicResearchConfirmed: true) => Promise<void>;
   isAiResearchLoading: boolean;
   aiResearchState: string;
   aiResearchResult: AiResearchResult | null;
   selectedAiClient: Client | null;
   setSelectedAiClient: (c: Client | null) => void;
   runClientAiCoPilot: (c: Client) => Promise<void>;
-  isClientAiLoading: boolean;
   clientAiRecommendation: ClientAiRecommendation | null;
   onNavigateTab?: (tab: string, params?: any) => void;
   styles?: AppStyles;
@@ -56,7 +55,6 @@ export const AiResearchScreen = React.memo(function AiResearchScreen({
   selectedAiClient,
   setSelectedAiClient,
   runClientAiCoPilot,
-  isClientAiLoading,
   clientAiRecommendation,
   onNavigateTab,
   styles = defaultStyles,
@@ -118,7 +116,7 @@ export const AiResearchScreen = React.memo(function AiResearchScreen({
         <View style={{ marginBottom: 12 }}>
           <Text style={styles.panelTitle}>Institutional Research & Intelligence</Text>
           <Text style={styles.panelSubtitle}>
-            Grounded fundamental & market intelligence across equities, mutual funds, indices, and macro themes.
+            Send a public market question to Gemini. Keep client names, holdings, and private notes out of the question.
           </Text>
         </View>
 
@@ -131,15 +129,16 @@ export const AiResearchScreen = React.memo(function AiResearchScreen({
             placeholderTextColor="#7f90a8"
             autoCapitalize="words"
             style={localStyles.dominantInput}
-            onSubmitEditing={() => void runAiResearch()}
+            maxLength={600}
           />
           <Pressable
             style={[localStyles.searchButton, isAiResearchLoading && { opacity: 0.6 }]}
-            onPress={() => void runAiResearch()}
+            accessibilityRole="button"
+            onPress={() => void runAiResearch(true)}
             disabled={isAiResearchLoading}
           >
             <Text style={localStyles.searchButtonText}>
-              {isAiResearchLoading ? "Synthesizing..." : "Generate Brief"}
+              {isAiResearchLoading ? "Synthesizing..." : "Send public question to Gemini"}
             </Text>
           </Pressable>
         </View>
@@ -148,7 +147,7 @@ export const AiResearchScreen = React.memo(function AiResearchScreen({
         <View style={localStyles.stateStrip}>
           <Text style={[localStyles.stateText, isErrorState && { color: semanticStatusColors.negative }]}>
             {isErrorState
-              ? "Current research unavailable. Existing portfolio information remains available."
+              ? aiResearchState
               : aiResearchState || "Ready for research query"}
           </Text>
         </View>
@@ -337,11 +336,11 @@ export const AiResearchScreen = React.memo(function AiResearchScreen({
         )}
       </View>
 
-      {/* Client Portfolio Co-Pilot Integration */}
+      {/* On-device portfolio review Integration */}
       <View style={[styles.panel, styles.analyticsPanel, { marginTop: 14 }]}>
         <Text style={styles.panelTitle}>Client Advisory Dispatch</Text>
         <Text style={styles.panelSubtitle}>
-          Synthesize custom portfolio talking points, WhatsApp updates, or executive memos for active clients.
+          Create an on-device portfolio review and a follow-up draft for the selected client.
         </Text>
 
         <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginVertical: 10 }}>
@@ -367,12 +366,11 @@ export const AiResearchScreen = React.memo(function AiResearchScreen({
         {selectedAiClient ? (
           <View style={{ marginTop: 6 }}>
             <Pressable
-              style={[localStyles.coPilotButton, isClientAiLoading && { opacity: 0.6 }]}
+              style={localStyles.coPilotButton}
               onPress={() => void runClientAiCoPilot(selectedAiClient)}
-              disabled={isClientAiLoading}
             >
               <Text style={localStyles.coPilotButtonText}>
-                {isClientAiLoading ? "Analyzing Portfolio..." : `Synthesize Brief for ${selectedAiClient.name}`}
+                Create local review
               </Text>
             </Pressable>
 

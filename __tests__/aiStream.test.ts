@@ -11,7 +11,7 @@ describe("AI Streaming Proxy & Grounded RAG Client", () => {
       const chunks = [
         `data: {"token": "Executive brief for "}\n\n`,
         `data: {"token": "${clientName}. "}\n\n`,
-        `data: {"token": "Tax analysis under Section 70/74. "}\n\n`,
+        `data: {"token": "Equity market context. "}\n\n`,
         `data: {"token": "Attribution alpha model result. "}\n\n`,
         `data: {"done": true, "model": "gemini-2.5-flash", "groundedAt": "2026-09-05T20:00:00.000Z"}\n\n`,
       ];
@@ -44,7 +44,8 @@ describe("AI Streaming Proxy & Grounded RAG Client", () => {
 
     await new Promise<void>((resolve) => {
       streamAiResponse({
-        query: "What is the desk health overview?",
+        query: "What factors influence equity markets?",
+        publicProvider: "gemini",
         taskType: "briefing",
         context: {
           clientName: "Alpha Capital Mandate",
@@ -90,6 +91,7 @@ describe("AI Streaming Proxy & Grounded RAG Client", () => {
     await new Promise<void>((resolve) => {
       streamAiResponse({
         query: "Explain active alpha attribution",
+        publicProvider: "gemini",
         taskType: "portfolio_attribution",
         context: {
           clientName: "Siddharth Verma",

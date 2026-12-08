@@ -14,6 +14,7 @@ export interface BackendStreamRequestOptions {
   endpoint?: string;
   onUnauthorized?: () => Promise<string | null>;
   signal?: AbortSignal;
+  publicResearchConfirmed?: boolean;
   body: Record<string, unknown>;
 }
 
@@ -22,6 +23,10 @@ export async function fetchBackendStream(
 ): Promise<Response> {
   const base = normalizeBackendEndpoint(opts.endpoint || opts.backendUrl);
   const url = `${base}/api/ai/stream`;
+  const { provider, query, taskType } = opts.body;
+  const body = provider === "ollama" ? opts.body : {
+    provider, query, taskType, publicResearchConfirmed: opts.publicResearchConfirmed === true,
+  };
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   if (opts.accessToken) {
     headers.Authorization = `Bearer ${opts.accessToken}`;
@@ -35,7 +40,8 @@ export async function fetchBackendStream(
     return fetch(url, {
       method: "POST",
       headers: requestHeaders,
-      body: JSON.stringify(opts.body),
+      body: JSON.stringify(body),
+      redirect: "error",
       signal: opts.signal,
     });
   };

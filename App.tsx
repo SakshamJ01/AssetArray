@@ -95,7 +95,8 @@ import {
 import { GoogleSignInButton } from "./src/components/auth/GoogleSignInButton";
 import { buildAppTheme, styles, ThemeMode } from "./src/theme";
 import { SyncBadge } from "./src/components/SyncBadge";
-import { analyzeClientPortfolioWithAI, ClientAiRecommendation } from "./src/services/aiAdvisor";
+import { analyzeClientPortfolioLocally, ClientAiRecommendation } from "./src/services/aiAdvisor";
+import { selectPublicQuery } from "./backend/aiPublicQuery";
 import { getOnlineStatus, useNetworkStatus } from "./src/services/network";
 import { exportClientPdfReport } from "./src/services/pdfReport";
 import { initializeRevenueCat, checkProStatus, getOfferings, purchasePackage, restorePurchases } from "./src/services/revenueCat";
@@ -350,7 +351,6 @@ function AppContent() {
   const [isMarketRefreshing, setIsMarketRefreshing] = useState(false);
   const [selectedAiClient, setSelectedAiClient] = useState<Client | null>(null);
   const [clientAiRecommendation, setClientAiRecommendation] = useState<ClientAiRecommendation | null>(null);
-  const [isClientAiLoading, setIsClientAiLoading] = useState(false);
   const [isAiCopilotOpen, setIsAiCopilotOpen] = useState(false);
   const [isDocumentVaultOpen, setIsDocumentVaultOpen] = useState(false);
   const [activeCurrency, setActiveCurrency] = useState<CurrencyCode>("INR");
@@ -549,6 +549,12 @@ function AppContent() {
     setMarketMessage(marketRaw || "");
     setBroadcastMessage(marketRaw || "");
     setMarketResearchNotes("");
+    setAiResearchQuery("");
+    setAiResearchResult(null);
+    setAiResearchState("Ready");
+    setIsAiResearchLoading(false);
+    setSelectedAiClient(null);
+    setClientAiRecommendation(null);
     setAdvisorMessageDraft(emptyAdvisorMessageDraft);
     setVaultDocumentDraft(emptyVaultDocumentDraft);
     setCacheScope(scope);
@@ -571,6 +577,12 @@ function AppContent() {
     setMarketMessage("");
     setBroadcastMessage("");
     setMarketResearchNotes("");
+    setAiResearchQuery("");
+    setAiResearchResult(null);
+    setAiResearchState("Ready");
+    setIsAiResearchLoading(false);
+    setSelectedAiClient(null);
+    setClientAiRecommendation(null);
     setAdvisorMessageDraft(emptyAdvisorMessageDraft);
     setVaultDocumentDraft(emptyVaultDocumentDraft);
     setCacheScope(OFFLINE_CACHE_SCOPE);
@@ -1903,11 +1915,13 @@ function AppContent() {
     setSyncState(cloudSettings.endpoint.trim() ? "Cloud sync configured" : "Offline only");
   }
 
-  async function runAiResearch() {
-    await runAiResearchForQuery(aiResearchQuery.trim());
+  async function runAiResearch(publicResearchConfirmed: true) {
+    await runAiResearchForQuery(aiResearchQuery.trim(), publicResearchConfirmed);
   }
 
-  async function runAiResearchForQuery(query: string) {
+  async function runAiResearchForQuery(query: string, publicResearchConfirmed: true) {
+    if (isAiResearchLoading) return;
+    const generation = accountGeneration.current;
     if (!query) {
       Alert.alert(
         "Research topic needed",
@@ -1924,7 +1938,9 @@ function AppContent() {
     try {
       setIsAiResearchLoading(true);
       setAiResearchState("Researching...");
+      const publicQuery = selectPublicQuery(query, publicResearchConfirmed, clients.map(client => client.name));
       const accessToken = await refreshAccessTokenIfNeeded();
+      if (generation !== accountGeneration.current) return;
       if (!accessToken) {
         setAiResearchState("Backend login required");
         Alert.alert(
@@ -1935,26 +1951,26 @@ function AppContent() {
       }
       const result = await requestAiResearch({
         endpoint: cloudSettings.endpoint,
-        query,
+        query: publicQuery,
+        publicResearchConfirmed,
         accessToken,
-        onUnauthorized: refreshAccessTokenIfNeeded,
+        onUnauthorized: () => generation === accountGeneration.current ? refreshAccessTokenIfNeeded() : Promise.resolve(null),
       });
+      if (generation !== accountGeneration.current) return;
       setAiResearchQuery(query);
       setAiResearchResult(result);
       setAiResearchState(`Research complete for ${query}`);
     } catch (error) {
-      setAiResearchState("Research failed");
-      Alert.alert(
-        "AI research failed",
-        error instanceof Error ? error.message : "Unable to complete AI research."
-      );
+      if (generation === accountGeneration.current) {
+        setAiResearchState(error instanceof Error ? error.message : "Current research unavailable.");
+      }
     } finally {
-      setIsAiResearchLoading(false);
+      if (generation === accountGeneration.current) setIsAiResearchLoading(false);
     }
   }
 
   async function runWorkspaceAiBrief() {
-    await runAiResearchForQuery(marketResearchNotes.trim());
+    setActiveTab("AI Research");
   }
 
   async function refreshLiveMarketPrices() {
@@ -2004,37 +2020,8 @@ function AppContent() {
       setIsPaywallVisible(true);
       return;
     }
-    if (!cloudSettings.endpoint.trim()) {
-      Alert.alert("Backend URL needed", "Configure your backend URL before using AI Co-Pilot.");
-      return;
-    }
-
-    try {
-      setIsClientAiLoading(true);
-      setSelectedAiClient(targetClient);
-      const accessToken = await refreshAccessTokenIfNeeded();
-      if (!accessToken) {
-        Alert.alert("Backend Login Required", "Please sign in to backend to use AI Co-Pilot.");
-        return;
-      }
-
-      const recommendation = await analyzeClientPortfolioWithAI({
-        endpoint: cloudSettings.endpoint,
-        client: targetClient,
-        currencyCode: activeCurrency,
-        accessToken,
-        onUnauthorized: refreshAccessTokenIfNeeded,
-      });
-
-      setClientAiRecommendation(recommendation);
-    } catch (err) {
-      Alert.alert(
-        "AI Co-Pilot Error",
-        err instanceof Error ? err.message : "Failed to analyze client portfolio."
-      );
-    } finally {
-      setIsClientAiLoading(false);
-    }
+    setSelectedAiClient(targetClient);
+    setClientAiRecommendation(analyzeClientPortfolioLocally(targetClient, activeCurrency));
   }
 
   function useAiBriefAsDailyMessage() {
@@ -3097,9 +3084,11 @@ function AppContent() {
             aiResearchState={aiResearchState}
             aiResearchResult={aiResearchResult}
             selectedAiClient={selectedAiClient}
-            setSelectedAiClient={setSelectedAiClient}
+            setSelectedAiClient={(client) => {
+              setSelectedAiClient(client);
+              setClientAiRecommendation(null);
+            }}
             runClientAiCoPilot={runClientAiCoPilot}
-            isClientAiLoading={isClientAiLoading}
             clientAiRecommendation={clientAiRecommendation}
             onNavigateTab={(tab, params) => {
               setActiveTab(tab as AppTab);

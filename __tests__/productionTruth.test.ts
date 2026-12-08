@@ -76,7 +76,7 @@ describe("Production Truth — Master Regression Suite", () => {
   });
 
   describe("Rule 15: AI Fallback Transparency", () => {
-    it("explicitly labels deterministic fallback as 'AI unavailable · Rule-based summary'", async () => {
+    it("explicitly labels deterministic fallback as 'On-device rule-based summary'", async () => {
       let stateMessage = "";
       let completedMeta: any = null;
       const originalFetch = global.fetch;
@@ -99,9 +99,9 @@ describe("Production Truth — Master Regression Suite", () => {
         global.fetch = originalFetch;
       }
 
-      expect(stateMessage).toContain("AI unavailable · Rule-based summary");
+      expect(stateMessage).toContain("On-device rule-based summary");
       expect(completedMeta.isFallback).toBe(true);
-      expect(completedMeta.fallbackLabel).toBe("AI unavailable · Rule-based summary");
+      expect(completedMeta.fallbackLabel).toBe("On-device rule-based summary");
       expect(completedMeta.model).toBe("verified-rule-engine");
     });
   });

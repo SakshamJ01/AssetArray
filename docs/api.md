@@ -147,6 +147,12 @@ Calculates Brinson-Fachler performance attribution against a standardized benchm
 
 Authenticated `POST /api/portfolios/tax-harvest` returns HTTP 503 and code `TAX_RULESET_REVIEW_REQUIRED`. The response includes the archived methodology version and FY 2025–26 dates for reference. It contains no calculation. Explicit or recognized tax-analysis requests to `POST /api/ai/stream` return the same status. Advisor brief tax opportunity counts are null and omitted from grounded claims.
 
+## Public AI research
+
+Authenticated public requests to `POST /api/ai/research` and cloud requests to `POST /api/ai/stream` require `publicResearchConfirmed: true`. Submit a public market question of 2–600 characters. The boundary rejects recognized private identifiers and attempts to override instructions. Cloud prompts contain the normalized public query and server instructions. Portfolio context, client context, and caller-supplied model IDs are excluded. Streaming calls stay with the selected provider. The backend rejects detected financial figures when the provider response lacks verified sources.
+
+The desktop's client review and default Copilot run on device. The Gemini and OpenRouter public actions explicitly name their provider. The public research history saves the generated result and audit metadata. Raw prompts are excluded from new research records and audit entries.
+
 ## V4 statement import and reconciliation
 
 These endpoints require a bearer token and scoped portfolio permissions. Writes require a transaction-capable MongoDB deployment. The portfolio and its existing holdings must have the same explicit currency.

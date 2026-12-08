@@ -15,7 +15,7 @@ the configured password no longer matches (rotation/stale-record recovery);
 no other user is touched and nothing is deleted.
 
 ## Restrictions
-- `GET /api/audit` is advisor-only.
+- `GET /api/audit` requires audit-read permission and returns bounded metadata for the authenticated firm.
 - Sync ownership is enforced per identity; no account can read another's blob.
 - No passwordless, demo, or offline authentication endpoint exists on the
   backend (`POST /api/auth/demo-login` was removed in 3.3.x). Any client that

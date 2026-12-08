@@ -1,3 +1,4 @@
+import { TAX_AVAILABILITY } from "../../../../backend/tax/availability";
 import {
   AiContextSnapshot,
   MeetingBrief,
@@ -46,17 +47,10 @@ export class MeetingBriefService {
       evidenceReferences: ['RISK_ENGINE']
     };
 
-    // 3. Tax Opportunities Section
-    const harvestable = snapshot.taxSnapshot?.harvestableLosses;
-    const taxPoints: string[] = [
-      harvestable != null && harvestable > 0
-        ? `Identified ₹${harvestable.toLocaleString('en-IN')} in potential tax-loss harvesting under Section 70/74.`
-        : 'No immediate capital loss harvesting opportunities identified for current tax cycle.'
-    ];
     const taxOpportunities: MeetingBriefSection = {
-      title: 'Tax Optimization & Harvesting',
-      keyPoints: taxPoints,
-      evidenceReferences: ['TAX_HARVEST_ENGINE']
+      title: "Tax analysis unavailable",
+      keyPoints: [TAX_AVAILABILITY.message],
+      evidenceReferences: [],
     };
 
     // 4. Goals Review Section
@@ -75,7 +69,7 @@ export class MeetingBriefService {
 
     const suggestedTopics: string[] = [
       `Review year-to-date portfolio returns and asset allocation alignment.`,
-      harvestable && harvestable > 0 ? `Evaluate tax-loss harvesting opportunities prior to quarter end.` : `Confirm risk tolerance and cash flow requirements for upcoming period.`
+      `Confirm risk tolerance and cash flow requirements for upcoming period.`
     ];
 
     const recommendedFollowUps: string[] = [
@@ -83,7 +77,7 @@ export class MeetingBriefService {
       `Document meeting minutes and decisions in AssetArray Meeting Workspace.`
     ];
 
-    const fullText = `${clientName} Brief: ${portfolioPoints.join('. ')}. ${riskPoints.join('. ')}. ${taxPoints.join('. ')}`;
+    const fullText = `${clientName} Brief: ${portfolioPoints.join('. ')}. ${riskPoints.join('. ')}`;
     const grounding = V4GroundingEngine.verifyOutput(fullText, snapshot);
 
     return {

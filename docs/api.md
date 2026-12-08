@@ -143,42 +143,9 @@ Calculates Brinson-Fachler performance attribution against a standardized benchm
 
 ---
 
-## 5. Tax Harvesting & Capital Gains
+## 5. Tax analysis availability
 
-### `POST /api/tax/harvest`
-Evaluates Section 70 / Section 74 set-off hierarchy and harvestable loss shields under Finance Act 2024 (AY 2026-27).
-
-**Request Body**:
-```json
-{
-  "holdings": [
-    {
-      "assetName": "Tata Motors Ltd",
-      "assetClass": "Stocks",
-      "currentValue": 80000,
-      "investedValue": 100000,
-      "purchaseDate": "2025-11-10T00:00:00.000Z"
-    }
-  ],
-  "realizedGains": {
-    "shortTerm": 50000,
-    "longTerm": 150000
-  }
-}
-```
-
-**Response `200 OK`**:
-```json
-{
-  "assessmentYear": "AY 2026-27",
-  "totalHarvestableLoss": 20000,
-  "estimatedImmediateTaxSavings": 4160,
-  "ltcgExemptionAvailable": 125000,
-  "ltcgExemptionUtilized": 125000,
-  "netTaxLiability": 9880,
-  "statutoryDisclaimer": "Calculations reflect Indian Finance (No. 2) Act 2024. For professional tax advisory only."
-}
-```
+Authenticated `POST /api/portfolios/tax-harvest` returns HTTP 503 and code `TAX_RULESET_REVIEW_REQUIRED`. The response includes the archived methodology version and FY 2025–26 dates for reference. It contains no calculation. Explicit or recognized tax-analysis requests to `POST /api/ai/stream` return the same status. Advisor brief tax opportunity counts are null and omitted from grounded claims.
 
 ## V4 statement import and reconciliation
 

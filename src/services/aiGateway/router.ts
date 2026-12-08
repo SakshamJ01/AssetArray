@@ -4,6 +4,7 @@
  * timeout enforcement, prompt injection defense, and numerical claim grounding.
  */
 
+import { TAX_AVAILABILITY, isTaxAnalysis } from "../../../backend/tax/availability";
 import { AiProvider, AiStreamCallbacks, AiTaskType, ProviderStatus, StreamContextPayload } from "./types";
 import { GeminiProvider } from "./providers/gemini";
 import { OllamaProvider } from "./providers/ollama";
@@ -144,6 +145,11 @@ export class AiRouter {
       onUnauthorized?: () => Promise<string | null>;
     }
   ): Promise<void> {
+    if (isTaxAnalysis(taskType, query)) {
+      callbacks.onStateChange?.("UNAVAILABLE", TAX_AVAILABILITY.message);
+      callbacks.onError?.(new Error(TAX_AVAILABILITY.message));
+      return;
+    }
     const chain = this.resolveProviderChain(taskType);
     const requestId = `req_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
     const startTime = Date.now();

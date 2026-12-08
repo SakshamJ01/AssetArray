@@ -68,7 +68,6 @@ export async function streamAiResponse(options: StreamOptions): Promise<void> {
     riskProfile: context?.riskProfile,
     healthScore: context?.healthScore,
     criticalAlertsCount: context?.criticalAlertsCount,
-    taxLossAvailable: context?.taxLossAvailable,
     topHoldings: context?.topHoldings,
     macroContext,
     evidence: context?.evidence,

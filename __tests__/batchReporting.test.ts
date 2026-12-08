@@ -99,8 +99,9 @@ describe("BatchReporting Engine", () => {
     expect(pkg.reports[0].clientName).toBe("Rajesh Sharma");
     expect(pkg.reports[1].clientName).toBe("Priya Patel");
 
-    // Check tax harvest detection on Priya Patel
-    expect(pkg.reports[1].harvestableTaxSavings).toBeGreaterThan(0);
+    // Unavailable estimates stay unknown in the export
+    expect(pkg.reports[1].harvestableTaxSavings).toBeNull();
+    expect(pkg.markdownSummary).toContain('**Tax estimates**: Unavailable');
 
     // Verify CSV formatting
     expect(pkg.csvExport).toContain('"Rajesh Sharma"');

@@ -253,24 +253,6 @@ export const Client360Modal: React.FC<Client360ModalProps> = ({
                 </Text>
               </View>
 
-              {/* Tax Loss Harvesting Potential */}
-              <View
-                style={[
-                  styles.metricCard,
-                  { backgroundColor: theme.colors.surfaceStrong, borderColor: theme.colors.border },
-                ]}
-              >
-                <Text style={[styles.metricLabel, { color: theme.colors.textMuted }]}>
-                  TAX HARVEST OPPORTUNITY
-                </Text>
-                <Text style={[styles.metricValue, { color: theme.colors.accent }]}>
-                  ₹{(snapshot.taxHarvestPotential / 1000).toFixed(1)}k
-                </Text>
-                <Text style={[styles.metricSub, { color: theme.colors.textMuted }]}>
-                  Section 70/74 Shield
-                </Text>
-              </View>
-
               {/* Open Alerts & Tasks */}
               <View
                 style={[

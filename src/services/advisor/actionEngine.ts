@@ -61,6 +61,7 @@ export function scanAdvisorActions(params: ScanWorkflowParams): AdvisorAction[] 
 
   // 1. Process Smart Alerts into Traceable Actions
   activeAlerts.forEach((alert) => {
+    if (alert.condition === "TAX_HARVEST_WINDOW") return;
     const client = alert.clientId ? clientMap.get(alert.clientId) : undefined;
     const clientName = client?.name || alert.clientName || "Private Client";
     const clientId = alert.clientId || "unknown";
@@ -109,20 +110,6 @@ export function scanAdvisorActions(params: ScanWorkflowParams): AdvisorAction[] 
         recommendedNextStep = `Inspect health diagnostics for ${clientName} to address asset-allocation drift.`;
         deepLinkTab = "Portfolios";
         deepLinkScreen = "Health";
-        break;
-      }
-
-      case "TAX_HARVEST_WINDOW": {
-        actionType = "TAX_REVIEW";
-        sourceEngine = "tax";
-        const harvestLoss = typeof alert.observedValue === "number" ? alert.observedValue : 50000;
-        const lossHolding = (client?.portfolio || []).find(h => (Number(h.investedValue) || 0) > (Number(h.currentValue) || 0));
-        const holdingName = lossHolding?.assetName ? ` in ${lossHolding.assetName}` : "";
-
-        reason = `Unrealized capital loss of ₹${Math.round(harvestLoss).toLocaleString("en-IN")}${holdingName} available to offset realized capital gains under Section 70/74.`;
-        recommendedNextStep = `Execute tax-loss harvest of ₹${Math.round(harvestLoss).toLocaleString("en-IN")} before financial year-end.`;
-        deepLinkTab = "Portfolios";
-        deepLinkScreen = "Tax";
         break;
       }
 
@@ -199,7 +186,7 @@ export function scanAdvisorActions(params: ScanWorkflowParams): AdvisorAction[] 
         tab: deepLinkTab,
         screen: deepLinkScreen,
         params: { clientId, alertId: alert.id },
-        actionLabel: actionType === "TAX_REVIEW" ? "Review Tax Loss" : "Review Portfolio",
+        actionLabel: "Review Portfolio",
       },
     };
 
@@ -500,29 +487,6 @@ export function extractOpportunitiesFromActions(
   clients: Client[]
 ): AdvisorOpportunity[] {
   const opportunities: AdvisorOpportunity[] = [];
-
-  // 1. Tax loss opportunities from TAX_REVIEW actions
-  actions
-    .filter((a) => a.type === "TAX_REVIEW" && a.status !== "DONE" && a.status !== "CANCELLED")
-    .forEach((a) => {
-      opportunities.push({
-        id: `opp_tax_${a.id}`,
-        canonicalKey: `opp:${a.canonicalKey}`,
-        clientId: a.clientId,
-        clientName: a.clientName,
-        portfolioId: a.portfolioId,
-        type: "TAX_HARVESTING",
-        title: `Capital Loss Harvesting: ${a.clientName}`,
-        description: a.description,
-        potentialBenefit: `Reduce statutory tax liability by offsetting against realized capital gains.`,
-        estimatedFinancialValue: typeof a.sourceValue === "number" ? a.sourceValue : 50000,
-        evidence: a.evidence,
-        recommendedAction: `Harvest identified loss lots before fiscal year-end.`,
-        deepLink: a.deepLink,
-        createdAt: a.createdAt,
-        priorityScore: a.priorityScore,
-      });
-    });
 
   // 2. Allocation rebalancing drift
   actions

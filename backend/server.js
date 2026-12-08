@@ -82,6 +82,7 @@ const { createUserRouter } = require("./users/userRoutes");
 const { createClientRouter } = require("./clients/clientRoutes");
 const { createHouseholdRouter } = require("./households/householdRoutes");
 const { createPortfolioRouter } = require("./portfolios/portfolioRoutes");
+const { TAX_AVAILABILITY, isTaxAnalysis } = require("./tax/availability");
 const { createPortfolioAnalyticsRouter } = require("./portfolios/portfolioAnalyticsRoutes");
 const { createAuditRouter } = require("./audit/auditRoutes");
 
@@ -251,14 +252,12 @@ function buildStreamPrompt(query, taskType, portfolioContext, clientContext) {
       "You are AssetArray Wealth Copilot, an elite AI wealth intelligence assistant.",
       `The advisor said: "${query}".`,
       `Active Scope: ${scopeName}.`,
-      "Respond in 1-2 friendly, crisp, professional sentences. Greet the advisor, confirm the active scope, and state 2-3 specific things you can help analyze (such as portfolio breakdown, asset allocation drift, tax-loss harvesting, or meeting notes). Do NOT output memorandum headers, dates, disclaimers, or compliance fact sheets.",
+      "Respond in 1-2 friendly, crisp, professional sentences. Greet the advisor, confirm the active scope, and state 2-3 specific things you can help analyze (such as portfolio breakdown, asset allocation drift or meeting notes). Do NOT output memorandum headers, dates, disclaimers, or compliance fact sheets.",
     ].join("\n");
   }
 
   const modelSpecialization =
-    taskType === "tax_analytics"
-      ? "SPECIALIZATION: Indian Income Tax Act (Finance Act 2024 / AY 2026-27, Sections 111A, 112A, 70, 74). Explain loss set-off rules. Disclaim that this is not statutory tax advice."
-      : taskType === "portfolio_attribution"
+    taskType === "portfolio_attribution"
       ? "SPECIALIZATION: Brinson-Fachler Multi-Factor Attribution (Allocation, Selection, Interaction effect). Ground explanation in portfolio weights and benchmark delta."
       : taskType === "scenario_stress"
       ? "SPECIALIZATION: Macroeconomic Scenario Sandbox. Analyze beta and asset class sensitivities under factor shocks."
@@ -273,7 +272,7 @@ function buildStreamPrompt(query, taskType, portfolioContext, clientContext) {
     "GROUNDING RULES:",
     "1. Cite exact quantitative metrics (AUM, specific tickers, weights %, return %, tax lots, gains/losses) only when present in the advisor-supplied context below; do not present these inputs as independently verified.",
     "2. Do not hallucinate numbers or cite generic hypotheticals when concrete data is provided.",
-    "3. Adhere strictly to institutional claims policy: never claim GIPS compliance, never guarantee returns, never promise tax savings.",
+    "3. Adhere strictly to institutional claims policy: never claim GIPS compliance, never guarantee returns, do not estimate tax or recommend tax harvesting.",
     "4. Answer the user's specific inquiry directly and concisely in clean Markdown. Do NOT generate unnecessary boilerplate headers, memorandum dates, or 'OBSERVED FACTS' sections unless specifically asked.",
     "5. Whenever relevant, propose concrete advisor action items (e.g. Rebalance Holdings, Draft WhatsApp, Export PDF, View Goals).",
   ];
@@ -293,17 +292,9 @@ function generateGroundedFallbackText(query, taskType, portfolioContext, clientC
   const aum = portfolioContext?.totalAum != null ? `$${Number(portfolioContext.totalAum).toLocaleString()}` : "AUM data not supplied";
   const healthScore = portfolioContext?.healthScore != null ? `${portfolioContext.healthScore}/100` : "Not calculated";
   const criticalAlerts = portfolioContext?.criticalAlertsCount != null ? `${portfolioContext.criticalAlertsCount} critical alert(s)` : "Zero pending alerts";
-  const taxLoss = portfolioContext?.taxLossAvailable != null ? `$${Number(portfolioContext.taxLossAvailable).toLocaleString()}` : null;
   const topHoldings = Array.isArray(portfolioContext?.topHoldings) && portfolioContext.topHoldings.length > 0
     ? portfolioContext.topHoldings.join(", ")
     : "No positions recorded";
-
-  if (taskType === "tax_analytics") {
-    return `[Tax Intelligence Model - AY 2026-27 / Finance Act 2024]\n` +
-      `Portfolio analysis for ${clientName} indicates ${taxLoss ? `${taxLoss} in identified unrealized capital loss candidates` : "no verified unrealized capital loss candidates"} across holdings.\n` +
-      `Under Section 70 and Section 74, short-term capital losses (STCL) can offset both STCG and LTCG, while long-term capital losses (LTCL) can only offset LTCG.\n` +
-      `Recommended Advisor Step: Verify acquisition timestamps on tax lots to substantiate holding periods before generating execution trade slips. Note: Statutory tax projections do not constitute individualized legal or tax advice.`;
-  }
 
   if (taskType === "portfolio_attribution") {
     return `[Brinson-Fachler Multi-Factor Attribution Engine]\n` +
@@ -928,6 +919,9 @@ app.get("/api/ai/status", requireAuth, (req, res) => {
 // Streaming AI Intelligence Proxy with SSE, Model Ensemble & Grounded Token Generator
 app.post("/api/ai/stream", requireAuth, async (req, res) => {
   const { provider = "gemini", query, taskType = "briefing" } = req.body || {};
+  if (isTaxAnalysis(taskType, query)) {
+    return res.status(503).json({ ok: false, error: TAX_AVAILABILITY.message, ...TAX_AVAILABILITY });
+  }
   const { portfolioContext, clientContext } = selectStreamContext(req.body?.portfolioContext, req.body?.clientContext);
 
   if (typeof query !== "string" || !query.trim() || query.length > 4000) {
@@ -1504,7 +1498,7 @@ app.get("/api/advisor/summary", requireAuth, requirePermission(PERMISSIONS.TASKS
       openHighPriorityTasks,
       clientsNeedingReview,
       goalWarnings: tasks.filter((t) => t.type === "GOAL_WARNING" && t.status !== "DONE").length,
-      taxOpportunities: tasks.filter((t) => (t.type === "TAX_HARVESTING" || t.type === "TAX_LOSS_HARVEST") && t.status !== "DONE").length,
+      taxOpportunities: null,
       totalActiveTasks: tasks.filter((t) => t.status !== "DONE").length,
     });
   } catch (err) {
@@ -1713,7 +1707,6 @@ app.post("/api/advisor/brief", requireAuth, async (req, res) => {
       openHighPriorityTasks = 0,
       clientsNeedingReview = 0,
       goalWarnings = 0,
-      taxOpportunities = 0,
       asOfDate = new Date().toISOString(),
     } = req.body || {};
 
@@ -1724,7 +1717,6 @@ app.post("/api/advisor/brief", requireAuth, async (req, res) => {
       { sourceMetric: "advisor.openHighPriorityTasks", value: openHighPriorityTasks, unit: "tasks", asOf: asOfDate },
       { sourceMetric: "advisor.clientsNeedingReview", value: clientsNeedingReview, unit: "clients", asOf: asOfDate },
       { sourceMetric: "advisor.goalWarnings", value: goalWarnings, unit: "goals", asOf: asOfDate },
-      { sourceMetric: "advisor.taxOpportunities", value: taxOpportunities, unit: "opportunities", asOf: asOfDate },
     ];
 
     let headline = "Desk Operating Within Policy Boundaries";
@@ -1734,7 +1726,7 @@ app.post("/api/advisor/brief", requireAuth, async (req, res) => {
       headline = `${openHighPriorityTasks} High-Priority Mandates Scheduled For Action`;
     }
 
-    const summary = `Fiduciary operational briefing for ${dateStr}. ${openCriticalAlerts} critical alerts and ${openHighPriorityTasks} high-priority actions pending on desk. ${taxOpportunities} capital loss harvesting opportunities identified under Section 70/74.`;
+    const summary = `Fiduciary operational briefing for ${dateStr}. ${openCriticalAlerts} critical alerts and ${openHighPriorityTasks} high-priority actions pending on desk.`;
 
     res.json({
       ok: true,
@@ -1746,7 +1738,7 @@ app.post("/api/advisor/brief", requireAuth, async (req, res) => {
         openHighPriorityTasks,
         clientsNeedingReview,
         goalWarnings,
-        taxOpportunities,
+        taxOpportunities: null,
         groundedClaims,
         methodologyVersion: "daily-advisor-brief-grounding-v3.3",
       },

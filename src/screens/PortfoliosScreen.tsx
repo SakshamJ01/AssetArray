@@ -36,7 +36,6 @@ export interface PortfoliosScreenProps {
   taxReporting: {
     unrealizedGain: number;
     unrealizedLoss: number;
-    taxHints: string[];
     taxSensitiveHoldings: any[];
   };
   isMarketRefreshing: boolean;
@@ -832,9 +831,9 @@ export const PortfoliosScreen: React.FC<PortfoliosScreenProps> = React.memo(({
       <View style={[styles.dualColumn, isDesktopEffective && { flexDirection: "row", alignItems: "flex-start" }]}>
         <View style={isDesktopEffective ? styles.column : { width: "100%" }}>
           <View style={styles.panel}>
-            <Text style={styles.panelTitle}>Tax optimization & reporting</Text>
+            <Text style={styles.panelTitle}>Unrealized gains and losses</Text>
             <Text style={styles.panelSubtitle}>
-              Unrealized gain/loss snapshot and tax-aware review notes based on tracked holdings.
+              Based on recorded holding values and cost basis.
             </Text>
             <View style={styles.analyticsSummaryRow}>
               <View style={[styles.analyticsMetricCard, styles.analyticsGreen]}>
@@ -850,14 +849,9 @@ export const PortfoliosScreen: React.FC<PortfoliosScreenProps> = React.memo(({
                 </Text>
               </View>
             </View>
-            {taxReporting.taxHints.map((hint) => (
-              <Text key={hint} style={styles.analyticsAlert}>
-                {hint}
-              </Text>
-            ))}
-            <Text style={styles.sectionLabel}>Tax-sensitive holdings</Text>
+            <Text style={styles.sectionLabel}>Largest gains and losses</Text>
             {taxReporting.taxSensitiveHoldings.length === 0 ? (
-              <Text style={styles.detailBlock}>No tax-sensitive holdings detected yet.</Text>
+              <Text style={styles.detailBlock}>No unrealized gains or losses recorded.</Text>
             ) : (
               taxReporting.taxSensitiveHoldings.map((holding) => (
                 <View key={`${holding.clientId}-${holding.id}`} style={styles.analyticsListCard}>
@@ -920,9 +914,7 @@ export const PortfoliosScreen: React.FC<PortfoliosScreenProps> = React.memo(({
           setIsTaxStudioOpen(false);
           onCloseActiveModal?.();
         }}
-        holdings={unifiedPortfolioAnalytics.holdings}
         theme={theme}
-        portfolioName="All Discretionary Portfolios"
       />
 
       <ScenarioSandboxModal

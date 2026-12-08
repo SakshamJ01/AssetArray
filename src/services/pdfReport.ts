@@ -3,7 +3,7 @@ import { ClientInput } from "./aiAdvisor";
 import { AssetClass, PortfolioHolding, FirmProfile, defaultFirmProfile } from "../types/wealth";
 import { calculateHealthScore } from "./healthScore";
 import { calculateAttribution, STANDARD_BENCHMARKS } from "./attribution";
-import { generateTaxHarvestReport } from "./taxIntelligence";
+import { TAX_AVAILABILITY } from "../../backend/tax/availability";
 import { simulateScenario, PRESET_SCENARIOS } from "./scenarioEngine";
 
 function normalizePdfAssetClass(cls?: string): AssetClass {
@@ -65,7 +65,6 @@ export async function exportClientPdfReport({
   // Evaluate institutional v3.1 diagnostic engines
   const health = calculateHealthScore(holdings, 0, client.id || "pdf-port");
   const attribution = calculateAttribution(holdings, STANDARD_BENCHMARKS.BALANCED_HYBRID, client.id || "pdf-port");
-  const tax = generateTaxHarvestReport(holdings, { shortTerm: 0, longTerm: 0 }, client.id || "pdf-port");
   const stress = simulateScenario(holdings, PRESET_SCENARIOS.TECH_CORRECTION, client.id || "pdf-port");
 
   // Group by Asset Class for allocation breakdown
@@ -371,8 +370,7 @@ export async function exportClientPdfReport({
     </div>
     <div class="kpi-card" style="border-top: 2px solid #6366f1;">
       <div class="kpi-title">Estimated Tax Impact</div>
-      <div class="kpi-num" style="font-size: 17px; color: #4338ca;">${currencySymbol}${tax.estimatedImmediateTaxSavings.toLocaleString("en-IN")}</div>
-      <div style="font-size: 10px; color: #64748b; margin-top: 2px;">Harvestable Loss: ${currencySymbol}${tax.totalHarvestableLoss.toLocaleString("en-IN")}</div>
+      <div class="kpi-num">Unavailable</div>
     </div>
     <div class="kpi-card" style="border-top: 2px solid #f59e0b;">
       <div class="kpi-title">Stress Simulation Impact</div>
@@ -425,7 +423,7 @@ export async function exportClientPdfReport({
     <div class="fiduciary-seal">
       <strong>STRICTLY CONFIDENTIAL • ADVISOR DECISION-SUPPORT RECORD</strong><br>
       <strong>Performance Methodology:</strong> Returns calculated using available ledger valuations and external cash-flow records under a GIPS-informed methodology. The presence of GIPS-informed calculation methods does not represent a formal claim of GIPS compliance by AssetArray or the advisory firm.<br>
-      <strong>Tax & Governance:</strong> Estimated Tax Impact figures are simulated approximations under prevailing income tax provisions (Sections 70/74) and do not constitute legal or tax counsel. Prepared with DPDP-aligned privacy controls.
+      <strong>Tax & Governance:</strong> ${TAX_AVAILABILITY.message} Prepared with DPDP-aligned privacy controls.
     </div>
     <div class="signature-block">
       <div class="signature-line"></div>

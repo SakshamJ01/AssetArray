@@ -179,7 +179,7 @@ export interface AdvisorBrief {
   openHighPriorityTasks: number;
   clientsNeedingReview: number;
   goalWarnings: number;
-  taxOpportunities: number;
+  taxOpportunities: number | null;
   priorityActions: Array<{
     id: string;
     clientName: string;

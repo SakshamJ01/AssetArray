@@ -1224,26 +1224,10 @@ function AppContent() {
       .filter((holding) => holding.gainLoss > 0 || holding.gainLoss < 0)
       .sort((a, b) => Math.abs(b.gainLoss) - Math.abs(a.gainLoss))
       .slice(0, 4);
-    const taxHints: string[] = [];
-    if (unrealizedLoss < 0) {
-      taxHints.push(
-        `Potential harvesting review: ${currencyDisplay(`${Math.abs(unrealizedLoss)}`)} of unrealized losses are visible in tracked holdings.`
-      );
-    }
-    if (unrealizedGain > 0) {
-      taxHints.push(
-        `Unrealized gains currently stand near ${currencyDisplay(`${unrealizedGain}`)} and may need tax-aware planning before exits.`
-      );
-    }
-    if (!taxHints.length) {
-      taxHints.push("Tax view is limited until more holding values and transaction history are tracked.");
-    }
-
     return {
       unrealizedGain,
       unrealizedLoss,
       taxSensitiveHoldings,
-      taxHints,
     };
   }, [unifiedPortfolioAnalytics]);
 

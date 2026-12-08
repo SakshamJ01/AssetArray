@@ -45,7 +45,7 @@ export function generateDailyAdvisorBrief(input: BriefGeneratorInput): AdvisorBr
   ).size;
 
   const goalWarnings = activeActions.filter((a) => a.type === "GOAL_REVIEW").length;
-  const taxOpportunities = input.opportunities.filter((o) => o.type === "TAX_HARVESTING").length;
+  const availableOpportunities = input.opportunities.filter(o => o.type !== "TAX_HARVESTING");
 
   // Grounded Metric Claims for verification
   const groundedClaims: GroundedMetricClaim[] = [
@@ -77,13 +77,6 @@ export function generateDailyAdvisorBrief(input: BriefGeneratorInput): AdvisorBr
       asOf,
       methodologyVersion: DAILY_BRIEF_METHODOLOGY_VERSION,
     },
-    {
-      sourceMetric: "advisor.taxOpportunities",
-      value: taxOpportunities,
-      unit: "opportunities",
-      asOf,
-      methodologyVersion: DAILY_BRIEF_METHODOLOGY_VERSION,
-    },
   ];
 
   // Synthesize concise, actionable narrative from deterministic metrics
@@ -92,8 +85,6 @@ export function generateDailyAdvisorBrief(input: BriefGeneratorInput): AdvisorBr
     headline = `${openCriticalAlerts} Critical Alert${openCriticalAlerts > 1 ? "s" : ""} Require Immediate Review Today`;
   } else if (openHighPriorityTasks > 0) {
     headline = `${openHighPriorityTasks} High-Priority Mandates Scheduled For Action`;
-  } else if (taxOpportunities > 0) {
-    headline = `${taxOpportunities} Tax-Loss Harvesting Opportunities Available`;
   }
 
   const summary = [
@@ -104,9 +95,6 @@ export function generateDailyAdvisorBrief(input: BriefGeneratorInput): AdvisorBr
     clientsNeedingReview > 0
       ? `${clientsNeedingReview} client ${clientsNeedingReview > 1 ? "mandates require" : "mandate requires"} tactical rebalancing or scheduled review.`
       : `All client review schedules are current.`,
-    taxOpportunities > 0
-      ? `${taxOpportunities} tax-loss harvesting ${taxOpportunities > 1 ? "windows are" : "window is"} active under Section 70/74.`
-      : `No immediate capital loss harvesting windows detected.`,
   ].join(" ");
 
   const topPriorityActions = activeActions.slice(0, 3).map((a) => ({
@@ -158,7 +146,7 @@ export function generateDailyAdvisorBrief(input: BriefGeneratorInput): AdvisorBr
     .forEach((a) => risks.push(`${a.clientName}: ${a.title}`));
 
   const opportunities: string[] = [];
-  input.opportunities.slice(0, 3).forEach((o) => opportunities.push(`${o.clientName}: ${o.title}`));
+  availableOpportunities.slice(0, 3).forEach((o) => opportunities.push(`${o.clientName}: ${o.title}`));
 
   return {
     date: dateStr,
@@ -168,7 +156,7 @@ export function generateDailyAdvisorBrief(input: BriefGeneratorInput): AdvisorBr
     openHighPriorityTasks,
     clientsNeedingReview,
     goalWarnings,
-    taxOpportunities,
+    taxOpportunities: null,
     priorityActions: topPriorityActions,
     marketContext,
     clientTrends,

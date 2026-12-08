@@ -69,30 +69,19 @@ describe("AI Streaming Proxy & Grounded RAG Client", () => {
     expect(completedModel).toBe("gemini-2.5-flash");
   });
 
-  it("grounds tax analytics inquiries in statutory framework", async () => {
-    const tokens: string[] = [];
-
-    await new Promise<void>((resolve) => {
-      streamAiResponse({
-        query: "Review tax harvesting opportunities under Section 70/74",
-        taskType: "tax_analytics",
-        context: {
-          clientName: "Rahul Mehta Family Trust",
-          totalAum: 4800000,
-          taxLossAvailable: 25000,
-        },
-        onToken: (t) => {
-          tokens.push(t);
-        },
-        onComplete: () => {
-          resolve();
-        },
-      });
+  it("marks tax analytics unavailable without requesting an AI provider", async () => {
+    const onToken = jest.fn();
+    const onError = jest.fn();
+    await streamAiResponse({
+      query: "Review tax harvesting opportunities under Section 70/74",
+      taskType: "tax_analytics",
+      onToken,
+      onError,
     });
-
-    const text = tokens.join("");
-    expect(text).toContain("Tax");
-    expect(text).toContain("Section 70");
+    expect(onToken).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledWith(expect.objectContaining({
+      message: expect.stringContaining("unavailable pending review"),
+    }));
   });
 
   it("handles portfolio attribution requests with Brinson-Fachler grounding", async () => {

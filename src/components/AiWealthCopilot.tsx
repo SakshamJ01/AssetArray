@@ -62,11 +62,6 @@ const CLIENT_QUICK_PROMPTS = [
     prompt: "Provide an executive breakdown of this client's portfolio, asset allocation, and current wealth status citing exact figures.",
   },
   {
-    id: "tax_shield",
-    label: "🛡️ Tax Harvest Opportunities",
-    prompt: "Assess tax-loss harvesting potential under Section 70/74 and identify active lots with unrealized losses.",
-  },
-  {
     id: "rebalance_drift",
     label: "⚖️ Allocation Drift vs Mandate",
     prompt: "Analyze current asset weights vs mandate strategy. Propose specific buy/sell trades to restore target asset allocation.",

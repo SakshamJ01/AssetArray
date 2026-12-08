@@ -9,6 +9,7 @@
  */
 
 const express = require("express");
+const { TAX_AVAILABILITY } = require("../../tax/availability");
 const { requirePermission, enforceTenantScope } = require("../../auth/middleware");
 const { PERMISSIONS } = require("../../auth/rbac");
 const { auditLogger } = require("../../audit/auditLogger");
@@ -108,16 +109,16 @@ function createAiRouter() {
           evidenceReferences: ["RISK_ENGINE"]
         },
         taxOpportunities: {
-          title: "Tax Optimization",
-          keyPoints: [`Harvestable Losses: ₹${(contextSnapshot?.taxSnapshot?.harvestableLosses || 0).toLocaleString("en-IN")}`],
-          evidenceReferences: ["TAX_ENGINE"]
+          title: "Tax analysis unavailable",
+          keyPoints: [TAX_AVAILABILITY.message],
+          evidenceReferences: []
         },
         goalsReview: {
           title: "Goals & Mandates",
           keyPoints: [`Open Tasks: ${contextSnapshot?.workflowSnapshot?.openTasksCount || 0}`],
           evidenceReferences: ["TASK_ENGINE"]
         },
-        suggestedDiscussionTopics: ["Review quarterly performance", "Confirm tax harvesting actions"],
+        suggestedDiscussionTopics: ["Review quarterly performance"],
         recommendedFollowUps: ["Record meeting decisions in Meeting Workspace"],
         claims: [],
         limitations: ["Grounded in current snapshot data."],

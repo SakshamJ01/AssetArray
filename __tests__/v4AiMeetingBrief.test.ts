@@ -44,7 +44,8 @@ describe('V4 Phase 4 — Meeting Brief, Decision Challenge & Communication Draft
     expect(brief.clientOverview).toContain('Pooja Agarwal');
     expect(brief.clientOverview).toContain('GROWTH');
     expect(brief.portfolioChanges.keyPoints.join(' ')).toContain('16.4%');
-    expect(brief.taxOpportunities.keyPoints.join(' ')).toContain('6,00,000');
+    expect(brief.taxOpportunities.title).toBe('Tax analysis unavailable');
+    expect(brief.taxOpportunities.evidenceReferences).toEqual([]);
     expect(brief.goalsReview.keyPoints.join(' ')).toContain('2 open tasks');
     expect(brief.requiresHumanReview).toBe(true);
   });
@@ -54,7 +55,7 @@ describe('V4 Phase 4 — Meeting Brief, Decision Challenge & Communication Draft
 
     expect(challenge.taskType).toBe('DECISION_CHALLENGE');
     expect(challenge.thesis).toBe('We should liquidate 50% of TCS holding');
-    expect(challenge.counterEvidence.join(' ')).toContain('capital gains tax liabilities');
+    expect(challenge.missingInformation.join(' ')).toContain('tax consequences');
     expect(challenge.probingQuestions.length).toBeGreaterThanOrEqual(2);
     expect(challenge.requiresHumanReview).toBe(true);
   });

@@ -595,14 +595,14 @@ export const AdvisorCommandCenter: React.FC<AdvisorCommandCenterProps> = ({
               <Ionicons name="receipt" size={15} color={theme.colors.accent} />
             </View>
             <Text style={[styles.kpiTitle, compactActions && { fontSize: 10 }, { color: theme.colors.accent }]}>
-              TAX HARVESTING (1-CLICK)
+              TAX HARVESTING
             </Text>
           </View>
           <Text style={[styles.kpiValue, compactActions && { fontSize: 19, marginBottom: 2 }, { color: theme.colors.accent }]}>
-            {opportunities.length} Available
+            Unavailable
           </Text>
           <Text style={[styles.kpiSubtext, compactActions && { fontSize: 11, lineHeight: 14 }, { color: theme.colors.textSecondary }]}>
-            Tap to open Section 70/74 studio →
+            Awaiting rules review
           </Text>
         </Pressable>
       </View>
@@ -1017,8 +1017,6 @@ export const AdvisorCommandCenter: React.FC<AdvisorCommandCenterProps> = ({
       <TaxHarvestStudioModal
         visible={isTaxHarvestOpen}
         theme={theme}
-        holdings={consolidatedHoldings}
-        portfolioName="Consolidated Advisory Ledger"
         onClose={() => setIsTaxHarvestOpen(false)}
       />
 

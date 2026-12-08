@@ -3,12 +3,19 @@ jest.mock("@react-native-async-storage/async-storage", () =>
 );
 
 import { storageService } from "../src/platform/storage";
+import AsyncStorage from "@react-native-async-storage/async-storage";
 import { billingService, WEB_MOCK_PACKAGES } from "../src/platform/billing/billing.web";
 import { hapticsAdapter } from "../src/platform/haptics/haptics.web";
 import { localAuth } from "../src/platform/auth/auth.web";
 
 describe("Platform Abstraction Layer (PAL) - Enterprise Test Suite", () => {
   describe("Storage Service (Web & Universal)", () => {
+    it("reports a failed browser write without returning the attempted value", async () => {
+      jest.mocked(AsyncStorage.setItem).mockRejectedValueOnce(new Error("Quota exceeded"));
+      await expect(storageService.setItem("no-fallback", "unsaved")).rejects.toThrow("Quota exceeded");
+      await expect(storageService.getItem("no-fallback")).resolves.toBeNull();
+    });
+
     it("should set, get, and delete standard storage keys", async () => {
       await storageService.setItem("test_advisor_key", "advisor_val");
       const value = await storageService.getItem("test_advisor_key");

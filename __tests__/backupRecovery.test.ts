@@ -58,3 +58,12 @@ test("failed and interrupted restores roll back the full local workspace", async
   expect(await storage.getItem("message")).toBe("old");
   expect(await storage.getItem("journal")).toBeNull();
 });
+
+test("restore never starts before its recovery journal is confirmed", async () => {
+  const storage = memoryStorage(new Map([["roster", "original"]]));
+  jest.spyOn(storage, "setItem").mockResolvedValueOnce(undefined);
+  const save = jest.fn();
+  await expect(saveWithRestoreJournal(storage, "journal", ["roster"], save)).rejects.toThrow("did not confirm");
+  expect(save).not.toHaveBeenCalled();
+  expect(await storage.getItem("roster")).toBe("original");
+});

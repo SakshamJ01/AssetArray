@@ -54,13 +54,55 @@ function isEnvelope(value: StoredShape): value is CurrentEnvelope {
   );
 }
 
-function appendQuarantine(synthetic: Client[], key: string): Promise<void> {
-  if (synthetic.length === 0) return Promise.resolve();
-  return AsyncStorage.getItem(key).then((raw) => {
-    const existing = Array.isArray(JSON.parse(raw || "[]")) ? JSON.parse(raw || "[]") : [];
-    const merged = [...existing, ...synthetic];
-    return AsyncStorage.setItem(key, JSON.stringify(merged));
-  }).catch(() => undefined);
+export class ClientRosterStorageError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ClientRosterStorageError";
+  }
+}
+
+function parseRoster(raw: string): Exclude<StoredShape, null> {
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    throw new ClientRosterStorageError("The saved client roster is unreadable. The original data is still in local storage.");
+  }
+  if (value && typeof value === "object" && !Array.isArray(value) &&
+      "schemaVersion" in value && typeof value.schemaVersion === "number" &&
+      value.schemaVersion > CLIENTS_SCHEMA_VERSION) {
+    throw new ClientRosterStorageError("This client roster requires a newer version of Asset Array.");
+  }
+  const parsed = value as StoredShape;
+  const records = Array.isArray(parsed) ? parsed : isEnvelope(parsed) ? parsed.clients : null;
+  if (!records || records.some(client => !client || typeof client !== "object" ||
+      typeof client.id !== "string" || !client.id.trim() || typeof client.name !== "string" ||
+      ["portfolio", "watchlist", "updateHistory"].some(key =>
+        Object.prototype.hasOwnProperty.call(client, key) && !Array.isArray(client[key as keyof Client])))) {
+    throw new ClientRosterStorageError("The saved client roster contains invalid records. The original data is still in local storage.");
+  }
+  return parsed as Exclude<StoredShape, null>;
+}
+
+async function writeVerified(key: string, value: string) {
+  await AsyncStorage.setItem(key, value);
+  if (await AsyncStorage.getItem(key) !== value) throw new ClientRosterStorageError("Local storage did not confirm the client roster write.");
+}
+
+async function appendQuarantine(synthetic: Client[], key: string) {
+  if (!synthetic.length) return;
+  const raw = await AsyncStorage.getItem(key);
+  const existing: unknown = raw === null ? [] : JSON.parse(raw);
+  if (!Array.isArray(existing)) throw new ClientRosterStorageError("The saved roster quarantine could not be read.");
+  const known = new Set(existing.map(item => JSON.stringify(item)));
+  const merged = [...existing];
+  for (const record of synthetic) {
+    const serialized = JSON.stringify(record);
+    if (known.has(serialized)) continue;
+    known.add(serialized);
+    merged.push(record);
+  }
+  if (merged.length !== existing.length) await writeVerified(key, JSON.stringify(merged));
 }
 
 /**
@@ -119,51 +161,33 @@ export function migrateClientPayload(
 /**
  * Read, migrate, and re-persist the client roster.
  *
- * Never throws: on unreadable/corrupt state the raw payload is preserved in the
- * quarantine key and an empty roster is returned, so a corrupt blob can never
- * block app startup and legitimate data is never silently destroyed.
+ * Preserve unreadable data in place, and verify quarantine before replacing the
+ * active roster. A retry after interruption reuses the existing quarantine.
  */
 export async function loadAndMigrateClients(scope?: string): Promise<MigrationResult> {
   const rosterKey = scope ? scopedCacheKey(CLIENTS_KEY, scope) : CLIENTS_KEY;
   const quarantineKey = scope ? scopedCacheKey(CLIENTS_QUARANTINE_KEY, scope) : CLIENTS_QUARANTINE_KEY;
-  const versionKey = scope ? scopedCacheKey(SCHEMA_VERSION_KEY, scope) : SCHEMA_VERSION_KEY;
-  let raw: string | null = null;
   try {
-    raw = await AsyncStorage.getItem(rosterKey);
-  } catch {
-    return { clients: [], schemaVersion: CLIENTS_SCHEMA_VERSION, quarantined: [], didMigrate: false };
-  }
-
-  if (raw == null) {
-    return { clients: [], schemaVersion: CLIENTS_SCHEMA_VERSION, quarantined: [], didMigrate: false };
-  }
-
-  let parsed: StoredShape;
-  try {
-    parsed = JSON.parse(raw) as StoredShape;
-  } catch {
-    // Corrupt payload: preserve it for manual review instead of erasing.
-    await AsyncStorage.setItem(quarantineKey, JSON.stringify([raw])).catch(() => undefined);
-    await AsyncStorage.removeItem(rosterKey).catch(() => undefined);
-    return { clients: [], schemaVersion: CLIENTS_SCHEMA_VERSION, quarantined: [], didMigrate: true };
-  }
-
-  const result = migrateClientPayload(parsed);
-
-  if (result.didMigrate) {
-    const envelope: CurrentEnvelope = {
-      schemaVersion: CLIENTS_SCHEMA_VERSION,
-      clients: result.clients,
-      migratedAt: new Date().toISOString(),
-    };
-    await AsyncStorage.setItem(rosterKey, JSON.stringify(envelope)).catch(() => undefined);
-    await AsyncStorage.setItem(versionKey, String(CLIENTS_SCHEMA_VERSION)).catch(() => undefined);
-    if (result.quarantined.length > 0) {
+    const raw = await AsyncStorage.getItem(rosterKey);
+    if (raw === null) return migrateClientPayload(null);
+    const result = migrateClientPayload(parseRoster(raw));
+    if (result.didMigrate) {
       await appendQuarantine(result.quarantined, quarantineKey);
+      if (await AsyncStorage.getItem(rosterKey) !== raw) {
+        throw new ClientRosterStorageError("The client roster changed during migration. Retry from the latest saved copy.");
+      }
+      await writeVerified(rosterKey, encodeRoster(result.clients));
     }
+    return result;
+  } catch (error) {
+    if (error instanceof ClientRosterStorageError) throw error;
+    throw new ClientRosterStorageError("The client roster could not be loaded or migrated. Check that this browser allows local storage, then try again.");
   }
+}
 
-  return result;
+function encodeRoster(clients: Client[]): string {
+  const envelope: CurrentEnvelope = { schemaVersion: CLIENTS_SCHEMA_VERSION, clients, migratedAt: new Date().toISOString() };
+  return JSON.stringify(envelope);
 }
 
 /**
@@ -172,12 +196,12 @@ export async function loadAndMigrateClients(scope?: string): Promise<MigrationRe
  */
 export async function persistMigratedClients(clients: Client[], scope?: string): Promise<void> {
   const clean = filterSyntheticClients(clients);
-  const envelope: CurrentEnvelope = {
-    schemaVersion: CLIENTS_SCHEMA_VERSION,
-    clients: clean,
-    migratedAt: new Date().toISOString(),
-  };
-  await AsyncStorage.setItem(scope ? scopedCacheKey(CLIENTS_KEY, scope) : CLIENTS_KEY, JSON.stringify(envelope));
+  const key = scope ? scopedCacheKey(CLIENTS_KEY, scope) : CLIENTS_KEY;
+  const existing = await AsyncStorage.getItem(key);
+  if (existing !== null) parseRoster(existing);
+  const encoded = encodeRoster(clean);
+  parseRoster(encoded);
+  await writeVerified(key, encoded);
 }
 
 /**

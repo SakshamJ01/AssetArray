@@ -4,6 +4,10 @@ type RestoreStorage = {
   removeItem(key: string): Promise<void>;
 };
 
+async function verifyStoredValue(storage: RestoreStorage, key: string, expected: string | null) {
+  if (await storage.getItem(key) !== expected) throw new Error("Local storage did not confirm the restore operation.");
+}
+
 export async function recoverInterruptedRestore(storage: RestoreStorage, journalKey: string, keys: readonly string[]) {
   const raw = await storage.getItem(journalKey);
   if (raw === null) return;
@@ -16,8 +20,10 @@ export async function recoverInterruptedRestore(storage: RestoreStorage, journal
     const value: string | null = original[i];
     if (value === null) await storage.removeItem(keys[i]);
     else await storage.setItem(keys[i], value);
+    await verifyStoredValue(storage, keys[i], value);
   }
   await storage.removeItem(journalKey);
+  await verifyStoredValue(storage, journalKey, null);
 }
 
 export async function saveWithRestoreJournal(
@@ -28,10 +34,13 @@ export async function saveWithRestoreJournal(
 ) {
   await recoverInterruptedRestore(storage, journalKey, keys);
   const original = await Promise.all(keys.map((key) => storage.getItem(key)));
-  await storage.setItem(journalKey, JSON.stringify(original));
+  const journal = JSON.stringify(original);
+  await storage.setItem(journalKey, journal);
+  await verifyStoredValue(storage, journalKey, journal);
   try {
     await save();
     await storage.removeItem(journalKey);
+    await verifyStoredValue(storage, journalKey, null);
   } catch (error) {
     await recoverInterruptedRestore(storage, journalKey, keys);
     throw error;

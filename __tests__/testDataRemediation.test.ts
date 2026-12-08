@@ -279,10 +279,43 @@ describe("[5] Legitimate client records survive the state migration", () => {
   });
 
   it("preserves a corrupt payload for review instead of erasing it", async () => {
+    await AsyncStorage.setItem("asset_array_clients_quarantine", '["existing"]');
     await AsyncStorage.setItem("asset_array_clients", "not-valid-json{{{");
-    const result = await loadAndMigrateClients();
-    expect(result.clients).toEqual([]);
-    const quarantined = await AsyncStorage.getItem("asset_array_clients_quarantine");
-    expect(quarantined).toContain("not-valid-json{{{");
+    await expect(loadAndMigrateClients()).rejects.toThrow("unreadable");
+    await expect(persistMigratedClients([])).rejects.toThrow("unreadable");
+    expect(await AsyncStorage.getItem("asset_array_clients")).toBe("not-valid-json{{{");
+    expect(await AsyncStorage.getItem("asset_array_clients_quarantine")).toBe('["existing"]');
+  });
+
+  it.each([
+    JSON.stringify([realClient(), null]),
+    JSON.stringify({ schemaVersion: CLIENTS_SCHEMA_VERSION + 1, clients: [realClient()] }),
+  ])("preserves malformed and future-version rosters", async original => {
+    await AsyncStorage.setItem("asset_array_clients", original);
+    await expect(loadAndMigrateClients()).rejects.toThrow();
+    expect(await AsyncStorage.getItem("asset_array_clients")).toBe(original);
+  });
+
+  it("does not overwrite the roster if quarantine hits the browser quota", async () => {
+    const original = JSON.stringify([realClient(), syntheticClient]);
+    await AsyncStorage.setItem("asset_array_clients", original);
+    jest.mocked(AsyncStorage.setItem).mockRejectedValueOnce(new Error("Quota exceeded"));
+    await expect(loadAndMigrateClients()).rejects.toThrow("could not be loaded or migrated");
+    expect(await AsyncStorage.getItem("asset_array_clients")).toBe(original);
+    expect(await AsyncStorage.getItem("asset_array_clients_quarantine")).toBeNull();
+  });
+
+  it("retries an interrupted migration without duplicating verified quarantine", async () => {
+    const original = JSON.stringify([realClient(), syntheticClient]);
+    await AsyncStorage.setItem("asset_array_clients", original);
+    const setItem = jest.mocked(AsyncStorage.setItem).getMockImplementation();
+    if (!setItem) throw new Error("AsyncStorage mock is missing");
+    jest.mocked(AsyncStorage.setItem)
+      .mockImplementationOnce(setItem)
+      .mockResolvedValueOnce(undefined);
+    await expect(loadAndMigrateClients()).rejects.toThrow("did not confirm");
+    expect(await AsyncStorage.getItem("asset_array_clients")).toBe(original);
+    await expect(loadAndMigrateClients()).resolves.toMatchObject({ didMigrate: true });
+    expect(JSON.parse((await AsyncStorage.getItem("asset_array_clients_quarantine"))!)).toEqual([syntheticClient]);
   });
 });

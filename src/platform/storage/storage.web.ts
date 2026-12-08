@@ -2,43 +2,18 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { IStorageService } from "./types";
 
 class WebStorageService implements IStorageService {
-  private memMap = new Map<string, string>();
-
-  private isWindowAvailable(): boolean {
-    return typeof window !== "undefined" && typeof window.localStorage !== "undefined";
-  }
-
   async getItem(key: string): Promise<string | null> {
-    if (!this.isWindowAvailable()) {
-      return this.memMap.get(key) ?? null;
-    }
-    try {
-      return await AsyncStorage.getItem(key);
-    } catch {
-      return this.memMap.get(key) ?? null;
-    }
+    return AsyncStorage.getItem(key);
   }
 
   async setItem(key: string, value: string): Promise<void> {
-    this.memMap.set(key, value);
-    if (this.isWindowAvailable()) {
-      try {
-        await AsyncStorage.setItem(key, value);
-      } catch {
-        // Handled via memory map
-      }
-    }
+    await AsyncStorage.setItem(key, value);
+    if (await AsyncStorage.getItem(key) !== value) throw new Error("Browser storage did not confirm the write.");
   }
 
   async removeItem(key: string): Promise<void> {
-    this.memMap.delete(key);
-    if (this.isWindowAvailable()) {
-      try {
-        await AsyncStorage.removeItem(key);
-      } catch {
-        // Handled via memory map
-      }
-    }
+    await AsyncStorage.removeItem(key);
+    if (await AsyncStorage.getItem(key) !== null) throw new Error("Browser storage did not confirm removal.");
   }
 
   /**

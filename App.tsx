@@ -172,9 +172,9 @@ import {
 } from "./src/types/wealth";
 import {
   CLIENTS_QUARANTINE_KEY,
+  ClientRosterStorageError,
   loadAndMigrateClients,
   persistMigratedClients,
-  resetClientStorage,
 } from "./src/services/clientStorageMigration";
 import { filterSyntheticClients } from "./src/services/syntheticClients";
 
@@ -335,6 +335,8 @@ function AppContent() {
   const [isSyncModalOpen, setIsSyncModalOpen] = useState(false);
   const [aboutSheet, setAboutSheet] = useState<AboutSheet | null>(null);
   const [cacheScope, setCacheScope] = useState(OFFLINE_CACHE_SCOPE);
+  const [rosterSaveError, setRosterSaveError] = useState(false);
+  const [rosterSaveRetry, setRosterSaveRetry] = useState(0);
   const accountGeneration = useRef(0);
   const [authSession, setAuthSession] = useState<AuthSession | null>(null);
   const [authPassword, setAuthPassword] = useState("");
@@ -488,8 +490,7 @@ function AppContent() {
     const nextMode = modes[nextIdx];
     setThemeMode(nextMode);
     setDarkModeEnabled(nextMode !== "light");
-    void storageService.setSecureItem(THEME_MODE_KEY, nextMode);
-    void storageService.setSecureItem(DARK_MODE_KEY, JSON.stringify(nextMode !== "light"));
+    void saveThemePreference(nextMode);
   };
 
   const isCompactPageHeader = windowWidth < 420;
@@ -572,6 +573,7 @@ function AppContent() {
     setSelectedClientId(null);
     setSelectedClientIds([]);
     setClients([]);
+    setRosterSaveError(false);
     setGoals([]);
     setAdvisorMessages([]);
     setVaultDocuments([]);
@@ -666,8 +668,9 @@ function AppContent() {
             if (!verifier) throw new Error("Sign in again to enroll a desk PIN.");
             await loadAccountCache(verifiedScope);
             setDeskPinVerifier(verifier);
-          } catch {
-            await persistAuthSession(null);
+          } catch (error) {
+            if (error instanceof ClientRosterStorageError) setAuthErrorMessage(error.message);
+            await persistAuthSession(null).catch(() => undefined);
             parsedSession = null;
           }
         } else if (!parsedSession) {
@@ -686,7 +689,10 @@ function AppContent() {
           setAuthSession(null);
           setAuthState("Not connected");
         }
-      } catch {
+      } catch (error) {
+        setAuthErrorMessage(error instanceof ClientRosterStorageError
+          ? error.message
+          : "The saved workspace could not be opened. Check browser storage and try signing in again.");
         setDeskPinVerifier(null);
             setClients([]);
         setCloudSettings(emptyCloudSettings);
@@ -721,12 +727,23 @@ function AppContent() {
   // fire after state settles (800ms), avoiding a write per keystroke/tick.
   useEffect(() => {
     if (!isReady || !isUnlocked || isSyncing) return;
+    let current = true;
     const t = setTimeout(() => {
-      void persistClients(clients, cacheScope);
-      void AsyncStorage.setItem(scopedCacheKey(MARKET_MESSAGE_KEY, cacheScope), marketMessage);
+      void persistClients(clients, cacheScope)
+        .then(() => { if (current) setRosterSaveError(false); })
+        .catch(() => { if (current) setRosterSaveError(true); });
+    }, 800);
+    return () => { current = false; clearTimeout(t); };
+  }, [clients, isReady, isUnlocked, cacheScope, isSyncing, rosterSaveRetry]);
+
+  useEffect(() => {
+    if (!isReady || !isUnlocked || isSyncing) return;
+    const t = setTimeout(() => {
+      void AsyncStorage.setItem(scopedCacheKey(MARKET_MESSAGE_KEY, cacheScope), marketMessage)
+        .catch(() => setSyncState("Market message could not be saved on this device."));
     }, 800);
     return () => clearTimeout(t);
-  }, [clients, isReady, isUnlocked, marketMessage, cacheScope, isSyncing]);
+  }, [isReady, isUnlocked, marketMessage, cacheScope, isSyncing]);
 
   useEffect(() => {
     if (!isReady || !isUnlocked || isSyncing) return;
@@ -1730,14 +1747,26 @@ function AppContent() {
     const nextMode: ThemeMode = value ? "dark" : "light";
     setThemeMode(nextMode);
     setDarkModeEnabled(value);
-    await storageService.setSecureItem(THEME_MODE_KEY, nextMode);
-    await persistDarkMode(value);
+    await saveThemePreference(nextMode);
+  }
+
+  async function saveThemePreference(mode: ThemeMode) {
+    try {
+      await storageService.setSecureItem(THEME_MODE_KEY, mode);
+      await persistDarkMode(mode !== "light");
+    } catch {
+      Alert.alert("Theme preference not saved", "Check whether local storage is available, then try again.");
+    }
   }
 
   async function toggleHaptics(value: boolean) {
     setHapticsEnabledState(value);
     setHapticsEnabled(value);
-    await persistHaptics(value);
+    try {
+      await persistHaptics(value);
+    } catch {
+      Alert.alert("Haptics preference not saved", "Check whether local storage is available, then try again.");
+    }
   }
 
   async function saveCloudSettingsAction() {
@@ -1746,7 +1775,12 @@ function AppContent() {
       return;
     }
 
-    await persistCloudSettings(cloudSettings);
+    try {
+      await persistCloudSettings(cloudSettings);
+    } catch {
+      Alert.alert("Cloud settings not saved", "Check whether local storage is available, then try again.");
+      return;
+    }
     setIsSyncModalOpen(false);
     setSyncState(
       cloudSettings.endpoint.trim()
@@ -1904,7 +1938,11 @@ function AppContent() {
     setIsSyncModalOpen(false);
     setAuthState("Not connected");
     setSyncState(endpoint ? "Cloud sync configured" : "Offline only");
-    const persisted = persistAuthSession(null);
+    const persisted = persistAuthSession(null).catch(() => {
+      if (generation === accountGeneration.current) {
+        setAuthErrorMessage("Local storage could not confirm removal of the saved session.");
+      }
+    });
     if (session && endpoint) {
       try {
         await logoutAdvisor({
@@ -2888,6 +2926,16 @@ function AppContent() {
         { backgroundColor: theme.colors.background },
       ]}
     >
+      {rosterSaveError ? (
+        <View style={{ padding: 12, backgroundColor: theme.colors.background }}>
+          <Text accessibilityRole="alert" style={{ color: theme.colors.textPrimary }}>
+            Client changes could not be saved. Keep this page open, check browser storage, and retry.
+          </Text>
+          <Pressable accessibilityRole="button" onPress={() => setRosterSaveRetry(current => current + 1)}>
+            <Text style={{ color: theme.colors.textPrimary, textDecorationLine: "underline" }}>Retry roster save</Text>
+          </Pressable>
+        </View>
+      ) : null}
       <AppShell
         isDesktop={isDesktop}
         theme={theme}
@@ -3302,8 +3350,7 @@ function AppContent() {
             onSetThemeMode={(m) => {
               setThemeMode(m);
               setDarkModeEnabled(m !== "light");
-              void storageService.setSecureItem(THEME_MODE_KEY, m);
-              void storageService.setSecureItem(DARK_MODE_KEY, JSON.stringify(m !== "light"));
+              void saveThemePreference(m);
             }}
             setIsSyncModalOpen={setIsSyncModalOpen}
             syncToCloud={syncToCloud}

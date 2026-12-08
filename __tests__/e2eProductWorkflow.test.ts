@@ -13,6 +13,9 @@ import { calculateSip } from "../src/services/calculators";
 import { buildClient360Snapshot } from "../src/services/advisor/client360";
 import { exportClientPdfReport } from "../src/services/pdfReport";
 import { storageService } from "../src/platform/storage";
+jest.mock("@react-native-async-storage/async-storage", () =>
+  require("@react-native-async-storage/async-storage/jest/async-storage-mock")
+);
 import { Client, Goal } from "../src/types/wealth";
 
 describe("Comprehensive E2E Product Workflow Verification Suite", () => {

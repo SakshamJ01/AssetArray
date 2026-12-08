@@ -1,5 +1,8 @@
 import { getInitialSampleDocuments } from "../src/hooks/useDocumentVault";
 import { storageService } from "../src/platform/storage";
+jest.mock("@react-native-async-storage/async-storage", () =>
+  require("@react-native-async-storage/async-storage/jest/async-storage-mock")
+);
 import { FiduciaryDocument } from "../src/types/wealth";
 
 describe("Document Vault Core Logic & Storage Persistence", () => {

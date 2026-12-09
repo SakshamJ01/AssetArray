@@ -1,4 +1,5 @@
-import { parseStatement, sanitizePii, SAMPLE_STATEMENTS } from "../src/services/statementParser";
+import { parseStatement, sanitizePii } from "../src/services/statementParser";
+import { SAMPLE_STATEMENTS } from "./fixtures/statementFixtures";
 
 describe("Statement Parser & Zero-PII Ingestion Engine", () => {
   it("should parse Zerodha Kite CSV holdings correctly", () => {

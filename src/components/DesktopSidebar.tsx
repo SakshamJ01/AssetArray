@@ -10,6 +10,7 @@ export interface SidebarTabItem {
 
 export interface DesktopSidebarProps {
   theme: AppTheme;
+  compact?: boolean;
   activeTab: string;
   tabs: SidebarTabItem[];
   onChange: (tab: any) => void;
@@ -40,6 +41,7 @@ const TAB_ICONS: Record<string, keyof typeof Ionicons.glyphMap> = {
 
 export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
   theme,
+  compact = false,
   activeTab,
   tabs,
   onChange,
@@ -57,6 +59,27 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
   isPro = true,
   onOpenProModal,
 }) => {
+  if (compact) {
+    return (
+      <View style={[styles.rail, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
+        <Ionicons name="diamond" size={22} color={theme.colors.brand} style={styles.railBrand} />
+        <ScrollView showsVerticalScrollIndicator={false}>
+          {tabs.map(tab => (
+            <Pressable key={tab.key} accessibilityRole="button" accessibilityLabel={tab.label}
+              accessibilityState={{ selected: tab.key === activeTab }} onPress={() => onChange(tab.key)}
+              style={[styles.railButton, tab.key === activeTab && { backgroundColor: theme.colors.surfaceStrong }]}>
+              <Ionicons name={TAB_ICONS[tab.key] || "folder-outline"} size={20}
+                color={tab.key === activeTab ? theme.colors.brand : theme.colors.textSecondary} />
+            </Pressable>
+          ))}
+        </ScrollView>
+        <Pressable accessibilityRole="button" accessibilityLabel="Lock desk" onPress={onLockDesk} style={styles.railButton}>
+          <Ionicons name="lock-closed-outline" size={20} color={theme.colors.textSecondary} />
+        </Pressable>
+      </View>
+    );
+  }
+
   const isDark =
     theme.colors.background === "#030712" ||
     theme.colors.textPrimary === "#ffffff" ||
@@ -273,6 +296,9 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
 };
 
 const styles = StyleSheet.create({
+  rail: { width: 65, padding: 8, borderRightWidth: 1, alignItems: "center", gap: 8 },
+  railBrand: { marginVertical: 10 },
+  railButton: { width: 48, height: 48, alignItems: "center", justifyContent: "center", borderRadius: 9 },
   sidebar: {
     width: 270,
     backgroundColor: "#070D1B",

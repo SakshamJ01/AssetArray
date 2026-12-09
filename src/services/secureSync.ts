@@ -242,6 +242,25 @@ export async function requestPortfolioEventSharing({ endpoint, accessToken, sign
   return { events, reminders, canPublish, canManageReminders };
 }
 
+export type ScheduledMeeting = Pick<import("../types/v4/workflow").MeetingRecord,
+  "meetingId" | "title" | "scheduledAt">;
+
+export async function requestScheduledMeetings({ endpoint, accessToken, signal }: TokenOptions & {
+  signal: AbortSignal;
+}): Promise<ScheduledMeeting[]> {
+  const response = await authorizedFetch(normalizeEndpoint(endpoint) + "/api/v4/meetings?status=SCHEDULED", {
+    method: "GET", signal, redirect: "error",
+  }, accessToken);
+  if (!response.ok) throw new Error(await readErrorMessage(response, "Meetings are unavailable."));
+  const meetings: unknown = await response.json();
+  if (!Array.isArray(meetings) || !meetings.every(row => row &&
+    typeof row.meetingId === "string" && typeof row.title === "string" &&
+    typeof row.scheduledAt === "string" && Number.isFinite(Date.parse(row.scheduledAt)))) {
+    throw new Error("The server returned an invalid meeting list.");
+  }
+  return meetings;
+}
+
 export async function requestAdvisorPortfolioReminders({ endpoint, accessToken, signal, completeTaskId }: TokenOptions & {
   signal: AbortSignal;
   completeTaskId?: string;

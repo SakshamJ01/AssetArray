@@ -1,5 +1,5 @@
 import React, { ReactNode } from "react";
-import { View, StyleSheet } from "react-native";
+import { View, StyleSheet, useWindowDimensions } from "react-native";
 import { StatusBar } from "expo-status-bar";
 import { AppTheme } from "../../theme";
 import { AppTab, Client } from "../../types/wealth";
@@ -23,7 +23,7 @@ export interface AppShellProps {
   dueClientsCount: number;
   isPro: boolean;
   syncStatus: string;
-  marketStatus: "LIVE" | "SIMULATED";
+  marketStatus: "LIVE" | "SIMULATED" | "REFERENCE";
   dataQualityPct: number;
   dataQualityTier?: "PARTIAL" | "STALE" | "COMPLETE" | "MISSING";
   activeCurrency: CurrencyCode;
@@ -77,19 +77,23 @@ export const AppShell: React.FC<AppShellProps> = ({
   contentBottomPadding = 80,
   children,
 }) => {
+  const { width } = useWindowDimensions();
+  const useRail = !isDesktop && width >= 768;
+  const hasSidebar = isDesktop || useRail;
   return (
     <View style={[styles.root, { backgroundColor: theme.colors.background }]}>
       <StatusBar style={darkModeEnabled ? "light" : "dark"} />
       <View
         style={{
           flex: 1,
-          flexDirection: isDesktop ? "row" : "column",
+          flexDirection: hasSidebar ? "row" : "column",
           width: "100%",
           height: "100%",
         }}
       >
-        {isDesktop && (
+        {hasSidebar && (
           <DesktopSidebar
+            compact={useRail}
             activeTab={visibleTabs.some((tab) => tab.key === activeTab) ? activeTab : "Dashboard"}
             advisorName={advisorName}
             dueClientsCount={dueClientsCount}
@@ -132,7 +136,7 @@ export const AppShell: React.FC<AppShellProps> = ({
           </ScreenTransition>
         </View>
       </View>
-      {!isDesktop && (
+      {!hasSidebar && (
         <BottomTabBar
           tabs={mobileTabs}
           activeTab={mobileTabs.some((tab) => tab.key === activeTab) ? activeTab : "Workspace"}

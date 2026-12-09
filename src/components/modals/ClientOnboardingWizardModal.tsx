@@ -20,14 +20,10 @@ import {
   Priority,
   AssetClass,
 } from "../../types/wealth";
-import { parseStatement, SAMPLE_STATEMENTS, ParsedStatementResult } from "../../services/statementParser";
+import { parseStatement, ParsedStatementResult } from "../../services/statementParser";
 import { formatWealthAmount } from "../../services/currency";
 import { triggerSuccessHaptic } from "../../services/haptics";
 import { getClientAvatar } from "../../services/avatars";
-import {
-  subscribeToShowSampleData,
-  getCachedShowSampleDataSetting,
-} from "../../services/sampleDataSettings";
 
 export interface ClientOnboardingWizardModalProps {
   visible: boolean;
@@ -96,7 +92,7 @@ export const ClientOnboardingWizardModal: React.FC<ClientOnboardingWizardModalPr
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   // Step 2: Holdings & Statement Ingestion State
-  const [ingestionMode, setIngestionMode] = useState<"paste" | "sample" | "skip">("paste");
+  const [ingestionMode, setIngestionMode] = useState<"paste" | "skip">("paste");
   const [statementText, setStatementText] = useState("");
   const [parsedResult, setParsedResult] = useState<ParsedStatementResult | null>(null);
 
@@ -106,17 +102,6 @@ export const ClientOnboardingWizardModal: React.FC<ClientOnboardingWizardModalPr
   const [goalTitle, setGoalTitle] = useState("Retirement Corpus");
   const [goalTargetAmount, setGoalTargetAmount] = useState("50000000"); // 5 Cr default
   const [goalYears, setGoalYears] = useState("10");
-  const [showSampleData, setShowSampleData] = useState<boolean>(getCachedShowSampleDataSetting());
-
-  React.useEffect(() => {
-    const unsub = subscribeToShowSampleData((enabled) => {
-      setShowSampleData(enabled);
-      if (!enabled && ingestionMode === "sample") {
-        setIngestionMode("paste");
-      }
-    });
-    return unsub;
-  }, [ingestionMode]);
 
   if (!visible) return null;
 
@@ -130,12 +115,6 @@ export const ClientOnboardingWizardModal: React.FC<ClientOnboardingWizardModalPr
     setParsedResult(res);
   };
 
-  const handleLoadSample = (key: "zerodha" | "camsCas" | "iciciDirect") => {
-    const raw = SAMPLE_STATEMENTS[key];
-    setStatementText(raw);
-    const res = parseStatement(raw);
-    setParsedResult(res);
-  };
 
   const validateStep1 = (): boolean => {
     if (!name.trim()) {
@@ -434,20 +413,6 @@ export const ClientOnboardingWizardModal: React.FC<ClientOnboardingWizardModalPr
                     Paste Statement
                   </Text>
                 </Pressable>
-                {showSampleData && (
-                  <Pressable
-                    onPress={() => {
-                      setIngestionMode("sample");
-                      if (!parsedResult) handleLoadSample("zerodha");
-                    }}
-                    style={[styles.segmentBtn, ingestionMode === "sample" && styles.segmentBtnActive]}
-                  >
-                    <Ionicons name="flash-outline" size={14} color={ingestionMode === "sample" ? "#000" : "#94A3B8"} />
-                    <Text style={[styles.segmentText, ingestionMode === "sample" && styles.segmentTextActive]}>
-                      1-Click Sample
-                    </Text>
-                  </Pressable>
-                )}
                 <Pressable
                   onPress={() => {
                     setIngestionMode("skip");
@@ -484,35 +449,6 @@ export const ClientOnboardingWizardModal: React.FC<ClientOnboardingWizardModalPr
                 </View>
               )}
 
-              {ingestionMode === "sample" && (
-                <View style={{ marginTop: 12 }}>
-                  <Text style={[styles.label, { color: theme.colors.textSecondary }]}>Select an Institutional Demo Portfolio</Text>
-                  <View style={{ flexDirection: isDesktop ? "row" : "column", gap: 10, marginTop: 4 }}>
-                    <Pressable
-                      onPress={() => handleLoadSample("zerodha")}
-                      style={[styles.sampleCard, { backgroundColor: theme.colors.surfaceStrong, borderColor: theme.colors.border }]}
-                    >
-                      <Text style={{ color: theme.colors.textPrimary, fontWeight: "700", fontSize: 13 }}>
-                        🏛️ Equity + Gold BeES (Zerodha)
-                      </Text>
-                      <Text style={{ color: "#94A3B8", fontSize: 11, marginTop: 4 }}>
-                        6 Bluechip holdings (Reliance, TCS, HDFC Bank, Infosys, Gold BeES)
-                      </Text>
-                    </Pressable>
-                    <Pressable
-                      onPress={() => handleLoadSample("camsCas")}
-                      style={[styles.sampleCard, { backgroundColor: theme.colors.surfaceStrong, borderColor: theme.colors.border }]}
-                    >
-                      <Text style={{ color: theme.colors.textPrimary, fontWeight: "700", fontSize: 13 }}>
-                        📈 Mutual Fund CAS (CAMS/KFintech)
-                      </Text>
-                      <Text style={{ color: "#94A3B8", fontSize: 11, marginTop: 4 }}>
-                        5 Institutional schemes (Parag Parikh, Mirae Asset, HDFC Bond, SBI)
-                      </Text>
-                    </Pressable>
-                  </View>
-                </View>
-              )}
 
               {/* Parsed Summary Preview Box */}
               {parsedResult && parsedResult.success ? (
@@ -849,12 +785,6 @@ const styles = StyleSheet.create({
   segmentTextActive: {
     color: "#000",
     fontWeight: "800",
-  },
-  sampleCard: {
-    flex: 1,
-    borderRadius: 8,
-    borderWidth: 1,
-    padding: 12,
   },
   previewBox: {
     borderRadius: 8,

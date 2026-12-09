@@ -30,7 +30,7 @@ export function DocumentVaultModal(props: VaultProps) {
 }
 
 function VaultContent({ onClose, theme, client, clients, scope, canWrite, onSelectClient, onOpenStatementImport, isDesktop }: VaultProps) {
-  const { documents, showingSamples, loading, error, setStored, reload } = useDocumentVault(scope, client?.id);
+  const { documents, loading, error, setStored, reload } = useDocumentVault(scope, client?.id);
   const [openForm, setOpenForm] = useState(false);
   const [file, setFile] = useState<VaultPdfSelection | null>(null);
   const [title, setTitle] = useState("");
@@ -215,13 +215,12 @@ function VaultContent({ onClose, theme, client, clients, scope, canWrite, onSele
                 <>
                   <TextInput accessibilityLabel="Filter documents" placeholder="Filter documents" placeholderTextColor={theme.colors.textSecondary}
                     style={input} value={filter} onChangeText={setFilter} />
-                  {showingSamples ? <Text style={muted}>Sample records have no downloadable file.</Text> : null}
                   {!filtered.length ? <Text style={muted}>No documents found.</Text> : null}
                   {filtered.map(record => (
                     <View key={record.id} style={[styles.record, { borderColor: theme.colors.border }]}>
                       <View style={styles.details}>
                         <Text style={text}>{record.name}</Text>
-                        <Text style={muted}>{showingSamples ? "Sample reference" : record.fileSizeFormatted + " · Stored on this device"}</Text>
+                        <Text style={muted}>{record.fileSizeFormatted + " · Stored on this device"}</Text>
                         {record.notes ? <Text style={muted}>{record.notes}</Text> : null}
                       </View>
                       {filesSupported && record.contentBase64 ? (

@@ -92,7 +92,7 @@ describe("AI Streaming Authenticated Proxy", () => {
         context: { clientName: "Checklist Fund", totalAum: 1200000 },
         onToken: (t) => tokens.push(t),
         onStateChange: (state, msg) => {
-          if (state === "UNAVAILABLE") stateMessage = msg || "";
+          if (state === "STREAMING") stateMessage = msg || "";
         },
         onComplete: () => resolve(),
       });

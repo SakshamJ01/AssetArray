@@ -176,7 +176,7 @@ export const AiWealthCopilot: React.FC<AiWealthCopilotProps> = ({
     {
       id: "m0",
       sender: "ai",
-      text: `Good day. I am your **Asset Array Wealth Copilot**, configured for Swiss Private Banking standards and powered by real-time client ledger verification. Select any client or audit the Entire Practice below. How may I assist your investment committee today?`,
+      text: "Ask on device to summarize recorded portfolio data. Use Send public question for general topics.",
       timestamp: "Just now",
       clientContextId: null,
     },
@@ -311,12 +311,12 @@ export const AiWealthCopilot: React.FC<AiWealthCopilotProps> = ({
       accessToken,
       endpoint,
       onUnauthorized,
-      onStateChange: (state) => {
+      onStateChange: (state, message) => {
         setStreamState(state);
         if (state === "CONNECTING") {
           setStreamStatusText("Connecting…");
         } else if (state === "STREAMING") {
-          setStreamStatusText("Generating…");
+          setStreamStatusText(sendPublic ? "Generating…" : message || "Preparing on-device summary…");
         } else if (state === "RETRYING") {
           setStreamStatusText("Thinking…");
         } else if (state === "UNAVAILABLE") {

@@ -855,9 +855,9 @@ function AppContent() {
             endpoint: cloudSettings.endpoint,
             accessToken,
           });
-          setAiProviderStatus(providers);
+          if (current) setAiProviderStatus(providers);
         } catch {
-          setAiProviderStatus(null);
+          if (current) setAiProviderStatus(null);
         }
       } catch {
         const refreshed = await refreshAccessTokenIfNeeded();
@@ -3563,6 +3563,7 @@ function AppContent() {
 
 
       <AiWealthCopilot
+        providerStatus={aiProviderStatus}
         theme={theme}
         isOpen={isAiCopilotOpen}
         onOpenChange={setIsAiCopilotOpen}

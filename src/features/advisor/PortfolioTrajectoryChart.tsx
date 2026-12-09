@@ -1,17 +1,13 @@
-/**
- * Portfolio Trajectory Chart
- * Renders the desk-level AUM trajectory strictly from genuine recorded
- * valuation history (real point-in-time AUM snapshots aggregated across
- * clients). No fabricated benchmark, no invented alpha/sharpe: the delta is
- * computed from the actual first/last point of the selected period, and an
- * honest empty state is shown until real history accumulates.
- */
-
 import React, { useMemo, useState } from "react";
-import { View, Text, StyleSheet, Pressable } from "react-native";
+import { Platform, Pressable, StyleSheet, Text, View, ViewStyle } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { AppTheme } from "../../theme";
 import { DataPoint } from "../../components/charts/PerformanceChart";
+import { ScreenTransition } from "../../components/ScreenTransition";
+import { formatWealthAmount } from "../../services/currency";
+
+const PERIODS = ["1M", "3M", "YTD", "1Y"] as const;
+export type TrajectoryPeriod = typeof PERIODS[number];
 
 export interface PortfolioTrajectoryChartProps {
   theme: AppTheme;
@@ -19,341 +15,125 @@ export interface PortfolioTrajectoryChartProps {
   dataByPeriod?: Partial<Record<TrajectoryPeriod, DataPoint[]>>;
   onViewAttribution?: () => void;
   formatCurrency?: (value: number) => string;
+  unavailableReason?: string;
 }
 
-export type TrajectoryPeriod = "3M" | "6M" | "1Y" | "YTD";
-
-const PERIODS: TrajectoryPeriod[] = ["3M", "6M", "1Y", "YTD"];
-
-export const PortfolioTrajectoryChart: React.FC<PortfolioTrajectoryChartProps> = ({
-  theme,
-  totalAum,
-  dataByPeriod,
-  onViewAttribution,
-  formatCurrency,
-}) => {
-  const [period, setPeriod] = useState<TrajectoryPeriod>("6M");
-
-  const series = dataByPeriod?.[period] || [];
-  const hasTrajectory = series.length >= 2;
-
-  const { deltaPct, bars } = useMemo(() => {
-    if (series.length < 2) {
-      return { deltaPct: 0, bars: [] as { label: string; height: number }[] };
-    }
-    const first = series[0].value;
-    const last = series[series.length - 1].value;
-    const pct = first > 0 ? ((last - first) / first) * 100 : 0;
-
-    const minVal = Math.min(...series.map((p) => p.value));
-    const maxVal = Math.max(...series.map((p) => p.value));
-    const range = maxVal - minVal || 1;
-
-    const mapped = series.map((p) => ({
-      label: p.date,
-      height: Math.round(((p.value - minVal) / range) * 90) + 10,
-    }));
-    return { deltaPct: pct, bars: mapped };
+export function PortfolioTrajectoryChart({
+  theme, totalAum, dataByPeriod, onViewAttribution, formatCurrency, unavailableReason,
+}: PortfolioTrajectoryChartProps) {
+  const colors = theme.colors;
+  const [period, setPeriod] = useState<TrajectoryPeriod>("3M");
+  const [selectedBar, setSelectedBar] = useState<number | null>(null);
+  const series = dataByPeriod?.[period];
+  const bars = useMemo(() => {
+    if (!series || series.length < 2) return [];
+    const count = Math.min(9, series.length);
+    const points = Array.from({ length: count }, (_, i) =>
+      series[Math.round(i * (series.length - 1) / (count - 1))]
+    );
+    const min = Math.min(...points.map(point => point.value));
+    const range = Math.max(...points.map(point => point.value)) - min;
+    return points.map(point => ({ ...point, height: range ? 14 + 80 * (point.value - min) / range : 60 }));
   }, [series]);
 
-  const isDark =
-    theme.colors.background === "#030712" ||
-    theme.colors.textPrimary === "#ffffff" ||
-    theme.colors.textPrimary === "#FFFFFF";
-
-  const aumLabel =
-    formatCurrency?.(totalAum) ??
-    (totalAum >= 10000000
-      ? `₹${(totalAum / 10000000).toFixed(2)} Cr`
-      : `₹${(totalAum / 100000).toFixed(2)} L`);
-
-  const isPositive = deltaPct >= 0;
+  const first = bars[0];
+  const last = bars[bars.length - 1];
+  const activeIndex = selectedBar ?? bars.length - 1;
+  const active = bars[activeIndex] ?? last;
+  const change = first?.value > 0 ? ((last.value - first.value) / first.value) * 100 : null;
+  const money = formatCurrency ?? ((value: number) => formatWealthAmount(value, "INR", true));
+  const gradient = `linear-gradient(150deg, ${colors.surface}, ${colors.surface} 48%, ${colors.brand}24)`;
+  const heroTint = Platform.OS === "web"
+    ? ({ backgroundImage: gradient } as ViewStyle)
+    : { experimental_backgroundImage: gradient };
 
   return (
-    <View
-      style={[
-        styles.container,
-        {
-          backgroundColor: theme.colors.surface,
-          borderColor: theme.colors.border,
-          borderRadius: theme.radius.card || 14,
-          ...theme.shadows.card,
-        },
-      ]}
-    >
-      {/* Header with Title & Range Switcher */}
-      <View style={styles.headerRow}>
-        <View style={{ flex: 1, minWidth: 0 }}>
-          <View style={styles.titleWithBadge}>
-            <Ionicons name="trending-up" size={16} color={theme.colors.brand} />
-            <Text style={[styles.title, { color: theme.colors.textPrimary }]}>
-              Portfolio Trajectory
-            </Text>
-            {hasTrajectory && (
-              <View
-                style={[
-                  styles.alphaBadge,
-                  {
-                    backgroundColor: isPositive ? theme.colors.successSoft : theme.colors.dangerSoft,
-                    borderColor: isPositive ? theme.colors.success : theme.colors.danger,
-                  },
-                ]}
-              >
-                <Text
-                  style={[
-                    styles.alphaText,
-                    { color: isPositive ? theme.colors.success : theme.colors.danger },
-                  ]}
-                >
-                  {isPositive ? "▲" : "▼"} {Math.abs(deltaPct).toFixed(1)}% {period}
-                </Text>
-              </View>
-            )}
-          </View>
-          <Text style={[styles.subtitle, { color: theme.colors.textMuted }]}>
-            Tracked AUM {aumLabel} · genuine recorded valuation history
+    <View style={[styles.hero, { backgroundColor: colors.surface, borderColor: colors.borderSubtle }, heroTint]}>
+      <View style={styles.header}>
+        <View style={styles.heading}>
+          <Text accessibilityRole="header" style={[styles.title, { color: colors.textPrimary }]}>Portfolio Trajectory</Text>
+          <Text style={[styles.value, { color: colors.textPrimary }]}>
+            {unavailableReason ? "—" : money(totalAum)}
           </Text>
+          <Text style={{ color: colors.textSecondary }}>Tracked portfolio value</Text>
         </View>
-
-        <View
-          style={[
-            styles.periodSelector,
-            { backgroundColor: theme.colors.surfaceMuted, borderColor: theme.colors.border },
-          ]}
-        >
-          {PERIODS.map((p) => (
-            <Pressable
-              key={p}
-              onPress={() => setPeriod(p)}
-              style={[
-                styles.periodBtn,
-                period === p && { backgroundColor: theme.colors.brand },
-              ]}
-            >
-              <Text
-                style={[
-                  styles.periodBtnText,
-                  {
-                    color: period === p ? "#000000" : theme.colors.textSecondary,
-                    fontWeight: period === p ? "800" : "600",
-                  },
-                ]}
+        {!unavailableReason && (
+          <View accessibilityLabel="Chart range" style={[styles.range, { backgroundColor: colors.surfaceMuted, borderColor: colors.borderSubtle }]}>
+            {PERIODS.map(value => (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityState={{ selected: value === period }}
+                key={value}
+                onPress={() => { setSelectedBar(null); setPeriod(value); }}
+                style={[styles.rangeButton, value === period && { backgroundColor: colors.brand }]}
               >
-                {p}
-              </Text>
-            </Pressable>
-          ))}
-        </View>
-      </View>
-
-      {/* Trajectory Visual Bars / Empty State */}
-      <View style={styles.chartArea}>
-        {hasTrajectory ? (
-          <View style={styles.barsContainer}>
-            {bars.map((bar, idx) => (
-              <View key={`${bar.label}-${idx}`} style={styles.barColumn}>
-                <View style={styles.barsPair}>
-                  <View
-                    style={[
-                      styles.bar,
-                      {
-                        height: bar.height,
-                        backgroundColor: theme.colors.brand,
-                      },
-                    ]}
-                  />
-                </View>
-                <Text style={[styles.barLabel, { color: theme.colors.textMuted }]}>
-                  {bar.label}
-                </Text>
-              </View>
+                <Text style={{ color: period === value ? colors.textOnBrand : colors.textSecondary, fontWeight: "700", fontSize: 11 }}>{value}</Text>
+              </Pressable>
             ))}
           </View>
-        ) : (
-          <View style={styles.emptyState}>
-            <Ionicons name="analytics-outline" size={26} color={theme.colors.textMuted} />
-            <Text style={[styles.emptyStateText, { color: theme.colors.textSecondary }]}>
-              No trajectory history recorded yet. As valuation events and Client 360 diagnostics are
-              captured, the real desk AUM curve will appear here.
-            </Text>
-          </View>
         )}
       </View>
-
-      {/* Footer Metrics & Deep-Link */}
-      <View style={[styles.footerRow, { borderTopColor: theme.colors.border }]}>
-        <View style={styles.legendContainer}>
-          <View style={styles.legendItem}>
-            <View style={[styles.legendDot, { backgroundColor: theme.colors.brand }]} />
-            <Text style={[styles.legendText, { color: theme.colors.textPrimary }]}>
-              Desk Aggregate
-              {hasTrajectory ? ` (${isPositive ? "+" : ""}${deltaPct.toFixed(1)}% ${period})` : " · awaiting history"}
+      <ScreenTransition triggerKey={period} distance={0} duration={180} fill={false} style={styles.chart}>
+        {active && !unavailableReason ? (
+          <>
+            <Text accessibilityLiveRegion="polite" style={[styles.readout, { color: colors.textSecondary }]}>
+              {active.date} · {money(active.value)}
             </Text>
-          </View>
-          {hasTrajectory && (
-            <View style={styles.legendItem}>
-              <Text style={[styles.sharpeText, { color: theme.colors.textMuted }]}>
-                Data points: <Text style={{ color: theme.colors.textPrimary, fontWeight: "700" }}>{series.length}</Text>
-              </Text>
+            <View style={styles.bars}>
+              {bars.map((bar, index) => (
+                <Pressable
+                  key={index}
+                  accessibilityRole="button"
+                  accessibilityLabel={`${bar.date}, ${money(bar.value)}`}
+                  accessibilityState={{ selected: index === activeIndex }}
+                  onPress={() => setSelectedBar(index)}
+                  onFocus={() => setSelectedBar(index)}
+                  style={styles.barTarget}
+                >
+                  <View style={[styles.bar, { height: bar.height, backgroundColor: index === activeIndex ? colors.brand : colors.surfaceStrong }]} />
+                </Pressable>
+              ))}
             </View>
-          )}
-        </View>
-
-        {onViewAttribution && (
-          <Pressable onPress={onViewAttribution} style={styles.attributionLink}>
-            <Text style={[styles.attributionLinkText, { color: theme.colors.brand }]}>
-              Factor Attribution →
+            <View style={styles.chartLabels}>
+              <Text style={{ color: colors.textSecondary }}>{first.date}</Text>
+              <Text style={{ color: colors.textSecondary }}>{last.date}</Text>
+            </View>
+            {change !== null && <Text style={{ color: change >= 0 ? colors.success : colors.danger }}>
+              {change >= 0 ? "+" : ""}{change.toFixed(1)}% across recorded snapshots
+            </Text>}
+          </>
+        ) : (
+          <View style={styles.empty}>
+            <Ionicons name="analytics-outline" size={24} color={colors.textSecondary} />
+            <Text style={{ color: colors.textSecondary, flexShrink: 1 }}>
+              {unavailableReason ?? "No recorded valuation history for this range."}
             </Text>
-          </Pressable>
+          </View>
         )}
-      </View>
+      </ScreenTransition>
+      {onViewAttribution && (
+        <Pressable accessibilityRole="button" onPress={onViewAttribution} style={styles.attribution}>
+          <Text style={{ color: colors.brand, fontWeight: "700" }}>View factor attribution</Text>
+        </Pressable>
+      )}
     </View>
   );
-};
+}
 
 const styles = StyleSheet.create({
-  container: {
-    borderWidth: 1,
-    padding: 16,
-    marginBottom: 16,
-  },
-  headerRow: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "flex-start",
-    flexWrap: "wrap",
-    gap: 12,
-    marginBottom: 14,
-  },
-  titleWithBadge: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-    rowGap: 6,
-    columnGap: 8,
-    alignItems: "center",
-  },
-  title: {
-    fontSize: 15,
-    fontWeight: "700",
-    letterSpacing: -0.2,
-    flexShrink: 1,
-    minWidth: 0,
-  },
-  alphaBadge: {
-    paddingHorizontal: 7,
-    paddingVertical: 2,
-    borderRadius: 6,
-    borderWidth: 1,
-  },
-  alphaText: {
-    fontSize: 11,
-    fontWeight: "800",
-  },
-  subtitle: {
-    fontSize: 12,
-    marginTop: 2,
-  },
-  periodSelector: {
-    flexDirection: "row",
-    borderRadius: 8,
-    borderWidth: 1,
-    padding: 2,
-  },
-  periodBtn: {
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 6,
-  },
-  periodBtnText: {
-    fontSize: 11,
-  },
-  chartArea: {
-    height: 120,
-    justifyContent: "flex-end",
-    paddingTop: 10,
-    paddingBottom: 4,
-  },
-  barsContainer: {
-    flexDirection: "row",
-    alignItems: "flex-end",
-    justifyContent: "space-around",
-    height: 100,
-  },
-  barColumn: {
-    alignItems: "center",
-    flex: 1,
-  },
-  barsPair: {
-    flexDirection: "row",
-    alignItems: "flex-end",
-    gap: 4,
-    height: 80,
-  },
-  bar: {
-    width: 10,
-    borderRadius: 3,
-  },
-  barLabel: {
-    fontSize: 10,
-    marginTop: 6,
-    fontWeight: "600",
-  },
-  footerRow: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-    paddingTop: 10,
-    marginTop: 6,
-    borderTopWidth: 1,
-    flexWrap: "wrap",
-    gap: 10,
-  },
-  legendContainer: {
-    flexDirection: "row",
-    alignItems: "center",
-    flexWrap: "wrap",
-    gap: 14,
-    flex: 1,
-    minWidth: 0,
-  },
-  legendItem: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 5,
-  },
-  legendDot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-  },
-  legendText: {
-    fontSize: 11,
-    fontWeight: "600",
-  },
-  sharpeText: {
-    fontSize: 11,
-  },
-  emptyState: {
-    flex: 1,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 10,
-    paddingHorizontal: 16,
-    paddingVertical: 8,
-  },
-  emptyStateText: {
-    fontSize: 11,
-    fontWeight: "600",
-    textAlign: "center",
-    lineHeight: 17,
-    flex: 1,
-  },
-  attributionLink: {
-    paddingVertical: 2,
-  },
-  attributionLinkText: {
-    fontSize: 12,
-    fontWeight: "700",
-  },
+  hero: { flexGrow: 1, borderWidth: 1, borderRadius: 12, padding: 16, gap: 12 },
+  header: { flexDirection: "row", flexWrap: "wrap", alignItems: "flex-start", justifyContent: "space-between", gap: 10 },
+  heading: { flexGrow: 1, flexShrink: 1, gap: 4, minWidth: 165 },
+  title: { fontSize: 15, fontWeight: "700" },
+  value: { fontSize: 29, fontWeight: "800", fontVariant: ["tabular-nums"] },
+  range: { flexDirection: "row", gap: 2, padding: 2, borderRadius: 8, borderWidth: 1 },
+  rangeButton: { minWidth: 41, minHeight: 40, alignItems: "center", justifyContent: "center", borderRadius: 6 },
+  chart: { flexGrow: 1, gap: 6 },
+  readout: { alignSelf: "flex-end", fontVariant: ["tabular-nums"], fontSize: 12 },
+  bars: { height: 96, flexDirection: "row", gap: 4 },
+  barTarget: { flex: 1, alignItems: "center", justifyContent: "flex-end" },
+  bar: { width: "85%", maxWidth: 36, borderTopLeftRadius: 5, borderTopRightRadius: 5 },
+  chartLabels: { flexDirection: "row", justifyContent: "space-between" },
+  empty: { flexDirection: "row", alignItems: "center", gap: 10, minHeight: 72 },
+  attribution: { minHeight: 44, justifyContent: "center", alignSelf: "flex-start" },
 });

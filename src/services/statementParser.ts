@@ -82,52 +82,6 @@ export function sanitizePii(rawText: string): { sanitized: string; redactedPiiCo
 }
 
 /**
- * Standard templates for user demonstration
- */
-export const SAMPLE_STATEMENTS = {
-  zerodha: `Symbol,Instrument,Quantity,Avg Price,LTP,Current Value
-RELIANCE,Reliance Industries Ltd,250,2350.00,2890.50,722625
-TCS,Tata Consultancy Services,120,3200.00,3840.00,460800
-HDFCBANK,HDFC Bank Limited,400,1450.00,1620.00,648000
-INFY,Infosys Ltd,300,1380.00,1750.25,525075
-GOLDBEES,Nippon India ETF Gold BeES,800,48.50,59.20,47360
-ICICIBANK,ICICI Bank Ltd,350,850.00,1090.00,381500`,
-
-  upstox: `Instrument,Quantity,Avg. Price,LTP,Current Value
-TATASTEEL,1000,118.50,154.20,154200
-INFY,150,1420.00,1890.00,283500
-RELIANCE,80,2400.00,2980.00,238400
-HDFCBANK,250,1490.00,1660.00,415000
-GOLDBEES,500,52.00,62.80,31400`,
-
-  iciciDirect: `Stock Name,ISIN,Quantity,Average Cost,Current Market Price,Total Current Value
-BHARTI AIRTEL LTD,INE397D01024,300,950.00,1650.00,495000
-ASIAN PAINTS LTD,INE021A01026,100,2850.00,3120.00,312000
-ITC LTD,INE154A01025,800,390.00,505.00,404000
-HDFC LIFE INSURANCE,INE795G01014,400,580.00,720.00,288000`,
-
-  groww: `Company Name,ISIN,Shares,Avg. Buy Price,Current Market Price,Current Value
-Tata Motors Ltd,INE155A01022,500,620.00,980.00,490000
-Larsen & Toubro Ltd,INE018A01030,150,2800.00,3550.00,532500
-State Bank of India,INE062A01020,800,540.00,810.00,648000
-HDFC AMC,INE127D01025,200,3100.00,4100.00,820000`,
-
-  camsCas: `Scheme Name,Folio No,Units,Purchase NAV,Current NAV,Current Value
-Mirae Asset Large Cap Fund,10293847,12500.50,68.40,94.20,1177547
-Parag Parikh Flexi Cap Fund,99382711,18400.00,45.20,72.60,1335840
-HDFC Corporate Bond Fund,88271920,45000.00,22.10,26.80,1206000
-SBI Small Cap Fund,55192837,8200.00,98.50,142.10,1165220
-Kotak Equity Arbitrage Fund,77281922,30000.00,28.40,32.10,963000`,
-
-  familyOffice: `Asset Class,Security Name,Ticker,Shares,Cost Basis,Market Price,Total Value
-Equities,Apple Inc,AAPL,500,145.00,198.50,99250
-Equities,Microsoft Corp,MSFT,300,280.00,415.00,124500
-Fixed Income,US Treasury 10Y Note,US10Y,100,980.00,995.00,99500
-Commodities,SPDR Gold Shares,GLD,250,175.00,215.00,53750
-Alternatives,Blackstone Private Equity,BXPE,1000,100.00,122.00,122000`,
-};
-
-/**
  * Heuristic to detect asset class based on name/ticker
  */
 function inferAssetClass(name: string, symbol: string, explicitClass?: string): string {

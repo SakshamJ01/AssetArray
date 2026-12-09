@@ -101,8 +101,8 @@ describe("AssetArray V3.3.1 Claims, Governance & Terminology Regression Tests", 
       const accPath = path.resolve(__dirname, "../src/features/advisor/AdvisorCommandCenter.tsx");
       const content = fs.readFileSync(accPath, "utf-8");
 
-      expect(content).toContain("ADVISOR COMMAND CENTER");
-      expect(content).toContain("Daily workflow, governance, analytics and decision support");
+      expect(content).toContain("Adviser Home");
+      expect(content).toContain("Needs Attention");
       expect(content).not.toContain("FIDUCIARY COMMAND CENTER");
       expect(content).not.toContain("Fiduciary OS");
     });

@@ -38,6 +38,17 @@ describe("AI Streaming Proxy & Grounded RAG Client", () => {
     global.fetch = originalFetch;
   });
 
+  it("answers a local greeting without treating it as a provider outage", async () => {
+    const onToken = jest.fn();
+    const onStateChange = jest.fn();
+    await streamAiResponse({ query: "hie", onToken, onStateChange });
+    const reply = onToken.mock.calls.map(([token]) => token).join("");
+    expect(reply).toMatch(/^Hi!/);
+    expect(reply).not.toMatch(/offline|portfolio value/i);
+    expect(global.fetch).not.toHaveBeenCalled();
+    expect(onStateChange.mock.calls.map(([state]) => state)).not.toContain("UNAVAILABLE");
+  });
+
   it("streams tokens asynchronously with typewriter behavior", async () => {
     const tokens: string[] = [];
     let completedModel = "";

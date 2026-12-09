@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   View,
   Text,
@@ -55,6 +55,11 @@ import { generateDailyAdvisorBrief } from "../../services/advisor/dailyBrief";
 import { evaluateDataQuality } from "../../services/advisor/dataQuality";
 import { evaluateSmartAlerts } from "../../services/smartAlerts";
 import { buildConsolidatedTrajectory } from "../../services/portfolioTrajectory";
+import { AnimatedPressable } from "../../components/AnimatedPressable";
+import { useReducedMotion } from "../../components/useReducedMotion";
+import { dateInTimezone } from "../../services/advisor/portfolioReminderQueue";
+import { isSyntheticClient } from "../../services/syntheticClients";
+import type { ScheduledMeeting } from "../../services/secureSync";
 
 export type HorizonPerspective = "TODAY" | "THIS_WEEK" | "THIS_MONTH";
 export type CommandCenterTab = "ACTIONS" | "OPPORTUNITIES" | "ANALYTICS" | "DATA_QUALITY" | "KPIS";
@@ -64,6 +69,8 @@ export interface AdvisorCommandCenterProps {
   goals?: Goal[];
   theme: AppTheme;
   themeMode?: ThemeMode;
+  advisorName?: string;
+  meetingRequest?: (signal: AbortSignal) => Promise<ScheduledMeeting[]>;
   onCycleTheme?: () => void;
   contentBottomPadding?: number;
   onNavigateTab: (tab: any, params?: any) => void;
@@ -84,6 +91,8 @@ export const AdvisorCommandCenter: React.FC<AdvisorCommandCenterProps> = ({
   goals = [],
   theme,
   themeMode,
+  advisorName,
+  meetingRequest,
   onCycleTheme,
   contentBottomPadding = 80,
   onNavigateTab,
@@ -105,14 +114,24 @@ export const AdvisorCommandCenter: React.FC<AdvisorCommandCenterProps> = ({
   const [brief, setBrief] = useState<AdvisorBrief | null>(null);
   const [dataQuality, setDataQuality] = useState<DataQualityReport | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const [scanFailed, setScanFailed] = useState(false);
   const [reminderRefreshKey, setReminderRefreshKey] = useState(0);
+  const [meetings, setMeetings] = useState<ScheduledMeeting[]>([]);
+  const [meetingStatus, setMeetingStatus] = useState<"loading" | "ready" | "error">("loading");
+  const scheduledMeetingRequest = useRef(meetingRequest);
+  const canLoadMeetings = Boolean(meetingRequest) && !isOffline;
+  const scrollRef = useRef<ScrollView>(null);
+  const queueOffset = useRef(0);
   const deviceClientIds = useMemo(() => new Set(clients.map(client => client.id)), [clients]);
 
   const { width: windowWidth } = useWindowDimensions();
+  const reducedMotion = useReducedMotion();
   const compactActions = windowWidth < 560;
+  const splitLayout = windowWidth >= 1120;
   // Modals state
   const [client360Id, setClient360Id] = useState<string | null>(null);
   const [isDecisionModalOpen, setIsDecisionModalOpen] = useState(false);
+  const [decisionClientId, setDecisionClientId] = useState<string | null>(null);
   const [isBriefModalOpen, setIsBriefModalOpen] = useState(false);
   const [isPaletteOpen, setIsPaletteOpen] = useState(false);
   const [isFamilyVaultOpen, setIsFamilyVaultOpen] = useState(false);
@@ -147,6 +166,7 @@ export const AdvisorCommandCenter: React.FC<AdvisorCommandCenterProps> = ({
   // Load and scan on mount or when clients/goals change
   const refreshCommandCenter = async () => {
     setRefreshing(true);
+    setScanFailed(false);
     try {
       const persisted = await loadPersistedActions();
       const smartAlerts = evaluateSmartAlerts(clients);
@@ -173,6 +193,7 @@ export const AdvisorCommandCenter: React.FC<AdvisorCommandCenterProps> = ({
 
       await savePersistedActions(scannedActions);
     } catch (err) {
+      setScanFailed(true);
       console.warn("Error running advisor scan engine:", err);
     } finally {
       setRefreshing(false);
@@ -182,6 +203,32 @@ export const AdvisorCommandCenter: React.FC<AdvisorCommandCenterProps> = ({
   useEffect(() => {
     refreshCommandCenter();
   }, [clients, goals]);
+
+  useEffect(() => {
+    scheduledMeetingRequest.current = meetingRequest;
+  }, [meetingRequest]);
+
+  useEffect(() => {
+    const request = scheduledMeetingRequest.current;
+    if (!canLoadMeetings || !request) return;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => {
+      setMeetingStatus("error");
+      controller.abort();
+    }, 20000);
+    setMeetingStatus("loading");
+    request(controller.signal).then(result => {
+      if (controller.signal.aborted) return;
+      setMeetings(result);
+      setMeetingStatus("ready");
+    }).catch(() => {
+      if (!controller.signal.aborted) setMeetingStatus("error");
+    }).finally(() => clearTimeout(timeout));
+    return () => {
+      clearTimeout(timeout);
+      controller.abort();
+    };
+  }, [canLoadMeetings, reminderRefreshKey]);
 
   // Keyboard shortcut listener for Ctrl+K
   useEffect(() => {
@@ -323,10 +370,21 @@ export const AdvisorCommandCenter: React.FC<AdvisorCommandCenterProps> = ({
 
   // Desk trajectory from genuine recorded AUM snapshots (no fabricated curve)
   const [trajectoryByPeriod, setTrajectoryByPeriod] = useState<Partial<Record<TrajectoryPeriod, DataPoint[]>>>({});
+  const trackedClients = useMemo(() => clients.filter(client => !isSyntheticClient(client)), [clients]);
+  const deskValuation = useMemo(() => {
+    const holdings = trackedClients.flatMap(client => client.portfolio ?? []);
+    if (holdings.some(holding => (holding.currency?.trim().toUpperCase() || "INR") !== "INR")) {
+      return { total: 0, unavailableReason: "Review non-INR holdings in their original currency on the portfolio screen." };
+    }
+    if (holdings.some(holding => !holding.currentValue?.trim() || !Number.isFinite(Number(holding.currentValue)))) {
+      return { total: 0, unavailableReason: "Some holdings are missing recorded valuations." };
+    }
+    return { total: holdings.reduce((sum, holding) => sum + Number(holding.currentValue), 0) };
+  }, [trackedClients]);
 
   useEffect(() => {
     let cancelled = false;
-    const clientIds = clients.map((c) => c.id).filter(Boolean);
+    const clientIds = trackedClients.map((c) => c.id).filter(Boolean);
     if (clientIds.length === 0) {
       setTrajectoryByPeriod({});
       return;
@@ -341,17 +399,103 @@ export const AdvisorCommandCenter: React.FC<AdvisorCommandCenterProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [clients]);
+  }, [trackedClients]);
 
   const todayFormatted = new Date().toLocaleDateString("en-IN", {
     weekday: "long",
     month: "long",
     day: "numeric",
+    timeZone: "Asia/Kolkata",
   });
+  const today = dateInTimezone(new Date(), "Asia/Kolkata");
+  const todaysMeetings = meetings
+    .filter(meeting => dateInTimezone(new Date(meeting.scheduledAt), "Asia/Kolkata") === today)
+    .sort((a, b) => Date.parse(a.scheduledAt) - Date.parse(b.scheduledAt));
+  const priorities = actions.filter(action =>
+    !["DONE", "CANCELLED", "SNOOZED"].includes(action.status)
+  ).sort((a, b) => b.priorityScore - a.priorityScore);
+  const panel = {
+    backgroundColor: theme.colors.surface,
+    borderColor: theme.colors.borderSubtle,
+  };
+  const portfolio = <PortfolioTrajectoryChart
+    theme={theme}
+    totalAum={deskValuation.total}
+    unavailableReason={deskValuation.unavailableReason}
+    dataByPeriod={trajectoryByPeriod}
+    onViewAttribution={() => onNavigateTab("Portfolios", { view: "attribution" })}
+  />;
+  const attention = (
+    <View style={[styles.overviewPanel, panel]}>
+      <Text accessibilityRole="header" style={[styles.panelTitle, { color: theme.colors.textPrimary }]}>Needs Attention</Text>
+      {priorities.slice(0, 3).map((action, index) => (
+        <AnimatedPressable
+          accessibilityRole="button"
+          key={action.id}
+          onPress={() => deviceClientIds.has(action.clientId)
+            ? setClient360Id(action.clientId) : handleExecuteDeepLink(action)}
+          pressScale={0.98}
+          pressTranslateY={0}
+          pressInDuration={90}
+          pressOutDuration={140}
+          style={[styles.priorityRow, {
+            backgroundColor: theme.colors.surfaceMuted,
+            borderColor: index === 0 ? theme.colors.borderStrong : theme.colors.borderSubtle,
+          }]}
+        >
+          <View style={styles.rowCopy}>
+            <Text style={[styles.rowTitle, { color: theme.colors.textPrimary }]}>{action.clientName}</Text>
+            <Text style={{ color: theme.colors.textSecondary }}>{action.title}</Text>
+            {action.dueAt && <Text style={{ color: theme.colors.textSecondary }}>Due {action.dueAt.slice(0, 10)}</Text>}
+          </View>
+          <Ionicons name="chevron-forward" size={18} color={theme.colors.brand} />
+        </AnimatedPressable>
+      ))}
+      {priorities.length === 0 && (
+        <Text accessibilityLiveRegion="polite" style={{ color: theme.colors.textSecondary }}>
+          {scanFailed ? "Could not load adviser actions." : refreshing || !brief ? "Checking for priority actions…" : "No priority actions need your attention."}
+        </Text>
+      )}
+      <Pressable accessibilityRole="button" onPress={() => {
+        setActiveSection("ACTIONS");
+        scrollRef.current?.scrollTo({ y: queueOffset.current, animated: !reducedMotion });
+      }} style={styles.textButton}>
+        <Text style={{ color: theme.colors.brand, fontWeight: "700" }}>View full queue</Text>
+      </Pressable>
+    </View>
+  );
+  const meetingsPanel = (
+    <View style={[styles.overviewPanel, panel]}>
+      <Text accessibilityRole="header" style={[styles.panelTitle, { color: theme.colors.textPrimary }]}>Today’s Meetings</Text>
+      {!canLoadMeetings || meetingStatus !== "ready" || !todaysMeetings.length ? (
+        <Text accessibilityLiveRegion="polite" style={{ color: theme.colors.textSecondary }}>
+          {!canLoadMeetings ? "Connect to your workspace to see scheduled meetings."
+            : meetingStatus === "loading" ? "Loading meetings…"
+            : meetingStatus === "error" ? "Could not load meetings."
+            : "No meetings scheduled for today."}
+        </Text>
+      ) : todaysMeetings.map(meeting => (
+        <View key={meeting.meetingId} style={[styles.priorityRow, { borderColor: theme.colors.borderSubtle }]}>
+          <Text style={[styles.rowTitle, styles.rowCopy, { color: theme.colors.textPrimary }]}>{meeting.title}</Text>
+          <Text style={{ color: theme.colors.textSecondary }}>{new Date(meeting.scheduledAt).toLocaleTimeString("en-IN", {
+            timeZone: "Asia/Kolkata", hour: "numeric", minute: "2-digit",
+          })}</Text>
+        </View>
+      ))}
+      {canLoadMeetings && meetingStatus === "error" && (
+        <Pressable accessibilityRole="button" style={styles.textButton} onPress={() => setReminderRefreshKey(key => key + 1)}>
+          <Text style={{ color: theme.colors.brand }}>Retry</Text>
+        </Pressable>
+      )}
+    </View>
+  );
 
+  const clientDetailOpen = client360Id !== null && deviceClientIds.has(client360Id);
   return (
+    <>
     <ScrollView
-      style={{ flex: 1 }}
+      ref={scrollRef}
+      style={{ flex: 1, display: clientDetailOpen ? "none" : "flex" }}
       contentContainerStyle={[styles.container, { paddingBottom: contentBottomPadding }]}
       showsVerticalScrollIndicator={false}
       refreshControl={
@@ -385,24 +529,19 @@ export const AdvisorCommandCenter: React.FC<AdvisorCommandCenterProps> = ({
         style={[
           styles.executiveHeader,
           compactActions && { padding: 14, marginBottom: 12 },
-          { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
+          { backgroundColor: theme.colors.background, borderColor: theme.colors.borderSubtle },
         ]}
       >
         <View style={styles.headerTopRow}>
           <View style={{ flexGrow: 1, flexShrink: 1, flexBasis: 200, minWidth: 0 }}>
             <Text style={[styles.greetingLabel, { color: theme.colors.brand }]}>
-              ADVISOR COMMAND CENTER
+              AssetArray
             </Text>
             <Text style={[styles.greetingTitle, compactActions && { fontSize: 18 }, { color: theme.colors.textPrimary }]}>
-              Good Morning, Advisor
+              {advisorName ? `Welcome, ${advisorName}` : "Adviser Home"}
             </Text>
-            {!compactActions && (
-              <Text style={[styles.dateText, { color: theme.colors.textMuted }]}>
-                Daily workflow, governance, analytics and decision support
-              </Text>
-            )}
             <Text style={[styles.dateText, { color: theme.colors.textSecondary, marginTop: 2 }]}>
-              {todayFormatted} • {attentionClientsCount} Clients Need Attention
+              {todayFormatted} · {attentionClientsCount} {attentionClientsCount === 1 ? "client needs" : "clients need"} attention
             </Text>
           </View>
 
@@ -417,26 +556,6 @@ export const AdvisorCommandCenter: React.FC<AdvisorCommandCenterProps> = ({
               ...(compactActions ? { flexBasis: "100%", marginTop: 4 } : null),
             }}
           >
-            <Text style={[styles.paletteBtnText, { color: theme.colors.textSecondary }]}>
-              Custodian feeds unavailable
-            </Text>
-
-            {onOpenAiCopilot && (
-              <Pressable
-                onPress={onOpenAiCopilot}
-                style={[
-                  styles.paletteBtn,
-                  compactActions && { paddingHorizontal: 10, paddingVertical: 6 },
-                  { backgroundColor: theme.colors.surfaceMuted, borderColor: theme.colors.brand },
-                ]}
-              >
-                <Ionicons name="sparkles" size={14} color={theme.colors.brand} />
-                <Text style={[styles.paletteBtnText, { color: theme.colors.brand, fontWeight: "700" }]}>
-                  Ask AI
-                </Text>
-              </Pressable>
-            )}
-
             {/* Quick Palette Button */}
             <Pressable
               onPress={() => setIsPaletteOpen(true)}
@@ -481,6 +600,180 @@ export const AdvisorCommandCenter: React.FC<AdvisorCommandCenterProps> = ({
         </View>
       </View>
 
+      <View style={[styles.overview, splitLayout && styles.primaryOverviewSplit]}>
+        <View style={splitLayout ? styles.attentionColumn : undefined}>{attention}</View>
+        <View style={splitLayout ? styles.portfolioColumn : undefined}>{portfolio}</View>
+      </View>
+
+      <View style={[styles.secondaryOverview, splitLayout && styles.overviewSplit]}>
+        <View style={splitLayout ? styles.portfolioColumn : undefined}>{meetingsPanel}</View>
+        {brief && <View style={splitLayout ? styles.attentionColumn : undefined}>
+          <View
+            style={[
+              styles.briefBanner,
+              compactActions && { padding: 10, marginBottom: 10 },
+              {
+                backgroundColor: theme.colors.surface,
+                borderColor: theme.colors.border,
+              },
+            ]}
+          >
+            <View style={styles.briefHeader}>
+              <View style={styles.briefHeaderLeft}>
+                <Ionicons name="sparkles" size={15} color={theme.colors.brand} />
+                <Text style={[styles.briefLabel, { color: theme.colors.brand }]}>
+                  AI Advisor Brief
+                </Text>
+              </View>
+              <Pressable
+                onPress={() => setIsBriefModalOpen(true)}
+                style={[styles.openBriefBtn, { borderColor: theme.colors.brand }]}
+              >
+                <Text style={[styles.openBriefText, { color: theme.colors.brand }]}>
+                  View evidence
+                </Text>
+              </Pressable>
+            </View>
+
+            <Text style={[styles.briefHeadline, compactActions && { fontSize: 13, marginBottom: 2 }, { color: theme.colors.textPrimary }]}>
+              {brief.headline}
+            </Text>
+            <Text
+              numberOfLines={compactActions ? 2 : undefined}
+              style={[styles.briefSummary, compactActions && { fontSize: 11, lineHeight: 15 }, { color: theme.colors.textSecondary }]}
+            >
+              {brief.summary}
+            </Text>
+          </View>
+        </View>}
+      </View>
+      <View onLayout={({ nativeEvent }) => { queueOffset.current = nativeEvent.layout.y; }}>
+        {/* HORIZON PERSPECTIVE & MODULE TABS */}
+        <View style={[styles.subnavBar, compactActions && { marginBottom: 8, gap: 4 }, { borderBottomColor: theme.colors.border }]}>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={[styles.moduleTabs, { flexGrow: 1 }]}
+            style={{ flexGrow: 1, flexShrink: 1, flexBasis: 220, minWidth: 0 }}
+          >
+            {[
+              { key: "ACTIONS", label: "Priority Actions" },
+              { key: "OPPORTUNITIES", label: `Opportunities (${opportunities.length})` },
+              { key: "ANALYTICS", label: "Portfolio Analytics" },
+              { key: "DATA_QUALITY", label: "Data Quality" },
+              { key: "KPIS", label: "Workflow KPIs" },
+            ].map((tab) => {
+              const isActive = activeSection === tab.key;
+              return (
+                <Pressable
+                  key={tab.key}
+                  onPress={() => setActiveSection(tab.key as CommandCenterTab)}
+                  style={[
+                    styles.moduleTabBtn,
+                    compactActions && { paddingVertical: 6, paddingHorizontal: 8 },
+                    isActive && [
+                      styles.moduleTabActive,
+                      { borderBottomColor: theme.colors.brand },
+                    ],
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.moduleTabText,
+                      compactActions && { fontSize: 11 },
+                      {
+                        color: isActive ? theme.colors.textPrimary : theme.colors.textMuted,
+                        fontWeight: isActive ? "800" : "600",
+                      },
+                    ]}
+                  >
+                    {tab.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+
+          {/* Perspective Switcher: hidden on mobile when viewing Actions to prevent duplicate filter rows */}
+          {(!compactActions || activeSection !== "ACTIONS") && (
+            <View
+              style={[
+                styles.horizonSwitcher,
+                { backgroundColor: theme.colors.surfaceMuted, borderColor: theme.colors.border },
+              ]}
+            >
+              {(["TODAY", "THIS_WEEK", "THIS_MONTH"] as HorizonPerspective[]).map((h) => (
+                <Pressable
+                  key={h}
+                  onPress={() => setHorizon(h)}
+                  style={[
+                    styles.horizonBtn,
+                    horizon === h && { backgroundColor: theme.colors.brand },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.horizonBtnText,
+                      {
+                        color: horizon === h ? "#000000" : theme.colors.textSecondary,
+                        fontWeight: horizon === h ? "800" : "600",
+                      },
+                    ]}
+                  >
+                    {h.replace("_", " ")}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+          )}
+        </View>
+
+        {/* ACTIVE MODULE VIEW */}
+        {activeSection === "ACTIONS" && (
+          <PriorityQueue
+            actions={actions}
+            theme={theme}
+            onExecuteDeepLink={handleExecuteDeepLink}
+            onStatusChange={handleStatusChange}
+            onSnooze={handleSnooze}
+            onOpenClient360={(cid) => setClient360Id(cid)}
+            reminderRequest={reminderRequest}
+            reminderRefreshKey={reminderRefreshKey}
+            onOpenReminderClient={onSelectClient}
+            deviceClientIds={deviceClientIds}
+          />
+        )}
+
+        {activeSection === "OPPORTUNITIES" && (
+          <OpportunityCenter
+            opportunities={opportunities}
+            theme={theme}
+            onExecuteOpportunity={(opp) => {
+              if (opp.clientId) onSelectClient(opp.clientId);
+              onNavigateTab(opp.deepLink.tab, opp.deepLink.params);
+            }}
+            onOpenClient360={(cid) => setClient360Id(cid)}
+          />
+        )}
+
+        {activeSection === "ANALYTICS" && portfolio}
+
+        {activeSection === "DATA_QUALITY" && dataQuality && (
+          <DataQualityCenter
+            report={dataQuality}
+            theme={theme}
+            onResolveItem={(item) => {
+              onSelectClient(item.clientId);
+              onNavigateTab("Portfolios");
+            }}
+          />
+        )}
+
+        {activeSection === "KPIS" && (
+          <WorkflowStats kpis={workflowKpis} theme={theme} />
+        )}
+
+      </View>
       {/* 4 FOCUSED EXECUTIVE SUMMARY KPI CARDS (Clear Hierarchy) */}
       <View style={[styles.kpiGrid, compactActions && { gap: 8, marginBottom: 14 }]}>
         {/* Card 1: Clients Needing Attention */}
@@ -615,47 +908,6 @@ export const AdvisorCommandCenter: React.FC<AdvisorCommandCenterProps> = ({
         </Pressable>
       </View>
 
-      {/* AI ADVISOR BRIEF BANNER */}
-      {brief && (
-        <View
-          style={[
-            styles.briefBanner,
-            compactActions && { padding: 10, marginBottom: 10 },
-            {
-              backgroundColor: theme.colors.surface,
-              borderColor: theme.colors.border,
-            },
-          ]}
-        >
-          <View style={styles.briefHeader}>
-            <View style={styles.briefHeaderLeft}>
-              <Ionicons name="sparkles" size={15} color={theme.colors.brand} />
-              <Text style={[styles.briefLabel, { color: theme.colors.brand }]}>
-                AI ADVISOR BRIEF
-              </Text>
-            </View>
-            <Pressable
-              onPress={() => setIsBriefModalOpen(true)}
-              style={[styles.openBriefBtn, { borderColor: theme.colors.brand }]}
-            >
-              <Text style={[styles.openBriefText, { color: theme.colors.brand }]}>
-                Inspect Evidence & Brief →
-              </Text>
-            </Pressable>
-          </View>
-
-          <Text style={[styles.briefHeadline, compactActions && { fontSize: 13, marginBottom: 2 }, { color: theme.colors.textPrimary }]}>
-            "{brief.headline}"
-          </Text>
-          <Text
-            numberOfLines={compactActions ? 2 : undefined}
-            style={[styles.briefSummary, compactActions && { fontSize: 11, lineHeight: 15 }, { color: theme.colors.textSecondary }]}
-          >
-            {brief.summary}
-          </Text>
-        </View>
-      )}
-
       {/* 1-CLICK INTELLIGENCE & CONTINUITY HUB */}
       <IntelligenceHubCard
         onOpenFamilyVault={() => setIsFamilyVaultOpen(true)}
@@ -681,138 +933,6 @@ export const AdvisorCommandCenter: React.FC<AdvisorCommandCenterProps> = ({
         onOpenBroadcast={onBroadcastOutreach}
         colors={theme.colors}
       />
-
-      {/* HORIZON PERSPECTIVE & MODULE TABS */}
-      <View style={[styles.subnavBar, compactActions && { marginBottom: 8, gap: 4 }, { borderBottomColor: theme.colors.border }]}>
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={[styles.moduleTabs, { flexGrow: 1 }]}
-          style={{ flexGrow: 1, flexShrink: 1, flexBasis: 220, minWidth: 0 }}
-        >
-          {[
-            { key: "ACTIONS", label: "Priority Actions" },
-            { key: "OPPORTUNITIES", label: `Opportunities (${opportunities.length})` },
-            { key: "ANALYTICS", label: "Portfolio Analytics" },
-            { key: "DATA_QUALITY", label: "Data Quality" },
-            { key: "KPIS", label: "Workflow KPIs" },
-          ].map((tab) => {
-            const isActive = activeSection === tab.key;
-            return (
-              <Pressable
-                key={tab.key}
-                onPress={() => setActiveSection(tab.key as CommandCenterTab)}
-                style={[
-                  styles.moduleTabBtn,
-                  compactActions && { paddingVertical: 6, paddingHorizontal: 8 },
-                  isActive && [
-                    styles.moduleTabActive,
-                    { borderBottomColor: theme.colors.brand },
-                  ],
-                ]}
-              >
-                <Text
-                  style={[
-                    styles.moduleTabText,
-                    compactActions && { fontSize: 11 },
-                    {
-                      color: isActive ? theme.colors.textPrimary : theme.colors.textMuted,
-                      fontWeight: isActive ? "800" : "600",
-                    },
-                  ]}
-                >
-                  {tab.label}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </ScrollView>
-
-        {/* Perspective Switcher: hidden on mobile when viewing Actions to prevent duplicate filter rows */}
-        {(!compactActions || activeSection !== "ACTIONS") && (
-          <View
-            style={[
-              styles.horizonSwitcher,
-              { backgroundColor: theme.colors.surfaceMuted, borderColor: theme.colors.border },
-            ]}
-          >
-            {(["TODAY", "THIS_WEEK", "THIS_MONTH"] as HorizonPerspective[]).map((h) => (
-              <Pressable
-                key={h}
-                onPress={() => setHorizon(h)}
-                style={[
-                  styles.horizonBtn,
-                  horizon === h && { backgroundColor: theme.colors.brand },
-                ]}
-              >
-                <Text
-                  style={[
-                    styles.horizonBtnText,
-                    {
-                      color: horizon === h ? "#000000" : theme.colors.textSecondary,
-                      fontWeight: horizon === h ? "800" : "600",
-                    },
-                  ]}
-                >
-                  {h.replace("_", " ")}
-                </Text>
-              </Pressable>
-            ))}
-          </View>
-        )}
-      </View>
-
-      {/* ACTIVE MODULE VIEW */}
-      {activeSection === "ACTIONS" && (
-        <PriorityQueue
-          actions={actions}
-          theme={theme}
-          onExecuteDeepLink={handleExecuteDeepLink}
-          onStatusChange={handleStatusChange}
-          onSnooze={handleSnooze}
-          onOpenClient360={(cid) => setClient360Id(cid)}
-          reminderRequest={reminderRequest}
-          reminderRefreshKey={reminderRefreshKey}
-          onOpenReminderClient={onSelectClient}
-          deviceClientIds={deviceClientIds}
-        />
-      )}
-
-      {activeSection === "OPPORTUNITIES" && (
-        <OpportunityCenter
-          opportunities={opportunities}
-          theme={theme}
-          onExecuteOpportunity={(opp) => {
-            if (opp.clientId) onSelectClient(opp.clientId);
-            onNavigateTab(opp.deepLink.tab, opp.deepLink.params);
-          }}
-          onOpenClient360={(cid) => setClient360Id(cid)}
-        />
-      )}
-
-      {activeSection === "ANALYTICS" && (
-        <PortfolioTrajectoryChart
-          theme={theme}
-          totalAum={totalAum}
-          dataByPeriod={trajectoryByPeriod}
-          onViewAttribution={() => onNavigateTab("Portfolios", { view: "attribution" })}
-        />
-      )}
-
-      {activeSection === "DATA_QUALITY" && dataQuality && (
-        <DataQualityCenter
-          report={dataQuality}
-          theme={theme}
-          onResolveItem={(item) => {
-            onSelectClient(item.clientId);
-            onNavigateTab("Portfolios");
-          }}
-        />
-      )}
-
-      {activeSection === "KPIS" && (
-        <WorkflowStats kpis={workflowKpis} theme={theme} />
-      )}
 
       {/* QUICK ACTIONS DOCK */}
       <View
@@ -882,7 +1002,7 @@ export const AdvisorCommandCenter: React.FC<AdvisorCommandCenterProps> = ({
           )}
 
           <Pressable
-            onPress={() => setIsDecisionModalOpen(true)}
+            onPress={() => { setDecisionClientId(null); setIsDecisionModalOpen(true); }}
             style={[styles.dockBtn, { backgroundColor: theme.colors.surfaceMuted }]}
           >
             <Ionicons name="journal-outline" size={16} color={theme.colors.brand} />
@@ -914,31 +1034,10 @@ export const AdvisorCommandCenter: React.FC<AdvisorCommandCenterProps> = ({
       </View>
 
       {/* CONNECTED MODALS */}
-      <Client360Modal
-        visible={Boolean(client360Id)}
-        clientId={client360Id}
-        clients={clients}
-        goals={goals}
-        actions={actions}
-        theme={theme}
-        onClose={() => setClient360Id(null)}
-        onOpenPortfolio={(cid) => {
-          onSelectClient(cid);
-          onNavigateTab("Portfolios");
-        }}
-        onGenerateReport={onGenerateReport}
-        onContactClient={(c) => {
-          onSelectClient(c.id);
-          onNavigateTab("Clients");
-        }}
-        onOpenDecisionJournal={(cid) => {
-          setClient360Id(null);
-          setIsDecisionModalOpen(true);
-        }}
-      />
 
       <DecisionJournalModal
         visible={isDecisionModalOpen}
+        preselectedClientId={decisionClientId}
         clients={clients}
         theme={theme}
         onClose={() => setIsDecisionModalOpen(false)}
@@ -965,7 +1064,7 @@ export const AdvisorCommandCenter: React.FC<AdvisorCommandCenterProps> = ({
         onOpenTaxHarvesting={() => setIsTaxHarvestOpen(true)}
         onOpenGoals={() => onNavigateTab("Tools", { calculator: "Goal Planner" })}
         onOpenAiBrief={() => setIsBriefModalOpen(true)}
-        onOpenDecisionJournal={() => setIsDecisionModalOpen(true)}
+        onOpenDecisionJournal={() => { setDecisionClientId(null); setIsDecisionModalOpen(true); }}
         onOpenDataQuality={() => setActiveSection("DATA_QUALITY")}
         onOpenBroadcast={onBroadcastOutreach}
         onOpenAiCopilot={onOpenAiCopilot}
@@ -1066,13 +1165,61 @@ export const AdvisorCommandCenter: React.FC<AdvisorCommandCenterProps> = ({
         onClose={() => setIsWhatIfOpen(false)}
       />
     </ScrollView>
+    {clientDetailOpen && (
+      <Client360Modal
+        key={client360Id}
+        visible
+        contentBottomPadding={contentBottomPadding}
+        onOpenReview={handleExecuteDeepLink}
+        clientId={client360Id}
+        clients={clients}
+        goals={goals}
+        actions={actions}
+        theme={theme}
+        onClose={() => setClient360Id(null)}
+        onOpenPortfolio={(cid) => {
+          onSelectClient(cid);
+          onNavigateTab("Portfolios");
+        }}
+        onGenerateReport={onGenerateReport}
+        onContactClient={(c) => {
+          onSelectClient(c.id);
+          onNavigateTab("Clients");
+        }}
+        onOpenDecisionJournal={(cid) => {
+          setClient360Id(null);
+          setDecisionClientId(cid);
+          setIsDecisionModalOpen(true);
+        }}
+      />
+
+    )}
+    </>
   );
 };
 
 const styles = StyleSheet.create({
   container: {
     padding: 16,
+    width: "100%",
+    maxWidth: 1360,
+    alignSelf: "center",
   },
+  overview: { gap: 14, marginBottom: 14 },
+  primaryOverviewSplit: { flexDirection: "row-reverse", alignItems: "stretch" },
+  overviewSplit: { flexDirection: "row", alignItems: "stretch" },
+  secondaryOverview: { gap: 14, marginBottom: 18 },
+  portfolioColumn: { flex: 3, minWidth: 0 },
+  attentionColumn: { flex: 2, minWidth: 0 },
+  overviewPanel: { flexGrow: 1, gap: 9, padding: 16, borderWidth: 1, borderRadius: 12 },
+  panelTitle: { fontSize: 19, fontWeight: "700" },
+  priorityRow: {
+    minHeight: 52, flexDirection: "row", alignItems: "center", gap: 10,
+    paddingHorizontal: 12, paddingVertical: 9, borderWidth: 1, borderRadius: 8,
+  },
+  rowCopy: { flex: 1, minWidth: 0, gap: 2 },
+  rowTitle: { fontSize: 14, fontWeight: "700" },
+  textButton: { minHeight: 44, justifyContent: "center", alignSelf: "flex-start" },
   offlineBanner: {
     flexDirection: "row",
     alignItems: "center",
@@ -1088,15 +1235,9 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   executiveHeader: {
-    borderWidth: 1,
-    borderRadius: 12,
-    padding: 20,
-    marginBottom: 16,
-    shadowColor: "#000",
-    shadowOpacity: 0.25,
-    shadowRadius: 16,
-    shadowOffset: { width: 0, height: 6 },
-    elevation: 4,
+    borderBottomWidth: 1,
+    paddingVertical: 12,
+    marginBottom: 12,
   },
   headerTopRow: {
     flexDirection: "row",
@@ -1105,7 +1246,6 @@ const styles = StyleSheet.create({
     columnGap: 16,
     justifyContent: "space-between",
     alignItems: "flex-start",
-    marginBottom: 14,
   },
   greetingLabel: {
     fontSize: 11,
@@ -1115,7 +1255,7 @@ const styles = StyleSheet.create({
     marginBottom: 4,
   },
   greetingTitle: {
-    fontSize: 22,
+    fontSize: 30,
     fontWeight: "800",
     letterSpacing: -0.3,
   },
@@ -1125,6 +1265,7 @@ const styles = StyleSheet.create({
     lineHeight: 18,
   },
   paletteBtn: {
+    minHeight: 44,
     flexDirection: "row",
     alignItems: "center",
     gap: 8,

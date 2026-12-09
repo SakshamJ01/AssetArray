@@ -8,7 +8,7 @@ import { AiTaskType, StreamContextPayload } from "./types";
 export function isConversationalGreeting(text: string): boolean {
   const clean = (text || "").trim().toLowerCase().replace(/[!?.,;]/g, "");
   const greetings = new Set([
-    "hi", "hello", "hey", "hiya", "howdy", "good morning", "good afternoon",
+    "hi", "hie", "hello", "hey", "hiya", "howdy", "good morning", "good afternoon",
     "good evening", "sup", "yo", "test", "who are you", "what can you do", "help",
     "thanks", "thank you", "ok", "okay"
   ]);

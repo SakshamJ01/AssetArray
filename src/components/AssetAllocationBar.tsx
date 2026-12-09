@@ -26,13 +26,7 @@ const CATEGORY_COLORS: Record<string, string> = {
 };
 
 function parseAllocation(raw?: string): AllocationSegment[] {
-  if (!raw || !raw.trim()) {
-    return [
-      { name: "Stocks", percent: 50, color: "#10b981" },
-      { name: "Bonds", percent: 30, color: "#3b82f6" },
-      { name: "Cash", percent: 20, color: "#06b6d4" },
-    ];
-  }
+  if (!raw?.trim()) return [];
 
   // Matches patterns like "Stocks 60%, Bonds 30%" or "Stocks: 60"
   const parts = raw.split(/[,;\n]/).map((p) => p.trim()).filter(Boolean);
@@ -58,14 +52,6 @@ function parseAllocation(raw?: string): AllocationSegment[] {
         segments.push({ name, percent, color });
       }
     }
-  }
-
-  if (segments.length === 0) {
-    return [
-      { name: "Equities", percent: 60, color: "#10b981" },
-      { name: "Fixed Income", percent: 25, color: "#3b82f6" },
-      { name: "Reserves", percent: 15, color: "#06b6d4" },
-    ];
   }
 
   // Normalize to 100%
@@ -96,6 +82,10 @@ export const AssetAllocationBar: React.FC<AssetAllocationBarProps> = ({
       useNativeDriver: false,
     }).start();
   }, [allocationString, animProgress]);
+
+  if (segments.length === 0) {
+    return <Text style={{ color: theme.colors.textSecondary }}>No allocation percentages recorded.</Text>;
+  }
 
   return (
     <View style={styles.container}>

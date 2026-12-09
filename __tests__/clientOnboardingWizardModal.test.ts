@@ -20,7 +20,8 @@ jest.mock("../src/services/haptics", () => ({
 
 import { ClientOnboardingWizardModal } from "../src/components/modals/ClientOnboardingWizardModal";
 import * as ModalsIndex from "../src/components/modals";
-import { parseStatement, SAMPLE_STATEMENTS } from "../src/services/statementParser";
+import { parseStatement } from "../src/services/statementParser";
+import { SAMPLE_STATEMENTS } from "./fixtures/statementFixtures";
 
 describe("ClientOnboardingWizardModal", () => {
   it("should be defined and importable as a React component", () => {

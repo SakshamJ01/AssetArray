@@ -92,7 +92,7 @@ export async function streamAiResponse(options: StreamOptions): Promise<void> {
       accessToken,
       endpoint,
       onUnauthorized,
-    publicProvider: options.publicProvider,
+      publicProvider: options.publicProvider,
     });
   } catch (err: any) {
     onError?.(err);

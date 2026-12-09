@@ -6,6 +6,7 @@
 
 import { TAX_AVAILABILITY, isTaxAnalysis } from "../../../backend/tax/availability";
 import { AiTaskType, StreamContextPayload } from "./types";
+import { isConversationalGreeting } from "./schemas";
 
 export function generateDeterministicSummary(
   arg1: string | AiTaskType,
@@ -36,6 +37,9 @@ export function generateDeterministicSummary(
     context = arg3;
   }
 
+  if (isConversationalGreeting(userQuery)) {
+    return "Hi! I can summarize recorded portfolio data on this device. For a general question, use Send public question.";
+  }
   const parts: string[] = [];
 
   const client = context?.clientName || "Current Mandate";
@@ -78,8 +82,8 @@ export function generateDeterministicSummary(
   }
 
   // 2. Specialized Question Responses Grounded in Context
-  parts.push("⚠️ [AI Service Offline — Verified Local Advisory Summary]");
-  parts.push("AI generation is temporarily unavailable. Verified portfolio records remain accessible below.\n");
+  parts.push("Verified Local Advisory Summary");
+  parts.push("Based on the portfolio records available on this device.\n");
 
   if (lowerQuery.includes("why is this portfolio risky") || lowerQuery.includes("portfolio risk")) {
     parts.push(`Client: ${client}`);
@@ -143,12 +147,9 @@ export function generateDeterministicSummary(
         parts.push(
           `Alerts Requiring Desk Review: ${context.criticalAlertsCount} critical item(s).`
         );
-      } else {
-        parts.push("Desk Status: Zero critical alerts pending.");
+      } else if (context?.criticalAlertsCount === 0) {
+        parts.push("No critical alerts recorded.");
       }
-      parts.push(
-        "System Notice: Live model connection could not be established. Calculations shown are deterministic."
-      );
       break;
   }
 

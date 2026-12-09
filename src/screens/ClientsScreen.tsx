@@ -548,11 +548,11 @@ export const ClientsScreen: React.FC<ClientsScreenProps> = React.memo(({
       ) : null}
 
       {/* Main Dual Column: Roster & Details */}
-      <View style={[styles.dualColumn, isDesktop && { flexDirection: "row", alignItems: "flex-start" }]}>
+      <View style={[styles.dualColumn, { minWidth: 0, width: "100%" }, isDesktop && { flexDirection: "row", alignItems: "flex-start" }]}>
         {/* Left Column: Client List */}
         <View style={isDesktop ? styles.column : { width: "100%" }}>
-          <View style={[styles.panel, { borderRadius: 4, borderWidth: 1 }]}>
-            <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: 10, flexWrap: "wrap", gap: 8 }}>
+          <View style={[styles.panel, { minWidth: 0, borderRadius: 8, borderWidth: 1 }]}>
+            <View style={{ minWidth: 0, marginBottom: 10, gap: 8 }}>
               <View>
                 <Text style={styles.panelTitle}>Client roster</Text>
                 <Text style={[styles.panelSubtitle, { marginBottom: 0 }]}>
@@ -563,10 +563,12 @@ export const ClientsScreen: React.FC<ClientsScreenProps> = React.memo(({
                 <View
                   style={{
                     flexDirection: "row",
+                    width: "100%",
+                    minWidth: 0,
                     alignItems: "center",
                     gap: 6,
                     flexWrap: "wrap",
-                    justifyContent: "flex-end",
+                    justifyContent: "flex-start",
                   }}
                 >
                   <Pressable
@@ -792,7 +794,7 @@ export const ClientsScreen: React.FC<ClientsScreenProps> = React.memo(({
                 <Text style={styles.emptyText}>
                   Add your first client or use the 1-click wizard to ingest holdings and mandate instantly.
                 </Text>
-                <View style={{ flexDirection: "row", gap: 10, marginTop: 14 }}>
+                <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 10, marginTop: 14 }}>
                   {onOpenOnboardingWizard && (
                     <Pressable
                       style={[styles.primaryButton, { backgroundColor: theme.colors.brand, borderRadius: 4, paddingHorizontal: 14 }]}

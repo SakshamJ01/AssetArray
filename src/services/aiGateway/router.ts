@@ -281,7 +281,7 @@ export class AiRouter {
         callbacks.onError?.(new Error("The selected public research provider is unavailable."));
         return;
       }
-      callbacks.onStateChange?.("UNAVAILABLE", "On-device rule-based summary");
+      callbacks.onStateChange?.("STREAMING", "On-device rule-based summary");
       const fallbackText = generateDeterministicSummary(effectiveQuery, taskType, activeContext);
       
       const tokens = fallbackText.split(/(\s+)/);

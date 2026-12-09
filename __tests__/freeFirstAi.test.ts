@@ -109,7 +109,7 @@ describe("Free-First AI Architecture", () => {
       },
       {
         onStateChange: (state, msg) => {
-          if (state === "UNAVAILABLE") stateMessage = msg || "";
+          if (state === "STREAMING") stateMessage = msg || "";
         },
         onToken: (t) => {
           receivedTokens += t;

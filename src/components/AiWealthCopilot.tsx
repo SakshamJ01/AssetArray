@@ -17,6 +17,10 @@ import { AppTheme } from "../theme";
 import { streamAiResponse } from "../services/aiStream";
 import { Client, Goal } from "../types/wealth";
 import { AiContextEngine } from "../services/aiGateway/contextEngine";
+import type { PublicAiProvider } from "../services/aiGateway/types";
+import type { AiProviderState } from "../services/secureSync";
+
+const publicProviders: PublicAiProvider[] = ["openrouter", "gemini", "openai", "anthropic"];
 
 export interface AiChatMessage {
   id: string;
@@ -48,6 +52,7 @@ export interface AiWealthCopilotProps {
   onExportPdf?: (client: Client | null) => void;
   accessToken?: string | null;
   endpoint?: string;
+  providerStatus?: Record<string, AiProviderState> | null;
   onUnauthorized?: () => Promise<string | null>;
   bottomOffset?: number;
   isOpen?: boolean;
@@ -116,6 +121,7 @@ export const AiWealthCopilot: React.FC<AiWealthCopilotProps> = ({
   onExportPdf,
   accessToken,
   endpoint,
+  providerStatus,
   onUnauthorized,
   bottomOffset,
   isOpen: controlledIsOpen,
@@ -170,7 +176,7 @@ export const AiWealthCopilot: React.FC<AiWealthCopilotProps> = ({
     {
       id: "m0",
       sender: "ai",
-      text: `Good day. I am your **Asset Array Wealth Copilot**, configured for Swiss Private Banking standards and powered by real-time client ledger verification. Select any client or audit the Entire Practice below. How may I assist your investment committee today?`,
+      text: "Ask on device to summarize recorded portfolio data. Use Send public question for general topics.",
       timestamp: "Just now",
       clientContextId: null,
     },
@@ -213,10 +219,14 @@ export const AiWealthCopilot: React.FC<AiWealthCopilotProps> = ({
     }
   };
 
+  const publicProvider = publicProviders.find(id => providerStatus?.[id]?.isConfigured);
+  const publicProviderName = publicProvider ? providerStatus?.[publicProvider]?.name : undefined;
+
   const handleSend = (textToSend?: string, sendPublic = false) => {
     let q = (textToSend || inputText).trim();
     if (!q || isLoading) return;
     if (sendPublic) {
+      if (!publicProvider) return;
       try { q = selectPublicQuery(q, true, allClients.map(client => client.name)); }
       catch (error) { setStreamState("UNAVAILABLE"); setStreamStatusText((error as Error).message); return; }
     }
@@ -266,7 +276,7 @@ export const AiWealthCopilot: React.FC<AiWealthCopilotProps> = ({
       rawContextPrompt?: string;
     } = {};
 
-    if (activeClient) {
+    if (!sendPublic && activeClient) {
       const cCtx = AiContextEngine.buildClientContext(activeClient, goals, activeCurrency);
       const rawPrompt = AiContextEngine.formatContextForPrompt(cCtx, null, activeCurrency);
       groundedPayload = {
@@ -276,7 +286,7 @@ export const AiWealthCopilot: React.FC<AiWealthCopilotProps> = ({
         topHoldings: cCtx.holdings.slice(0, 6).map((h) => `${h.ticker || h.name} (${h.weightPct}%)`),
         rawContextPrompt: rawPrompt,
       };
-    } else if (allClients.length > 0) {
+    } else if (!sendPublic && allClients.length > 0) {
       const fCtx = AiContextEngine.buildFirmContext(allClients, unifiedPortfolioAnalytics, goals);
       const rawPrompt = AiContextEngine.formatContextForPrompt(null, fCtx, activeCurrency);
       groundedPayload = {
@@ -297,16 +307,16 @@ export const AiWealthCopilot: React.FC<AiWealthCopilotProps> = ({
       query: q,
       taskType,
       context: sendPublic ? undefined : groundedPayload,
-      publicProvider: sendPublic ? "openrouter" : undefined,
+      publicProvider: sendPublic ? publicProvider : undefined,
       accessToken,
       endpoint,
       onUnauthorized,
-      onStateChange: (state) => {
+      onStateChange: (state, message) => {
         setStreamState(state);
         if (state === "CONNECTING") {
           setStreamStatusText("Connecting…");
         } else if (state === "STREAMING") {
-          setStreamStatusText("Generating…");
+          setStreamStatusText(sendPublic ? "Generating…" : message || "Preparing on-device summary…");
         } else if (state === "RETRYING") {
           setStreamStatusText("Thinking…");
         } else if (state === "UNAVAILABLE") {
@@ -330,7 +340,7 @@ export const AiWealthCopilot: React.FC<AiWealthCopilotProps> = ({
               ? {
                   ...m,
                   isStreaming: false,
-                  modelBadge: `${meta.model} · ${durationSec}s`,
+                  modelBadge: meta.provider === "deterministic-local" ? "On-device summary" : `${meta.model} · ${durationSec}s`,
                   groundedAt: meta.groundedAt,
                 }
               : m
@@ -338,7 +348,7 @@ export const AiWealthCopilot: React.FC<AiWealthCopilotProps> = ({
         );
         setIsLoading(false);
         setStreamState("COMPLETED");
-        setStreamStatusText(`AI Complete · ${meta.model} · ${durationSec}s`);
+        setStreamStatusText(meta.provider === "deterministic-local" ? "On-device summary ready" : `AI Complete · ${meta.model} · ${durationSec}s`);
       },
       onError: (error) => {
         setMessages((prev) =>
@@ -917,10 +927,16 @@ export const AiWealthCopilot: React.FC<AiWealthCopilotProps> = ({
             </ScrollView>
 
             <View style={{ flexDirection: "row", alignItems: "center", gap: 8, padding: 10 }}>
-              <Text style={{ flex: 1, color: theme.colors.textSecondary }}>For public topics, send the question to OpenRouter.</Text>
-              <Pressable accessibilityRole="button" onPress={() => handleSend(undefined, true)} disabled={isLoading || !inputText.trim()}>
-                <Text style={{ color: theme.colors.brand }}>Send public question</Text>
-              </Pressable>
+              <Text style={{ flex: 1, color: theme.colors.textSecondary }}>
+                {publicProviderName ? `For public topics, send the question to ${publicProviderName}.`
+                  : providerStatus ? "No cloud research provider is configured. You can still use the on-device summary."
+                  : "Cloud provider status is unavailable. You can still use the on-device summary."}
+              </Text>
+              {publicProvider && (
+                <Pressable accessibilityRole="button" onPress={() => handleSend(undefined, true)} disabled={isLoading || !inputText.trim()}>
+                  <Text style={{ color: theme.colors.brand }}>Send public question</Text>
+                </Pressable>
+              )}
             </View>
             {/* Input Bar */}
             <View

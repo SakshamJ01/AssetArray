@@ -1,5 +1,4 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { getInitialSampleDocuments } from "../src/hooks/useDocumentVault";
 import { documentVaultKey, listVaultDocuments, removeVaultPdf, saveVaultPdf, vaultPdfBytes } from "../src/services/documentVault";
 
 jest.mock("@react-native-async-storage/async-storage", () =>
@@ -30,14 +29,8 @@ const record = { scope: account, clientId: sharedLocalId, bytes: pdf, name: "Pri
 
 beforeEach(async () => { await AsyncStorage.clear(); });
 
-test("sample references carry no bytes or verification", () => {
-  const documents = getInitialSampleDocuments(sharedLocalId);
-  expect(documents).toHaveLength(2);
-  expect(documents.every(row => row.status === "pending_review" && !row.contentBase64)).toBe(true);
-});
-
 test("vault stores encrypted PDF bytes by account and client, with no legacy borrowing", async () => {
-  await AsyncStorage.setItem("ASSETARRAY_DOCS_" + sharedLocalId, JSON.stringify(getInitialSampleDocuments(sharedLocalId)));
+  await AsyncStorage.setItem("ASSETARRAY_DOCS_" + sharedLocalId, JSON.stringify([{ id: "legacy-test-document", status: "pending_review" }]));
   await expect(listVaultDocuments(account, sharedLocalId)).resolves.toEqual([]);
   const [saved] = await saveVaultPdf(record);
   const key = documentVaultKey(account, sharedLocalId);

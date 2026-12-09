@@ -9,7 +9,7 @@ export interface GlobalStatusBarProps {
   activeTab: string;
   onNavigateTab: (tab: string, params?: any) => void;
   theme: AppTheme;
-  marketStatus?: "LIVE" | "SIMULATED" | "OFFLINE";
+  marketStatus?: "LIVE" | "SIMULATED" | "REFERENCE" | "OFFLINE";
   dataQualityPct?: number;
   dataQualityTier?: "COMPLETE" | "PARTIAL" | "STALE" | "MISSING";
   onClearClient?: () => void;

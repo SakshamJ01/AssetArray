@@ -86,6 +86,7 @@ import {
   changeClientIdentityLink,
   requestPortfolioEventSharing,
   requestAdvisorPortfolioReminders,
+  requestScheduledMeetings,
   requestPortfolioComparison,
   createLegacyBackupClient,
   getAiProviderStatus,
@@ -854,9 +855,9 @@ function AppContent() {
             endpoint: cloudSettings.endpoint,
             accessToken,
           });
-          setAiProviderStatus(providers);
+          if (current) setAiProviderStatus(providers);
         } catch {
-          setAiProviderStatus(null);
+          if (current) setAiProviderStatus(null);
         }
       } catch {
         const refreshed = await refreshAccessTokenIfNeeded();
@@ -3119,7 +3120,7 @@ function AppContent() {
         dueClientsCount={dueClients.length}
         isPro={isPro}
         syncStatus={syncState}
-        marketStatus="SIMULATED"
+        marketStatus="REFERENCE"
         dataQualityPct={dataQualityReport?.overallScore ?? 0}
         dataQualityTier={dataQualityReport?.overallTier ?? "MISSING"}
         activeCurrency={activeCurrency}
@@ -3153,6 +3154,9 @@ function AppContent() {
           goals={goals}
           theme={theme}
           themeMode={themeMode}
+          advisorName={authSession?.user?.username}
+          meetingRequest={authSession ? async (signal) =>
+            requestScheduledMeetings(await identityReviewSession(signal)) : undefined}
           reminderRequest={authSession ? async (signal, completeTaskId) =>
             requestAdvisorPortfolioReminders({ ...await identityReviewSession(signal), completeTaskId }) : undefined}
           onCycleTheme={cycleTheme}
@@ -3559,6 +3563,7 @@ function AppContent() {
 
 
       <AiWealthCopilot
+        providerStatus={aiProviderStatus}
         theme={theme}
         isOpen={isAiCopilotOpen}
         onOpenChange={setIsAiCopilotOpen}

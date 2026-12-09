@@ -6,11 +6,6 @@ import { storageService } from "../platform/storage";
 import { LegacyBackupRecoveryForm } from "../components/LegacyBackupRecoveryForm";
 import { FirmProfile, defaultFirmProfile } from "../types/wealth";
 import { GoogleSignInButton } from "../components/auth/GoogleSignInButton";
-import {
-  getShowSampleDataSetting,
-  setShowSampleDataSetting,
-  subscribeToShowSampleData,
-} from "../services/sampleDataSettings";
 
 export interface SettingsScreenProps {
   theme: AppTheme;
@@ -146,7 +141,6 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
 }) => {
   const [firmProfile, setFirmProfile] = useState<FirmProfile>(defaultFirmProfile);
   const [isFirmProfileSaved, setIsFirmProfileSaved] = useState(false);
-  const [showSampleData, setShowSampleData] = useState<boolean>(true);
   const [backupPassphrase, setBackupPassphrase] = useState("");
   const [googleLinkOpen, setGoogleLinkOpen] = useState(false);
   const [googleLinkPassword, setGoogleLinkPassword] = useState("");
@@ -176,9 +170,6 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   }
 
   useEffect(() => {
-    void getShowSampleDataSetting().then((val) => setShowSampleData(val));
-    const unsub = subscribeToShowSampleData((enabled) => setShowSampleData(enabled));
-    return unsub;
   }, []);
 
   useEffect(() => {
@@ -344,23 +335,6 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
           <Switch
             value={hapticsEnabled}
             onValueChange={(val) => void toggleHaptics(val)}
-            trackColor={{ false: "#334155", true: surfaceTokens.brand }}
-          />
-        </View>
-
-        <View style={localStyles.rowItem}>
-          <View style={{ flex: 1 }}>
-            <Text style={localStyles.rowTitle}>Testing Sample Data & Presets</Text>
-            <Text style={localStyles.rowSubtitle}>
-              Enable pre-loaded sample statements, mock CAS datasets, and sandbox testing chips across the Document Vault and Ingestion desks. Turn off for clean production advisory.
-            </Text>
-          </View>
-          <Switch
-            value={showSampleData}
-            onValueChange={(val) => {
-              setShowSampleData(val);
-              void setShowSampleDataSetting(val);
-            }}
             trackColor={{ false: "#334155", true: surfaceTokens.brand }}
           />
         </View>

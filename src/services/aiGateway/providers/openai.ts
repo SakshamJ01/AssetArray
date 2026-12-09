@@ -110,15 +110,7 @@ export class OpenAIProvider implements AiProvider {
         }
       }
 
-      clearTimeout(timer);
-      callbacks.onStateChange?.("COMPLETED");
-      callbacks.onComplete?.({
-        provider: this.id,
-        model: modelName,
-        durationMs: Date.now() - startTime,
-        groundedAt: new Date().toISOString(),
-        taskType,
-      });
+      throw new Error("Openai backend stream ended without a completion marker.");
     } catch (err: any) {
       clearTimeout(timer);
       callbacks.onStateChange?.("FAILED", err.message);

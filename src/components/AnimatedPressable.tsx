@@ -7,12 +7,15 @@ import {
   StyleProp,
   ViewStyle,
 } from "react-native";
+import { useReducedMotion } from "./useReducedMotion";
 
 type AnimatedPressableProps = PressableProps & {
   androidRippleColor?: string;
   pressOpacity?: number;
   pressScale?: number;
   pressTranslateY?: number;
+  pressInDuration?: number;
+  pressOutDuration?: number;
   style?: StyleProp<ViewStyle>;
 };
 
@@ -25,10 +28,13 @@ export function AnimatedPressable({
   pressOpacity = 0.92,
   pressScale = 0.96,
   pressTranslateY = -1,
+  pressInDuration = 110,
+  pressOutDuration = 180,
   style,
   ...props
 }: AnimatedPressableProps) {
   const progress = useRef(new Animated.Value(0)).current;
+  const reducedMotion = useReducedMotion();
 
   const animatedStyle = useMemo(
     () => ({
@@ -55,9 +61,13 @@ export function AnimatedPressable({
   );
 
   function animateTo(value: 0 | 1) {
+    if (reducedMotion) {
+      progress.setValue(0);
+      return;
+    }
     Animated.timing(progress, {
       toValue: value,
-      duration: value ? 110 : 180,
+      duration: value ? pressInDuration : pressOutDuration,
       easing: value ? Easing.out(Easing.quad) : Easing.out(Easing.cubic),
       useNativeDriver: true,
     }).start();
@@ -75,7 +85,7 @@ export function AnimatedPressable({
         animateTo(0);
         onPressOut?.(event);
       }}
-      style={[style, animatedStyle]}
+      style={[style, !reducedMotion && animatedStyle]}
     />
   );
 }

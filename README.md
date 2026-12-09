@@ -1,42 +1,61 @@
 # AssetArray
 
-AssetArray is an Expo and Node.js workspace for wealth advisers. It brings together client records, portfolio review, adviser tasks, meetings, decisions, and internal reports.
+![AssetArray Private Wealth banner with illustrated portfolio charts and a gold-and-green diamond logo](docs/assetarray-hero.jpg)
+
+AssetArray is a private wealth workspace for advisers who need to review client portfolios, see what needs attention, and document decisions. The hosted app adapts to desktop and phone, with Gold, Ivory, and Terminal themes.
+
+[Open AssetArray](https://asset-array.web.app/) · [Architecture](docs/architecture.md) · [Release verification](docs/release-verification.md)
 
 [![CI Pipeline](https://github.com/SakshamJ01/AssetArray/actions/workflows/ci.yml/badge.svg)](https://github.com/SakshamJ01/AssetArray/actions/workflows/ci.yml)
 
-## Release status
+*The banner is an illustration. The performance and asset values shown are fictional.*
 
-The repair branch is under review in [PR #1](https://github.com/SakshamJ01/AssetArray/pull/1). The verification record identifies the tested revision, environment, and limitations. The hosted staging and production release gates are open. See the [release verification record](docs/release-verification.md) and [repair tracker](docs/assetarray-repair-progress.md).
+## Adviser workflows
 
-| Area | Scope of the repair |
+| Area | What you can do |
 | --- | --- |
-| Adviser workflows | The V4 API stores tasks, meetings, decisions, and internal reports in MongoDB. The release smoke exercise verifies selected audited writes across retries, restarts, and recovery. |
-| Portfolio review | The desktop CSV and TSV importer previews accepted rows and commits reviewed changes to a selected server portfolio. Reviewed client links compare device and server holdings by currency. Device holdings stay local during comparison. |
-| Quotes and AI | Quotes are for reference. The browser requests them through the authenticated backend. Cloud research requires an explicit provider action, and current provider entitlement still needs hosted verification. |
-| Integrations | Account Aggregator, custodian feeds, live broker orders, investor report sharing, and current tax estimates are unavailable in this release contract. Broker simulations use labelled simulated fills. |
-| Local storage and recovery | The desk protects supported local workspace records with account-scoped encryption. Cloud workspace backups use a separate passphrase. PDF vault content is stored on the device. |
+| **Adviser Home** | Review priority actions and scheduled meetings. See portfolio trends when recorded valuation history is available. |
+| **Clients and portfolios** | Maintain client records and holdings, review allocation, and compare device and server totals for linked clients by currency. On desktop, preview CSV or TSV statement imports before committing reviewed rows to a server portfolio. |
+| **Activity and decisions** | Keep track of client follow-ups and review activity, record decisions, and prepare internal reports. |
+| **AI assistance** | Use the copilot for on-device summaries of recorded data. Choose **Send public question** to use a configured cloud provider for a public topic. The separate **AI Research** screen uses Gemini for public research. |
+| **Document vault and recovery** | Keep PDF vault files on the device. Supported local workspace records use account-scoped protection, and cloud backups use a separate passphrase. |
 
-AssetArray provides adviser decision support. Advisers and firms remain responsible for professional decisions and statutory obligations. See the [claims policy](docs/claims-policy.md).
+AssetArray supports adviser decision-making. Firms and advisers remain responsible for suitability, investment decisions, and statutory obligations. Market quotes are for reference. Broker simulations use simulated fills. See the [data provenance notes](docs/data-provenance.md) and [claims policy](docs/claims-policy.md).
 
-## Local development
+## Run locally
+
+Use **Node.js 22** and a local or approved test **MongoDB replica set**.
 
 ```sh
 npm ci
 npm --prefix backend ci
 ```
 
-Use the [backend environment example](backend/.env.example) to configure `backend/.env` with a local or approved test MongoDB replica set, authentication, a test administrator, and the web development origin. Start the backend with `npm --prefix backend start` and the frontend with `npm run web` in separate terminals. Select the local backend URL in the web sign-in form.
+Copy [`backend/.env.example`](backend/.env.example) to `backend/.env`. Set the MongoDB connection, authentication secrets, a test administrator, and the Expo web origin in `CORS_ORIGIN`. Configure provider keys on the backend for the AI or quote features you want to exercise.
 
-## Verification
+Start the backend and frontend in separate terminals.
+
+```sh
+npm --prefix backend start
+```
+
+```sh
+npm run web
+```
+
+Open the URL Expo prints. In the sign-in screen, use **Custom server connection** and enter `http://localhost:4000` if you kept the default backend port.
+
+## Verify a build
 
 ```sh
 npm run typecheck
 npm test
 npm run build:web
+node scripts/check-web-secrets.js
 ```
 
-GitHub CI builds the web and Android JavaScript bundles, scans the web build for credentials, runs Jest, and exercises the release against an isolated MongoDB replica set. Open the matching [CI run](https://github.com/SakshamJ01/AssetArray/actions/workflows/ci.yml) for its commit, test counts, release manifest, and verification evidence. The [staging runbook](docs/assetarray-staging-verification.md) covers the separate hosted checks.
+GitHub CI also bundles Android and runs a backend release smoke test against an isolated MongoDB replica set. The [release verification record](docs/release-verification.md) lists the revisions and environments covered. See the [staging runbook](docs/assetarray-staging-verification.md) for hosted checks.
 
 ## License
 
-[MIT License](LICENSE)
+[MIT](LICENSE)

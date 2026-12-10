@@ -55,10 +55,49 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
   advisorName = "Senior Wealth Advisor",
   advisorRole = "ADVISOR",
   firmName = "Primary Practice",
-  syncStatus = "Vault Synced",
+  syncStatus = "Local Only",
   isPro = true,
   onOpenProModal,
 }) => {
+  const normalizedSync = (syncStatus || "").trim().toLowerCase();
+  const isSyncError =
+    normalizedSync.includes("failed") ||
+    normalizedSync.includes("error") ||
+    normalizedSync.includes("still unavailable");
+  const isLocalOnly =
+    !normalizedSync ||
+    normalizedSync.includes("offline only") ||
+    normalizedSync.includes("not connected") ||
+    normalizedSync === "local" ||
+    normalizedSync === "local only" ||
+    normalizedSync.includes("local roster check") ||
+    normalizedSync.includes("login required");
+  const isCloudSynced =
+    !isSyncError &&
+    !isLocalOnly &&
+    (normalizedSync === "synced" ||
+      normalizedSync === "vault synced" ||
+      normalizedSync.includes("encrypted backup pushed") ||
+      (normalizedSync.includes("backup revision") && normalizedSync.includes("restored")) ||
+      normalizedSync.includes("auth active"));
+
+  const syncPillLabel = isLocalOnly
+    ? "LOCAL ONLY"
+    : isCloudSynced
+      ? syncStatus.toUpperCase()
+      : syncStatus.toUpperCase();
+  const syncDotColor = isSyncError ? "#EF4444" : isCloudSynced ? "#10B981" : "#94A3B8";
+  const syncTextColor = isSyncError ? "#F87171" : isCloudSynced ? "#34D399" : "#94A3B8";
+  const syncPillBg = isSyncError
+    ? "rgba(239, 68, 68, 0.08)"
+    : isCloudSynced
+      ? "rgba(16, 185, 129, 0.08)"
+      : "rgba(148, 163, 184, 0.08)";
+  const syncPillBorder = isSyncError
+    ? "rgba(239, 68, 68, 0.25)"
+    : isCloudSynced
+      ? "rgba(16, 185, 129, 0.25)"
+      : "rgba(148, 163, 184, 0.25)";
   if (compact) {
     return (
       <View style={[styles.rail, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
@@ -107,9 +146,15 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
       </View>
 
       {/* Vault Sync Status Pill */}
-      <View style={styles.syncStatusPill}>
-        <View style={styles.syncDot} />
-        <Text style={styles.syncStatusText}>{syncStatus.toUpperCase()}</Text>
+      <View
+        accessibilityLabel={`Sync status: ${syncPillLabel}`}
+        style={[
+          styles.syncStatusPill,
+          { backgroundColor: syncPillBg, borderColor: syncPillBorder },
+        ]}
+      >
+        <View style={[styles.syncDot, { backgroundColor: syncDotColor }]} />
+        <Text style={[styles.syncStatusText, { color: syncTextColor }]}>{syncPillLabel}</Text>
       </View>
 
       <ScrollView

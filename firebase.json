@@ -23,7 +23,11 @@
           { "key": "X-Content-Type-Options",  "value": "nosniff" },
           { "key": "Referrer-Policy",          "value": "strict-origin-when-cross-origin" },
           { "key": "Permissions-Policy",       "value": "camera=(), microphone=(), geolocation=()" },
-          { "key": "Cache-Control",            "value": "no-cache, no-store, must-revalidate, max-age=0" }
+          { "key": "Cache-Control",            "value": "no-cache, no-store, must-revalidate, max-age=0" },
+          {
+            "key": "Content-Security-Policy-Report-Only",
+            "value": "default-src 'self'; script-src 'self' 'unsafe-inline' https://accounts.google.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com; font-src 'self' data: https://fonts.gstatic.com https://cdn.jsdelivr.net; img-src 'self' data: blob: https:; connect-src 'self' https://assetarray.onrender.com https://api.mfapi.in https://accounts.google.com; frame-src 'self' https://accounts.google.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+          }
         ]
       },
       {

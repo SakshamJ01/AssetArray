@@ -77,6 +77,37 @@ export async function loadCurrencyPreference(): Promise<CurrencyCode> {
   return "INR";
 }
 
+export const INDICATIVE_FX_DISCLOSURE =
+  "Converted using static indicative FX rates; underlying stored INR values remain unchanged.";
+
+export interface CurrencyDisplayMeta {
+  code: CurrencyCode;
+  symbol: string;
+  name: string;
+  fxRateFromUSD: number;
+  isConverted: boolean;
+  isIndicativeFx: boolean;
+  disclosure: string | null;
+}
+
+export function getCurrencyDisplayMeta(
+  currency: CurrencyCode = "INR"
+): CurrencyDisplayMeta {
+  const config = CURRENCY_REGISTRY[currency] || CURRENCY_REGISTRY.INR;
+  const isConverted = config.code !== "INR";
+  return {
+    code: config.code,
+    symbol: config.symbol,
+    name: config.name,
+    fxRateFromUSD: config.fxRateFromUSD,
+    isConverted,
+    isIndicativeFx: isConverted,
+    disclosure: isConverted
+      ? `Indicative static FX (${config.code}): 1 USD = ₹${CURRENCY_REGISTRY.INR.fxRateFromUSD.toFixed(2)}. Stored INR values are unchanged.`
+      : null,
+  };
+}
+
 /**
  * Converts an amount from one currency to another using the FX rate table.
  */
@@ -85,13 +116,17 @@ export function convertCurrency(
   from: CurrencyCode,
   to: CurrencyCode
 ): number {
+  if (!Number.isFinite(amount)) return 0;
   if (from === to) return amount;
-  const fromRate = CURRENCY_REGISTRY[from]?.fxRateFromUSD || 1.0;
-  const toRate = CURRENCY_REGISTRY[to]?.fxRateFromUSD || 1.0;
+  const rawFromRate = CURRENCY_REGISTRY[from]?.fxRateFromUSD;
+  const rawToRate = CURRENCY_REGISTRY[to]?.fxRateFromUSD;
+  const fromRate = Number.isFinite(rawFromRate) && rawFromRate > 0 ? rawFromRate : 1.0;
+  const toRate = Number.isFinite(rawToRate) && rawToRate > 0 ? rawToRate : 1.0;
 
   // Convert to USD base first, then to target currency
   const usdAmount = amount / fromRate;
-  return usdAmount * toRate;
+  const converted = usdAmount * toRate;
+  return Number.isFinite(converted) ? converted : 0;
 }
 
 /**
@@ -103,13 +138,17 @@ export function formatWealthAmount(
   currency: CurrencyCode = "INR",
   compact: boolean = false
 ): string {
+  if (!Number.isFinite(amount)) {
+    return "—";
+  }
+
   const config = CURRENCY_REGISTRY[currency] || CURRENCY_REGISTRY.INR;
   const sym = config.symbol;
   const absAmount = Math.abs(amount);
   const sign = amount < 0 ? "-" : "";
 
   if (compact) {
-    if (currency === "INR") {
+    if (config.code === "INR") {
       if (absAmount >= 10000000) {
         return `${sign}${sym}${(absAmount / 10000000).toFixed(2)} Cr`;
       }
@@ -130,9 +169,16 @@ export function formatWealthAmount(
   }
 
   // Standard comma formatting
-  if (currency === "INR") {
+  if (config.code === "INR") {
     // Indian Comma notation: 1,00,000
-    const parts = absAmount.toFixed(2).split(".");
+    const fixed = absAmount.toFixed(2);
+    if (!fixed.includes(".")) {
+      return `${sign}${sym}${absAmount.toLocaleString("en-IN", {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      })}`;
+    }
+    const parts = fixed.split(".");
     let intPart = parts[0];
     const decPart = parts[1];
 

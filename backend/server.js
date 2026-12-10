@@ -566,9 +566,11 @@ app.get("/api/ready", async (_req, res) => {
     }
   }
   const transactionalWrites = dbReady && dbManager.supportsTransactions;
+  const dbState = isConnecting ? "connecting" : isDbConnected ? "connected" : "unavailable";
   return res.status(transactionalWrites ? 200 : 503).json({
     ready: transactionalWrites, db: dbReady ? "connected" : "unavailable", transactionalWrites,
     authRequired: AUTH_REQUIRED, release,
+    ...(transactionalWrites ? {} : { retryAfterSeconds: 5, dbState }),
   });
 });
 

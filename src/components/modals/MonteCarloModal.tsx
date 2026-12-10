@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   Modal,
   Platform,
@@ -36,10 +36,10 @@ const MonteCarloModalContent: React.FC<MonteCarloModalProps> = ({
   visible,
   onClose,
   theme,
-  initialCapital: defaultInit = 2500000,
-  monthlyContribution: defaultMonthly = 100000,
+  initialCapital: defaultInit = 0,
+  monthlyContribution: defaultMonthly = 0,
   years: defaultYears = 15,
-  targetCorpus: defaultTarget = 100000000, // 10 Cr
+  targetCorpus: defaultTarget = 0,
   clientName = "Client Portfolio",
 }) => {
   const isDark =
@@ -60,6 +60,40 @@ const MonteCarloModalContent: React.FC<MonteCarloModalProps> = ({
   const [adjustInflation, setAdjustInflation] = useState<boolean>(false);
 
   const [chartWidth, setChartWidth] = useState<number>(560);
+
+  useEffect(() => {
+    setInitialCapital(defaultInit);
+  }, [defaultInit]);
+
+  useEffect(() => {
+    setMonthlyContribution(defaultMonthly);
+  }, [defaultMonthly]);
+
+  useEffect(() => {
+    setYears(defaultYears);
+  }, [defaultYears]);
+
+  useEffect(() => {
+    setTargetCorpus(defaultTarget);
+  }, [defaultTarget]);
+
+  useEffect(() => {
+    if (!visible) return;
+    if (Platform.OS !== "web" || typeof window === "undefined" || typeof window.addEventListener !== "function") {
+      return;
+    }
+    const handleKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !event.defaultPrevented) {
+        event.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", handleKey);
+    return () => window.removeEventListener("keydown", handleKey);
+  }, [visible, onClose]);
+
+  const hasSimulationInputs = initialCapital > 0 || monthlyContribution > 0;
+  const hasTargetGoal = targetCorpus > 0;
 
   const simResult: MonteCarloResult = useMemo(() => {
     return runMonteCarloSimulation({
@@ -165,6 +199,8 @@ const MonteCarloModalContent: React.FC<MonteCarloModalProps> = ({
     >
       <View style={styles.backdrop}>
         <View
+          accessibilityViewIsModal={true}
+          accessibilityLabel="Monte Carlo Goal Probability Simulator"
           style={[
             styles.dialog,
             {
@@ -209,11 +245,15 @@ const MonteCarloModalContent: React.FC<MonteCarloModalProps> = ({
                   { color: isDark ? "#94A3B8" : theme.colors.textSecondary },
                 ]}
               >
-                1,000 randomized market paths with stochastic volatility for {clientName}.
+                {hasSimulationInputs
+                  ? `1,000 randomized market paths with stochastic volatility for ${clientName}.`
+                  : "Manual hypothetical simulator — enter starting capital or monthly SIP to model scenarios."}
               </Text>
             </View>
 
             <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Close Monte Carlo Simulator"
               onPress={onClose}
               style={[
                 styles.closeBtn,
@@ -240,6 +280,35 @@ const MonteCarloModalContent: React.FC<MonteCarloModalProps> = ({
             contentContainerStyle={{ padding: 20 }}
             showsVerticalScrollIndicator={false}
           >
+            {defaultInit <= 0 && (
+              <View
+                style={[
+                  styles.advisoryCard,
+                  {
+                    marginBottom: 16,
+                    backgroundColor: isDark
+                      ? "rgba(245, 158, 11, 0.08)"
+                      : "rgba(245, 158, 11, 0.08)",
+                    borderColor: "rgba(245, 158, 11, 0.35)",
+                  },
+                ]}
+              >
+                <Text style={[styles.advisoryHeader, { color: "#F59E0B" }]}>
+                  MANUAL SIMULATION MODE (NO TRACKED CAPITAL LOADED)
+                </Text>
+                <Text
+                  style={[
+                    styles.advisoryBody,
+                    { color: isDark ? "#E2E8F0" : theme.colors.textPrimary },
+                  ]}
+                >
+                  {hasSimulationInputs
+                    ? "Initial portfolio capital is ₹0 on tracked holdings. Results reflect only the hypothetical parameters entered below."
+                    : "No tracked portfolio capital exists yet. Enter a starting capital or monthly SIP below to run a manual hypothetical simulation."}
+                </Text>
+              </View>
+            )}
+
             {/* Probability KPI Banner */}
             <View
               style={[
@@ -248,26 +317,42 @@ const MonteCarloModalContent: React.FC<MonteCarloModalProps> = ({
                   backgroundColor: isDark
                     ? "rgba(11, 19, 38, 0.85)"
                     : "rgba(248, 250, 252, 0.95)",
-                  borderColor: getProbabilityColor(simResult.successProbability),
+                  borderColor:
+                    hasSimulationInputs && hasTargetGoal
+                      ? getProbabilityColor(simResult.successProbability)
+                      : isDark
+                        ? "rgba(255, 255, 255, 0.14)"
+                        : "rgba(15, 23, 42, 0.14)",
                 },
               ]}
             >
-              <View>
+              <View style={{ flex: 1, minWidth: 220 }}>
                 <Text
                   style={[
                     styles.probLabel,
                     { color: isDark ? "#94A3B8" : theme.colors.textSecondary },
                   ]}
                 >
-                  EMPIRICAL PROBABILITY OF REACHING {formatCr(targetCorpus)}
+                  {hasTargetGoal
+                    ? `MODEL PROBABILITY OF REACHING ${formatCr(targetCorpus)}`
+                    : "TARGET GOAL NOT SET"}
                 </Text>
                 <Text
                   style={[
                     styles.probValue,
-                    { color: getProbabilityColor(simResult.successProbability) },
+                    {
+                      color:
+                        hasSimulationInputs && hasTargetGoal
+                          ? getProbabilityColor(simResult.successProbability)
+                          : isDark
+                            ? "#94A3B8"
+                            : theme.colors.textMuted,
+                    },
                   ]}
                 >
-                  {simResult.successProbability.toFixed(1)}%
+                  {hasSimulationInputs && hasTargetGoal
+                    ? `${simResult.successProbability.toFixed(1)}%`
+                    : "—"}
                 </Text>
                 <Text
                   style={[
@@ -275,35 +360,40 @@ const MonteCarloModalContent: React.FC<MonteCarloModalProps> = ({
                     { color: isDark ? "#64748B" : theme.colors.textMuted },
                   ]}
                 >
-                  {simResult.targetMetYear !== null
-                    ? `Estimated median target achievement by Year ${simResult.targetMetYear}`
-                    : `Target not achieved by median run within ${years} years`}
+                  {!hasSimulationInputs
+                    ? "Enter Current Capital or Monthly SIP below to run simulation."
+                    : !hasTargetGoal
+                      ? "Enter a Target Goal (₹) below to evaluate goal probability."
+                      : simResult.targetMetYear !== null
+                        ? `Estimated median target achievement by Year ${simResult.targetMetYear}`
+                        : `Target not achieved by median run within ${years} years`}
                 </Text>
               </View>
 
               <View style={styles.metricTrio}>
                 <View style={styles.miniMetric}>
                   <Text style={styles.miniLabel}>BEAR (10th %)</Text>
-                  <Text style={[styles.miniVal, { color: "#EF4444" }]}>
-                    {formatCr(simResult.p10TerminalWealth)}
+                  <Text style={[styles.miniVal, { color: hasSimulationInputs ? "#EF4444" : "#94A3B8" }]}>
+                    {hasSimulationInputs ? formatCr(simResult.p10TerminalWealth) : "—"}
                   </Text>
                 </View>
                 <View style={styles.miniMetric}>
                   <Text style={styles.miniLabel}>MEDIAN (50th %)</Text>
-                  <Text style={[styles.miniVal, { color: brandColor }]}>
-                    {formatCr(simResult.medianTerminalWealth)}
+                  <Text style={[styles.miniVal, { color: hasSimulationInputs ? brandColor : "#94A3B8" }]}>
+                    {hasSimulationInputs ? formatCr(simResult.medianTerminalWealth) : "—"}
                   </Text>
                 </View>
                 <View style={styles.miniMetric}>
                   <Text style={styles.miniLabel}>BULL (90th %)</Text>
-                  <Text style={[styles.miniVal, { color: "#10B981" }]}>
-                    {formatCr(simResult.p90TerminalWealth)}
+                  <Text style={[styles.miniVal, { color: hasSimulationInputs ? "#10B981" : "#94A3B8" }]}>
+                    {hasSimulationInputs ? formatCr(simResult.p90TerminalWealth) : "—"}
                   </Text>
                 </View>
               </View>
             </View>
 
             {/* Stochastic Fan Chart */}
+            {hasSimulationInputs ? (
             <View
               style={[
                 styles.chartCard,
@@ -441,7 +531,7 @@ const MonteCarloModalContent: React.FC<MonteCarloModalProps> = ({
                   />
 
                   {/* Target Corpus Goal Line */}
-                  {targetY >= paddingTop && targetY <= paddingTop + usableHeight && (
+                  {hasTargetGoal && targetY >= paddingTop && targetY <= paddingTop + usableHeight && (
                     // @ts-ignore
                     <g>
                       {/* @ts-ignore */}
@@ -495,6 +585,7 @@ const MonteCarloModalContent: React.FC<MonteCarloModalProps> = ({
                 </View>
               )}
             </View>
+            ) : null}
 
             {/* Interactive Simulation Controls */}
             <View
@@ -674,7 +765,8 @@ const MonteCarloModalContent: React.FC<MonteCarloModalProps> = ({
               </View>
             </View>
 
-            {/* Fiduciary Advisory Takeaway */}
+            {/* Model Interpretation Takeaway */}
+            {hasSimulationInputs && (
             <View
               style={[
                 styles.advisoryCard,
@@ -689,7 +781,7 @@ const MonteCarloModalContent: React.FC<MonteCarloModalProps> = ({
               ]}
             >
               <Text style={[styles.advisoryHeader, { color: brandColor }]}>
-                WEALTH MANAGEMENT TAKEAWAY
+                MODEL SCENARIO INTERPRETATION
               </Text>
               <Text
                 style={[
@@ -697,9 +789,12 @@ const MonteCarloModalContent: React.FC<MonteCarloModalProps> = ({
                   { color: isDark ? "#F8FAFC" : theme.colors.textPrimary },
                 ]}
               >
-                With an aggregate principal commitment of {formatCr(simResult.totalContributions)}, your client has an empirical {simResult.successProbability.toFixed(1)}% probability of exceeding the {formatCr(targetCorpus)} milestone. In a severe tail-risk bear market (10th percentile), terminal wealth is modeled at {formatCr(simResult.p10TerminalWealth)}.
+                {hasTargetGoal
+                  ? `With an aggregate principal commitment of ${formatCr(simResult.totalContributions)}, this stochastic model shows a ${simResult.successProbability.toFixed(1)}% simulated probability of exceeding ${formatCr(targetCorpus)}. In a 10th-percentile bear scenario, modeled terminal wealth is ${formatCr(simResult.p10TerminalWealth)}.`
+                  : `With an aggregate principal commitment of ${formatCr(simResult.totalContributions)}, modeled median terminal wealth is ${formatCr(simResult.medianTerminalWealth)} (10th-percentile bear scenario: ${formatCr(simResult.p10TerminalWealth)}).`}
               </Text>
             </View>
+            )}
           </ScrollView>
 
           {/* Footer */}

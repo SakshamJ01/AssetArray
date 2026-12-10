@@ -39,17 +39,29 @@ export const HoldingEditorModal: React.FC<HoldingEditorModalProps> = ({
   const [error, setError] = useState("");
   useEffect(() => { if (!visible) setError(""); }, [visible]);
 
+  useEffect(() => {
+    if (Platform.OS !== "web" || typeof window === "undefined") return;
+    if (!visible) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [visible, onClose]);
+
   if (!visible) return null;
 
   return (
-    <Modal visible={visible} transparent animationType={isDesktop ? "fade" : "slide"}>
+    <Modal visible={visible} transparent animationType={isDesktop ? "fade" : "slide"} onRequestClose={onClose}>
       <KeyboardAvoidingView
         behavior={Platform.OS === "ios" ? "padding" : undefined}
         style={{ flex: 1 }}
       >
         <View style={[styles.modalBackdrop, isDesktop && styles.modalBackdropCenter]}>
-          <View style={[styles.modalCard, isDesktop && styles.modalCardCenter, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
-            <Text style={[styles.modalTitle, { color: theme.colors.textPrimary }]}>
+          <View accessibilityViewIsModal style={[styles.modalCard, isDesktop && styles.modalCardCenter, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
+            <Text accessibilityRole="header" style={[styles.modalTitle, { color: theme.colors.textPrimary }]}>
               {portfolioMode === "add" ? "Add portfolio item" : "Edit portfolio item"}
             </Text>
             <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
@@ -139,6 +151,8 @@ export const HoldingEditorModal: React.FC<HoldingEditorModalProps> = ({
             {error ? <Text accessibilityRole="alert" style={{ color: theme.colors.danger }}>{error}</Text> : null}
             <View style={styles.modalActions}>
               <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Cancel holding edit"
                 hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
                 style={styles.modalSecondary}
                 onPress={onClose}

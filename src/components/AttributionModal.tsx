@@ -1,6 +1,7 @@
-import React, { useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   Modal,
+  Platform,
   View,
   Text,
   StyleSheet,
@@ -42,23 +43,41 @@ export const AttributionModal: React.FC<AttributionModalProps> = ({
     STANDARD_BENCHMARKS[selectedBenchmarkKey] ||
     STANDARD_BENCHMARKS.BALANCED_HYBRID;
 
-  const result = calculateAttribution(holdings, benchmark, portfolioName);
+  const result = useMemo(
+    () => calculateAttribution(holdings, benchmark, portfolioName),
+    [holdings, benchmark, portfolioName]
+  );
 
   // Honest empty gate — mirrors the engine's own zero-valuation branch so an
   // asset-free portfolio never renders a fabricated attribution table.
-  const totalVal = holdings.reduce(
-    (sum, h) => sum + (Number(h.currentValue) || 0),
-    0
+  const totalVal = useMemo(
+    () => holdings.reduce((sum, h) => sum + (Number(h.currentValue) || 0), 0),
+    [holdings]
   );
   const hasHoldings = holdings.length > 0 && totalVal > 0;
 
   const isAlphaPositive = result.totalActiveReturn >= 0;
   const alphaColor = isAlphaPositive ? colors.accent : colors.danger;
 
+  useEffect(() => {
+    if (Platform.OS !== "web" || typeof window === "undefined") return;
+    if (!visible) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [visible, onClose]);
+
+  if (!visible) return null;
+
   return (
-    <Modal visible={visible} animationType="slide" transparent>
+    <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
       <View style={[styles.overlay, { backgroundColor: colors.overlay }, isMobile && { padding: 8 }]}>
         <View
+          accessibilityViewIsModal
           style={[
             styles.modalContainer,
             { backgroundColor: colors.surface, borderColor: colors.border },
@@ -68,14 +87,19 @@ export const AttributionModal: React.FC<AttributionModalProps> = ({
           {/* Header */}
           <View style={[styles.header, isMobile && { padding: 14 }]}>
             <View style={{ flex: 1 }}>
-              <Text style={[styles.headerTitle, { color: colors.textPrimary }, isMobile && { fontSize: 16 }]}>
+              <Text accessibilityRole="header" style={[styles.headerTitle, { color: colors.textPrimary }, isMobile && { fontSize: 16 }]}>
                 Performance Attribution
               </Text>
               <Text style={[styles.headerSub, { color: colors.textMuted }]}>
                 Brinson-Fachler Multi-Factor Model • {portfolioName}
               </Text>
             </View>
-            <Pressable onPress={onClose} style={styles.closeBtn}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Close Performance Attribution"
+              onPress={onClose}
+              style={styles.closeBtn}
+            >
               <Ionicons name="close-circle" size={26} color={colors.textMuted} />
             </Pressable>
           </View>

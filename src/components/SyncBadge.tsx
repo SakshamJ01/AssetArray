@@ -9,37 +9,96 @@ interface SyncBadgeProps {
   hasError?: boolean;
 }
 
+export interface SyncBadgePresentation {
+  statusText: "Syncing..." | "Offline" | "Sync Error" | "Synced" | "Local Only";
+  badgeColor: string;
+  iconName: keyof typeof Ionicons.glyphMap;
+}
+
+export function resolveSyncBadgePresentation(
+  isSyncing: boolean,
+  isOnline: boolean,
+  syncState: string = "",
+  hasError: boolean = false
+): SyncBadgePresentation {
+  const normalized = (syncState || "").trim().toLowerCase();
+  const isFailed =
+    hasError ||
+    normalized.includes("failed") ||
+    normalized.includes("error") ||
+    normalized.includes("still unavailable");
+
+  const isLocalOrUnconnected =
+    !normalized ||
+    normalized.includes("offline only") ||
+    normalized.includes("not connected") ||
+    normalized === "local" ||
+    normalized === "local only" ||
+    normalized.includes("local roster check") ||
+    normalized.includes("login required");
+
+  const isConfirmedSynced =
+    !isFailed &&
+    !isLocalOrUnconnected &&
+    (normalized === "synced" ||
+      normalized === "vault synced" ||
+      normalized.includes("encrypted backup pushed") ||
+      (normalized.includes("backup revision") && normalized.includes("restored")) ||
+      normalized.includes("auth active"));
+
+  if (isSyncing) {
+    return {
+      statusText: "Syncing...",
+      badgeColor: "#3b82f6",
+      iconName: "sync",
+    };
+  }
+  if (!isOnline) {
+    return {
+      statusText: "Offline",
+      badgeColor: "#f0b44d",
+      iconName: "cloud-offline",
+    };
+  }
+  if (isFailed) {
+    return {
+      statusText: "Sync Error",
+      badgeColor: "#ef4444",
+      iconName: "alert-circle",
+    };
+  }
+  if (isConfirmedSynced) {
+    return {
+      statusText: "Synced",
+      badgeColor: "#11c49b",
+      iconName: "cloud-done",
+    };
+  }
+  return {
+    statusText: "Local Only",
+    badgeColor: "#94a3b8",
+    iconName: "laptop-outline",
+  };
+}
+
 export const SyncBadge: React.FC<SyncBadgeProps> = ({
   isSyncing = false,
   syncState = "",
   hasError = false,
 }) => {
   const { isOnline } = useNetworkStatus();
-
-  let badgeColor = "#11c49b"; // Accent green
-  let statusText = "Synced";
-  let iconName: keyof typeof Ionicons.glyphMap = "cloud-done";
-
-  const isFailed =
-    hasError ||
-    (Boolean(syncState) &&
-      (syncState.toLowerCase().includes("failed") || syncState.toLowerCase().includes("error")));
-
-  if (isSyncing) {
-    badgeColor = "#3b82f6"; // Brand blue
-    statusText = "Syncing...";
-  } else if (!isOnline) {
-    badgeColor = "#f0b44d"; // Warning yellow
-    statusText = "Offline";
-    iconName = "cloud-offline";
-  } else if (isFailed) {
-    badgeColor = "#ef4444"; // Danger red
-    statusText = "Sync Error";
-    iconName = "alert-circle";
-  }
+  const { badgeColor, statusText, iconName } = resolveSyncBadgePresentation(
+    isSyncing,
+    isOnline,
+    syncState,
+    hasError
+  );
 
   return (
-    <View style={[styles.container, { borderColor: badgeColor }]}>
+    <View
+      accessibilityLabel={`Sync status: ${statusText}`}
+      style={[styles.container, { borderColor: badgeColor }]}
+    >
       {isSyncing ? (
         <ActivityIndicator size="small" color={badgeColor} style={styles.spinner} />
       ) : (

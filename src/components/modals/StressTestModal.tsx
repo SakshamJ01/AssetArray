@@ -1,7 +1,8 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   Alert,
   Modal,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -67,6 +68,18 @@ const StressTestModalContent: React.FC<StressTestModalProps> = ({
     }
   };
 
+  useEffect(() => {
+    if (Platform.OS !== "web" || typeof window === "undefined") return;
+    if (!visible) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [visible, onClose]);
+
   return (
     <Modal
       visible={visible}
@@ -75,19 +88,24 @@ const StressTestModalContent: React.FC<StressTestModalProps> = ({
       onRequestClose={onClose}
     >
       <View style={[styles.backdrop, isMobile && { padding: 8 }]}>
-        <View style={[styles.dialog, isMobile && { maxWidth: "100%", maxHeight: "96%", borderRadius: 8 }]}>
+        <View accessibilityViewIsModal style={[styles.dialog, isMobile && { maxWidth: "100%", maxHeight: "96%", borderRadius: 8 }]}>
           {/* Header */}
           <View style={[styles.header, isMobile && { padding: 14 }]}>
             <View style={{ flex: 1 }}>
               <View style={styles.tagBadge}>
                 <Text style={styles.tagText}>RISK ARCHITECTURE</Text>
               </View>
-              <Text style={[styles.title, isMobile && { fontSize: 16 }]}>Macro Stress-Testing Crisis Simulator</Text>
+              <Text accessibilityRole="header" style={[styles.title, isMobile && { fontSize: 16 }]}>Macro Stress-Testing Crisis Simulator</Text>
               <Text style={styles.subtitle}>
                 Simulate portfolio resilience under extreme macro stress events for {clientName}.
               </Text>
             </View>
-            <Pressable onPress={onClose} style={styles.closeBtn}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Close Stress Test Simulator"
+              onPress={onClose}
+              style={styles.closeBtn}
+            >
               <Text style={styles.closeBtnText}>✕</Text>
             </Pressable>
           </View>
@@ -212,12 +230,16 @@ const StressTestModalContent: React.FC<StressTestModalProps> = ({
           {/* Footer */}
           <View style={[styles.footer, isMobile && { padding: 12 }]}>
             <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Export Crisis Audit and Close"
               style={[styles.doneBtn, isMobile && { width: "100%", alignItems: "center" }]}
               onPress={() => {
-                Alert.alert(
-                  "Stress Test Documented",
-                  `Stress test for ${selectedScenario.name} saved with resilience rating: ${result.resilienceRating}.`
-                );
+                if (Platform.OS !== "web") {
+                  Alert.alert(
+                    "Stress Test Documented",
+                    `Stress test for ${selectedScenario.name} saved with resilience rating: ${result.resilienceRating}.`
+                  );
+                }
                 onClose();
               }}
             >

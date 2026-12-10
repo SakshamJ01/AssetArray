@@ -1,12 +1,32 @@
 /**
  * Institutional Ollama Local AI Provider
  * Zero-cost, zero-PII local inference for desktop/local development.
- * Connects via backend streaming proxy or direct local Ollama daemon (localhost:11434).
+ * Connects via backend streaming proxy or direct local Ollama daemon (localhost:11434)
+ * strictly on loopback / native runtimes (disabled on non-loopback browser origins).
  */
 
 import { AiProvider, AiStreamCallbacks, AiTaskType, ProviderStatus, StreamContextPayload } from "../types";
 import { buildTaskPrompt } from "../schemas";
 import { fetchBackendStream } from "./backendStream";
+
+function isLoopbackHost(hostname: string): boolean {
+  const normalized = hostname.trim().toLowerCase();
+  return (
+    normalized === "localhost" ||
+    normalized === "127.0.0.1" ||
+    normalized === "[::1]" ||
+    normalized === "::1"
+  );
+}
+
+function isLoopbackUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.protocol === "http:" && isLoopbackHost(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
 
 export class OllamaProvider implements AiProvider {
   readonly id = "ollama";
@@ -14,29 +34,91 @@ export class OllamaProvider implements AiProvider {
   private backendUrl: string;
   private localBaseUrl: string;
   private defaultModel: string;
+  private backendConfigured: boolean | null = null;
+  private localReachable: boolean | null = null;
 
   constructor(backendUrl?: string, localBaseUrl?: string, defaultModel?: string) {
     const env = typeof process !== "undefined" ? process.env : undefined;
     this.backendUrl =
-      backendUrl ||
-      (env && env.EXPO_PUBLIC_API_URL) ||
-      "https://assetarray.onrender.com";
+      backendUrl !== undefined
+        ? backendUrl
+        : (env && env.EXPO_PUBLIC_API_URL) || "https://assetarray.onrender.com";
     this.localBaseUrl =
-      localBaseUrl ||
-      (env && (env.OLLAMA_BASE_URL || env.EXPO_PUBLIC_OLLAMA_URL)) ||
-      "http://localhost:11434";
+      localBaseUrl !== undefined
+        ? localBaseUrl
+        : (env && (env.OLLAMA_BASE_URL || env.EXPO_PUBLIC_OLLAMA_URL)) || "http://localhost:11434";
     this.defaultModel =
       defaultModel ||
       (env && (env.OLLAMA_MODEL || env.EXPO_PUBLIC_OLLAMA_MODEL)) ||
       "llama3.2";
   }
 
+  public canUseDirectLocal(): boolean {
+    if (!this.localBaseUrl || !isLoopbackUrl(this.localBaseUrl)) {
+      return false;
+    }
+    if (typeof window !== "undefined" && window.location) {
+      const hostname = typeof window.location.hostname === "string" ? window.location.hostname : "";
+      if (hostname && !isLoopbackHost(hostname)) {
+        return false;
+      }
+      if (window.location.protocol === "https:" && (!hostname || !isLoopbackHost(hostname))) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  public setBackendConfigured(configured: boolean | null): void {
+    this.backendConfigured = configured;
+  }
+
+  public async probeAvailability(timeoutMs = 1500): Promise<ProviderStatus> {
+    if (!this.canUseDirectLocal()) {
+      this.localReachable = false;
+      return this.getStatus();
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch(`${this.localBaseUrl}/api/tags`, {
+        method: "GET",
+        signal: controller.signal,
+      });
+      this.localReachable = res.ok;
+    } catch {
+      this.localReachable = false;
+    } finally {
+      clearTimeout(timer);
+    }
+    return this.getStatus();
+  }
+
   public getStatus(): ProviderStatus {
-    return "AVAILABLE";
+    if (this.backendConfigured === true) {
+      return "AVAILABLE";
+    }
+    if (!this.canUseDirectLocal()) {
+      return "NOT_CONFIGURED";
+    }
+    if (this.localReachable === false) {
+      return "NOT_CONFIGURED";
+    }
+    if (this.localReachable === true) {
+      return "AVAILABLE";
+    }
+    if (typeof window !== "undefined" && Boolean(window.location)) {
+      return "CONFIGURED";
+    }
+    if (this.backendUrl || this.canUseDirectLocal()) {
+      return "AVAILABLE";
+    }
+    return "NOT_CONFIGURED";
   }
 
   public isConfigured(): boolean {
-    return true; // Local Ollama is always considered configured as zero-cost local tier
+    const status = this.getStatus();
+    return status === "AVAILABLE" || status === "CONFIGURED";
   }
 
   private resolvedModel?: string;
@@ -49,9 +131,14 @@ export class OllamaProvider implements AiProvider {
       this.resolvedModel = envModel;
       return envModel;
     }
+    if (!this.canUseDirectLocal()) {
+      this.resolvedModel = this.defaultModel;
+      return this.resolvedModel;
+    }
     try {
       const res = await fetch(`${this.localBaseUrl}/api/tags`);
       if (res.ok) {
+        this.localReachable = true;
         const data = (await res.json()) as { models?: Array<{ name: string; model?: string }> };
         if (data?.models && data.models.length > 0) {
           const match = data.models.find(
@@ -60,9 +147,11 @@ export class OllamaProvider implements AiProvider {
           this.resolvedModel = match ? this.defaultModel : data.models[0].name;
           return this.resolvedModel;
         }
+      } else {
+        this.localReachable = false;
       }
     } catch {
-      // ignore discovery failure and fallback to defaultModel
+      this.localReachable = false;
     }
     this.resolvedModel = this.defaultModel;
     return this.resolvedModel;
@@ -80,10 +169,11 @@ export class OllamaProvider implements AiProvider {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeout);
 
-    callbacks.onStateChange?.("CONNECTING", `Connecting to local Ollama model (${activeModel})...`);
+    callbacks.onStateChange?.("CONNECTING", `Connecting to Ollama model (${activeModel})...`);
 
     const prompt = buildTaskPrompt(query, taskType, context);
     const startTime = Date.now();
+    let proxyError: Error | null = null;
 
     // 1. First attempt through backend proxy
     try {
@@ -107,10 +197,8 @@ export class OllamaProvider implements AiProvider {
             topHoldings: context?.topHoldings,
           },
           clientContext: {
-
             riskProfile: context?.riskProfile,
           },
-
         },
       });
 
@@ -144,7 +232,7 @@ export class OllamaProvider implements AiProvider {
                   callbacks.onStateChange?.("COMPLETED");
                   callbacks.onComplete?.({
                     provider: this.id,
-                    model: this.defaultModel,
+                    model: activeModel,
                     durationMs: Date.now() - startTime,
                     groundedAt: new Date().toISOString(),
                     taskType,
@@ -164,18 +252,29 @@ export class OllamaProvider implements AiProvider {
         callbacks.onStateChange?.("COMPLETED");
         callbacks.onComplete?.({
           provider: this.id,
-          model: this.defaultModel,
+          model: activeModel,
           durationMs: Date.now() - startTime,
           groundedAt: new Date().toISOString(),
           taskType,
         });
         return;
       }
-    } catch (proxyErr: any) {
-      // Backend proxy failed or Ollama not reachable via proxy; attempt direct local daemon
+      proxyError = new Error(`Backend Ollama proxy returned HTTP ${response.status}`);
+    } catch (err: any) {
+      proxyError = err instanceof Error ? err : new Error(String(err || "Backend Ollama proxy failed"));
     }
 
-    // 2. Direct local daemon fallback (http://localhost:11434/api/generate)
+    // 2. Direct local daemon fallback ONLY on loopback / native runtimes
+    if (!this.canUseDirectLocal()) {
+      clearTimeout(timer);
+      const err =
+        proxyError ||
+        new Error("Direct local Ollama daemon fallback is disabled on non-loopback browser origins.");
+      callbacks.onStateChange?.("FAILED", err.message);
+      callbacks.onError?.(err);
+      throw err;
+    }
+
     try {
       const localRes = await fetch(`${this.localBaseUrl}/api/generate`, {
         method: "POST",
@@ -189,8 +288,10 @@ export class OllamaProvider implements AiProvider {
       });
 
       if (!localRes.ok || !localRes.body) {
+        this.localReachable = false;
         throw new Error(`Local Ollama daemon returned HTTP ${localRes.status}`);
       }
+      this.localReachable = true;
 
       const reader = localRes.body.getReader();
       const decoder = new TextDecoder("utf-8");
@@ -238,6 +339,7 @@ export class OllamaProvider implements AiProvider {
         taskType,
       });
     } catch (directErr: any) {
+      this.localReachable = false;
       clearTimeout(timer);
       callbacks.onStateChange?.("FAILED", `Ollama local inference failed: ${directErr.message}`);
       callbacks.onError?.(directErr);

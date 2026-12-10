@@ -65,6 +65,7 @@ export type HorizonPerspective = "TODAY" | "THIS_WEEK" | "THIS_MONTH";
 export type CommandCenterTab = "ACTIONS" | "OPPORTUNITIES" | "ANALYTICS" | "DATA_QUALITY" | "KPIS";
 
 export interface AdvisorCommandCenterProps {
+  scope?: string;
   clients: Client[];
   goals?: Goal[];
   theme: AppTheme;
@@ -87,6 +88,7 @@ export interface AdvisorCommandCenterProps {
 }
 
 export const AdvisorCommandCenter: React.FC<AdvisorCommandCenterProps> = ({
+  scope,
   clients,
   goals = [],
   theme,
@@ -230,7 +232,7 @@ export const AdvisorCommandCenter: React.FC<AdvisorCommandCenterProps> = ({
     };
   }, [canLoadMeetings, reminderRefreshKey]);
 
-  // Keyboard shortcut listener for Ctrl+K
+  // Keyboard shortcut listener for Ctrl+K and Escape on local modals
   useEffect(() => {
     if (Platform.OS !== "web" || typeof window === "undefined") return;
 
@@ -238,12 +240,42 @@ export const AdvisorCommandCenter: React.FC<AdvisorCommandCenterProps> = ({
       if ((e.ctrlKey || e.metaKey) && (e.key === "k" || e.key === "K")) {
         e.preventDefault();
         setIsPaletteOpen((prev) => !prev);
+      } else if (e.key === "Escape") {
+        if (isPaletteOpen) {
+          setIsPaletteOpen(false);
+        } else if (isBriefModalOpen) {
+          setIsBriefModalOpen(false);
+        } else if (isDecisionModalOpen) {
+          setIsDecisionModalOpen(false);
+        } else if (isFamilyVaultOpen) {
+          setIsFamilyVaultOpen(false);
+        } else if (isFundXrayOpen) {
+          setIsFundXrayOpen(false);
+        } else if (isConstitutionOpen) {
+          setIsConstitutionOpen(false);
+        } else if (isShadowWealthOpen) {
+          setIsShadowWealthOpen(false);
+        } else if (isMonteCarloOpen) {
+          setIsMonteCarloOpen(false);
+        } else if (client360Id) {
+          setClient360Id(null);
+        }
       }
     };
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, []);
+  }, [
+    client360Id,
+    isBriefModalOpen,
+    isConstitutionOpen,
+    isDecisionModalOpen,
+    isFamilyVaultOpen,
+    isFundXrayOpen,
+    isMonteCarloOpen,
+    isPaletteOpen,
+    isShadowWealthOpen,
+  ]);
 
   // Action status transitions
   const handleStatusChange = async (
@@ -873,8 +905,8 @@ export const AdvisorCommandCenter: React.FC<AdvisorCommandCenterProps> = ({
           <Text style={[styles.kpiValue, compactActions && { fontSize: 19, marginBottom: 2 }, { color: theme.colors.textPrimary }]}>
             {formattedAum}
           </Text>
-          <Text style={[styles.kpiSubtext, compactActions && { fontSize: 11, lineHeight: 14 }, { color: theme.colors.success }]}>
-            +4.6% Alpha vs Benchmark
+          <Text style={[styles.kpiSubtext, compactActions && { fontSize: 11, lineHeight: 14 }, { color: theme.colors.textSecondary }]}>
+            {totalAum > 0 ? "Recorded holdings total" : "No holdings recorded"}
           </Text>
         </Pressable>
 
@@ -966,18 +998,6 @@ export const AdvisorCommandCenter: React.FC<AdvisorCommandCenterProps> = ({
               Add Client
             </Text>
           </Pressable>
-
-          {onOpenAiCopilot && (
-            <Pressable
-              onPress={onOpenAiCopilot}
-              style={[styles.dockBtn, { backgroundColor: theme.colors.surfaceMuted, borderColor: theme.colors.brand, borderWidth: 1 }]}
-            >
-              <Ionicons name="chatbubbles-outline" size={16} color={theme.colors.brand} />
-              <Text style={[styles.dockBtnText, { color: theme.colors.brand, fontWeight: "700" }]}>
-                Ask Wealth AI
-              </Text>
-            </Pressable>
-          )}
 
           <Pressable
             onPress={() => setIsBriefModalOpen(true)}
@@ -1083,6 +1103,7 @@ export const AdvisorCommandCenter: React.FC<AdvisorCommandCenterProps> = ({
       <FamilyVaultModal
         visible={isFamilyVaultOpen}
         onClose={() => setIsFamilyVaultOpen(false)}
+        scope={scope}
         client={clients.find((c) => c.id === selectedIntelligenceClientId) || clients[0]}
         clients={clients}
         selectedClientId={selectedIntelligenceClientId || clients[0]?.id}
@@ -1116,6 +1137,7 @@ export const AdvisorCommandCenter: React.FC<AdvisorCommandCenterProps> = ({
       <ShadowWealthModal
         visible={isShadowWealthOpen}
         onClose={() => setIsShadowWealthOpen(false)}
+        scope={scope}
         client={clients.find((c) => c.id === selectedIntelligenceClientId) || clients[0]}
         clients={clients}
         selectedClientId={selectedIntelligenceClientId || clients[0]?.id}
@@ -1150,8 +1172,8 @@ export const AdvisorCommandCenter: React.FC<AdvisorCommandCenterProps> = ({
       <MonteCarloModal
         visible={isMonteCarloOpen}
         theme={theme}
-        initialCapital={totalAum > 0 ? totalAum : 5000000}
-        monthlyContribution={150000}
+        initialCapital={totalAum > 0 ? totalAum : 0}
+        monthlyContribution={0}
         years={15}
         clientName="Consolidated Advisory Portfolio"
         onClose={() => setIsMonteCarloOpen(false)}

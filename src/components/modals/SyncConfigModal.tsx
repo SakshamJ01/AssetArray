@@ -1,6 +1,7 @@
-import React from "react";
+import React, { useEffect } from "react";
 import {
   Modal,
+  Platform,
   View,
   Text,
   TextInput,
@@ -37,12 +38,24 @@ export const SyncConfigModal: React.FC<SyncConfigModalProps> = ({
   onSave,
   theme,
 }) => {
+  useEffect(() => {
+    if (Platform.OS !== "web" || typeof window === "undefined") return;
+    if (!visible) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [visible, onClose]);
+
   if (!visible) return null;
   return (
-    <Modal visible={visible} transparent animationType={isDesktop ? "fade" : "slide"}>
+    <Modal visible={visible} transparent animationType={isDesktop ? "fade" : "slide"} onRequestClose={onClose}>
       <View style={[styles.modalBackdrop, isDesktop && styles.modalBackdropCenter]}>
-        <View style={[styles.modalCard, isDesktop && styles.modalCardCenter]}>
-          <Text style={styles.modalTitle}>Encrypted cloud sync</Text>
+        <View accessibilityViewIsModal style={[styles.modalCard, isDesktop && styles.modalCardCenter]}>
+          <Text accessibilityRole="header" style={styles.modalTitle}>Encrypted cloud sync</Text>
           <Text style={styles.panelSubtitle}>
             Asset Array encrypts data on-device before it leaves your phone.
           </Text>
@@ -67,12 +80,12 @@ export const SyncConfigModal: React.FC<SyncConfigModalProps> = ({
           />
           {!cloudSettings.endpoint.trim() ? (
             <Pressable
+              accessibilityRole="button"
               style={{ alignSelf: "flex-start", marginTop: 4, marginBottom: 8 }}
               onPress={() =>
                 setCloudSettings((current) => ({
                   ...current,
                   endpoint: defaultBackendEndpoint,
-                  authUsername: current.authUsername || "admin",
                 }))
               }
             >
@@ -83,15 +96,25 @@ export const SyncConfigModal: React.FC<SyncConfigModalProps> = ({
           ) : null}
           <Text style={styles.detailBlock}>Auth status: {authState}</Text>
           {authSession ? (
-            <Pressable style={styles.linkButton} onPress={onLogout}>
+            <Pressable accessibilityRole="button" style={styles.linkButton} onPress={onLogout}>
               <Text style={styles.linkButtonText}>Sign Out</Text>
             </Pressable>
           ) : null}
           <View style={styles.modalActions}>
-            <Pressable style={styles.modalSecondary} onPress={onClose}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Cancel sync settings"
+              style={styles.modalSecondary}
+              onPress={onClose}
+            >
               <Text style={styles.modalSecondaryText}>Cancel</Text>
             </Pressable>
-            <Pressable style={[styles.primaryButton, { backgroundColor: theme.colors.brand }]} onPress={onSave}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Save sync settings"
+              style={[styles.primaryButton, { backgroundColor: theme.colors.brand }]}
+              onPress={onSave}
+            >
               <Text style={[styles.primaryButtonText, { color: "#030712" }]}>Save Sync Settings</Text>
             </Pressable>
           </View>

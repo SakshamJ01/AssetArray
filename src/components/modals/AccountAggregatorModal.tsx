@@ -1,5 +1,5 @@
-import React from "react";
-import { Modal, Pressable, StyleSheet, Text, View } from "react-native";
+import React, { useEffect } from "react";
+import { Modal, Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import type { AppTheme } from "../../theme";
 
 export interface AccountAggregatorModalProps {
@@ -12,12 +12,27 @@ export interface AccountAggregatorModalProps {
 export function AccountAggregatorModal({
   visible, onClose, onOpenStatementImport, theme,
 }: AccountAggregatorModalProps) {
+  useEffect(() => {
+    if (Platform.OS !== "web" || typeof window === "undefined") return;
+    if (!visible) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [visible, onClose]);
+
   if (!visible) return null;
 
   return (
     <Modal visible transparent animationType="fade" onRequestClose={onClose}>
       <View style={styles.backdrop}>
-        <View style={[styles.dialog, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
+        <View
+          accessibilityViewIsModal
+          style={[styles.dialog, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
+        >
           <Text accessibilityRole="header" style={[styles.heading, { color: theme.colors.textPrimary }]}>
             Account Aggregator unavailable
           </Text>
@@ -25,10 +40,20 @@ export function AccountAggregatorModal({
             No verified Account Aggregator provider is configured. To add holdings, import a statement into a server portfolio.
           </Text>
           <View style={styles.actions}>
-            <Pressable accessibilityRole="button" onPress={onClose} style={styles.button}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Close Account Aggregator dialog"
+              onPress={onClose}
+              style={styles.button}
+            >
               <Text style={{ color: theme.colors.textPrimary }}>Close</Text>
             </Pressable>
-            <Pressable accessibilityRole="button" onPress={onOpenStatementImport} style={styles.button}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Open statement import"
+              onPress={onOpenStatementImport}
+              style={styles.button}
+            >
               <Text style={{ color: theme.colors.brand }}>Open statement import</Text>
             </Pressable>
           </View>

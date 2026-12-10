@@ -55,7 +55,13 @@ export const PaywallScreen: React.FC<PaywallScreenProps> = ({
             👑 PRO ADVISOR TIER
           </Text>
         </View>
-        <Pressable onPress={onClose} style={styles.closeButton} hitSlop={12}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Close subscription plans"
+          onPress={onClose}
+          style={styles.closeButton}
+          hitSlop={12}
+        >
           <Text style={[styles.closeText, { color: theme.colors.textSecondary }]}>✕</Text>
         </Pressable>
       </View>
@@ -63,20 +69,16 @@ export const PaywallScreen: React.FC<PaywallScreenProps> = ({
       <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
         {/* Hero Title */}
         <Text style={[styles.title, { color: theme.colors.textPrimary }]}>
-          Supercharge Your Advisory Practice
+          Advisor Workspace Pro
         </Text>
         <Text style={[styles.subtitle, { color: theme.colors.textSecondary }]}>
-          Automate institutional portfolio analysis, generate executive client reports, and scale your relationship workflow.
+          Portfolio analytics, structured client reporting, and optional encrypted workspace backups.
         </Text>
 
-        {/* Social Proof Banner */}
+        {/* Governance & Support Banner */}
         <View style={[styles.socialProofCard, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
-          <View style={styles.starsRow}>
-            <Text style={styles.starText}>★★★★★</Text>
-            <Text style={[styles.ratingNumber, { color: theme.colors.textPrimary }]}> 4.9/5</Text>
-          </View>
-          <Text style={[styles.socialProofText, { color: theme.colors.textSecondary }]}>
-            Trusted by 2,400+ Independent Wealth Advisors & Family Offices
+          <Text style={[styles.socialProofText, { color: theme.colors.textSecondary, textAlign: "center" }]}>
+            Decision-support workspace for independent wealth advisors. Analytical outputs are informational and require advisor review.
           </Text>
         </View>
 
@@ -86,10 +88,10 @@ export const PaywallScreen: React.FC<PaywallScreenProps> = ({
             <Text style={styles.featureIcon}>🤖</Text>
             <View style={styles.featureTextWrapper}>
               <Text style={[styles.featureTitle, { color: theme.colors.textPrimary }]}>
-                Gemini AI Portfolio Co-Pilot
+                AI Advisor Co-Pilot
               </Text>
               <Text style={[styles.featureDesc, { color: theme.colors.textSecondary }]}>
-                Instant asset rebalancing briefs, risk factor analysis, and 1-tap WhatsApp & Email drafts.
+                Structured portfolio review summaries and client outreach drafts when an AI provider is configured.
               </Text>
             </View>
           </View>
@@ -98,10 +100,10 @@ export const PaywallScreen: React.FC<PaywallScreenProps> = ({
             <Text style={styles.featureIcon}>📄</Text>
             <View style={styles.featureTextWrapper}>
               <Text style={[styles.featureTitle, { color: theme.colors.textPrimary }]}>
-                Unlimited Executive PDF Reports
+                Client Portfolio PDF Reports
               </Text>
               <Text style={[styles.featureDesc, { color: theme.colors.textSecondary }]}>
-                Generate and share print-ready client reports with your custom advisor watermark & branding.
+                Generate print-ready client review summaries with your advisor branding and disclosures.
               </Text>
             </View>
           </View>
@@ -110,10 +112,10 @@ export const PaywallScreen: React.FC<PaywallScreenProps> = ({
             <Text style={styles.featureIcon}>🔒</Text>
             <View style={styles.featureTextWrapper}>
               <Text style={[styles.featureTitle, { color: theme.colors.textPrimary }]}>
-                Encrypted Cloud Sync
+                Encrypted Cloud Backup Sync
               </Text>
               <Text style={[styles.featureDesc, { color: theme.colors.textSecondary }]}>
-                Continuous multi-device encrypted sync with automatic cloud backups.
+                Client-side encrypted workspace backups pushed to and restored from your configured server.
               </Text>
             </View>
           </View>
@@ -122,10 +124,10 @@ export const PaywallScreen: React.FC<PaywallScreenProps> = ({
             <Text style={styles.featureIcon}>⚡</Text>
             <View style={styles.featureTextWrapper}>
               <Text style={[styles.featureTitle, { color: theme.colors.textPrimary }]}>
-                Real-Time Market Quote Stream
+                Configured Market Quote Refresh
               </Text>
               <Text style={[styles.featureDesc, { color: theme.colors.textSecondary }]}>
-                Live tick-level valuations for equities, ETFs, and indices with priority watchlist tracking.
+                Refresh equity and benchmark quotes when your backend market data provider is configured.
               </Text>
             </View>
           </View>
@@ -169,7 +171,7 @@ export const PaywallScreen: React.FC<PaywallScreenProps> = ({
                 >
                   {isAnnual ? (
                     <View style={[styles.bestValueBadge, { backgroundColor: theme.colors.brand }]}>
-                      <Text style={styles.bestValueText}>MOST POPULAR • SAVE 33%</Text>
+                      <Text style={styles.bestValueText}>ANNUAL PLAN</Text>
                     </View>
                   ) : null}
 
@@ -186,8 +188,8 @@ export const PaywallScreen: React.FC<PaywallScreenProps> = ({
                       </Text>
                       <Text style={[styles.planSubtext, { color: theme.colors.textSecondary }]}>
                         {isAnnual
-                          ? "7-Day Free Trial included • Cancel anytime"
-                          : "Flexible monthly billing • Cancel anytime"}
+                          ? "Annual billing • Cancel anytime in store settings"
+                          : "Monthly billing • Cancel anytime in store settings"}
                       </Text>
                     </View>
 
@@ -195,11 +197,6 @@ export const PaywallScreen: React.FC<PaywallScreenProps> = ({
                       <Text style={[styles.planPrice, { color: isSelected ? theme.colors.brand : theme.colors.textPrimary }]}>
                         {pkg.product.priceString}
                       </Text>
-                      {isAnnual ? (
-                        <Text style={[styles.planPeriod, { color: theme.colors.textSecondary }]}>
-                          ($6.66 / mo)
-                        </Text>
-                      ) : null}
                     </View>
                   </View>
                 </Pressable>
@@ -215,14 +212,14 @@ export const PaywallScreen: React.FC<PaywallScreenProps> = ({
             onPress={() => onPurchase(selectedPackage)}
           >
             <Text style={styles.primaryCtaText}>
-              {isAnnualSelected ? "Start 7-Day Free Trial" : `Subscribe for ${selectedPackage.product.priceString}`}
+              {`Continue with ${selectedPackage.product.priceString}`}
             </Text>
           </Pressable>
         ) : null}
 
         {/* Guarantee subtext */}
         <Text style={[styles.guaranteeText, { color: theme.colors.textMuted }]}>
-          ✓ Risk-Free 7-Day Trial • Instant Access • No Commitment
+          Store-managed billing • Cancel anytime before renewal
         </Text>
 
         {/* Restore Purchases */}

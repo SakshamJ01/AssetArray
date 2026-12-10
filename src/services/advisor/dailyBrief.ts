@@ -46,6 +46,12 @@ export function generateDailyAdvisorBrief(input: BriefGeneratorInput): AdvisorBr
 
   const goalWarnings = activeActions.filter((a) => a.type === "GOAL_REVIEW").length;
   const availableOpportunities = input.opportunities.filter(o => o.type !== "TAX_HARVESTING");
+  const totalClients = input.clients.length;
+  const totalHoldings = input.clients.reduce(
+    (sum, client) => sum + (Array.isArray(client.portfolio) ? client.portfolio.length : 0),
+    0
+  );
+  const hasPortfolioData = totalClients > 0 && totalHoldings > 0;
 
   // Grounded Metric Claims for verification
   const groundedClaims: GroundedMetricClaim[] = [
@@ -85,17 +91,32 @@ export function generateDailyAdvisorBrief(input: BriefGeneratorInput): AdvisorBr
     headline = `${openCriticalAlerts} Critical Alert${openCriticalAlerts > 1 ? "s" : ""} Require Immediate Review Today`;
   } else if (openHighPriorityTasks > 0) {
     headline = `${openHighPriorityTasks} High-Priority Mandates Scheduled For Action`;
+  } else if (totalClients === 0) {
+    headline = "No Client Portfolios Tracked Yet";
+  } else if (totalHoldings === 0) {
+    headline = "Portfolio Holdings Needed For Surveillance";
   }
 
-  const summary = [
-    `Fiduciary surveillance report for ${dateStr}.`,
-    openCriticalAlerts > 0
-      ? `${openCriticalAlerts} critical risk ${openCriticalAlerts > 1 ? "breaches" : "breach"} detected across active client portfolios.`
-      : `No critical portfolio boundary breaches detected.`,
-    clientsNeedingReview > 0
-      ? `${clientsNeedingReview} client ${clientsNeedingReview > 1 ? "mandates require" : "mandate requires"} tactical rebalancing or scheduled review.`
-      : `All client review schedules are current.`,
-  ].join(" ");
+  let summary: string;
+  if (totalClients === 0 && activeActions.length === 0) {
+    summary = `Portfolio surveillance report for ${dateStr}. No client portfolios tracked yet. Add clients and holdings to activate live portfolio monitoring.`;
+  } else if (totalHoldings === 0 && openCriticalAlerts === 0 && clientsNeedingReview === 0) {
+    summary = `Portfolio surveillance report for ${dateStr}. ${totalClients} client profile${totalClients === 1 ? "" : "s"} registered with 0 recorded holdings. Add holdings to evaluate portfolio boundaries and milestones.`;
+  } else {
+    summary = [
+      `Portfolio surveillance report for ${dateStr}.`,
+      openCriticalAlerts > 0
+        ? `${openCriticalAlerts} critical risk ${openCriticalAlerts > 1 ? "breaches" : "breach"} detected across active client portfolios.`
+        : hasPortfolioData
+          ? `No critical portfolio boundary breaches detected.`
+          : `No portfolio holdings recorded yet to check boundary breaches.`,
+      clientsNeedingReview > 0
+        ? `${clientsNeedingReview} client ${clientsNeedingReview > 1 ? "mandates require" : "mandate requires"} tactical rebalancing or scheduled review.`
+        : hasPortfolioData
+          ? `All client review schedules are current.`
+          : `Add holdings to start scheduled portfolio reviews.`,
+    ].join(" ");
+  }
 
   const topPriorityActions = activeActions.slice(0, 3).map((a) => ({
     id: a.id,
@@ -117,11 +138,7 @@ export function generateDailyAdvisorBrief(input: BriefGeneratorInput): AdvisorBr
         changePercent: inst.changePercent,
       }));
     } catch {
-      rawQuotes = [
-        { symbol: "NIFTY 50", name: "NIFTY 50", price: 24850.3, changePercent: 0.82 },
-        { symbol: "SENSEX", name: "SENSEX", price: 81340.5, changePercent: 0.74 },
-        { symbol: "USD/INR", name: "USD / INR", price: 83.92, changePercent: 0.18 },
-      ];
+      rawQuotes = [];
     }
   }
 
@@ -132,12 +149,22 @@ export function generateDailyAdvisorBrief(input: BriefGeneratorInput): AdvisorBr
     tone: q.changePercent > 0.3 ? ("bullish" as const) : q.changePercent < -0.3 ? ("bearish" as const) : ("neutral" as const),
   }));
 
-  const clientTrends = [
-    `${clientsNeedingReview} client mandate${clientsNeedingReview !== 1 ? "s" : ""} pending tactical review or rebalancing.`,
-    goalWarnings > 0
-      ? `${goalWarnings} milestone goal${goalWarnings !== 1 ? "s are" : " is"} currently behind scheduled funding trajectory.`
-      : `All active retirement and education milestones are on track.`,
-  ];
+  const clientTrends =
+    totalClients === 0 && activeActions.length === 0
+      ? [
+          "No client portfolios tracked yet.",
+          "Add clients, holdings, and goal milestones to evaluate funding trajectories.",
+        ]
+      : [
+          totalClients === 0
+            ? "No client portfolios tracked yet."
+            : `${clientsNeedingReview} client mandate${clientsNeedingReview !== 1 ? "s" : ""} pending tactical review or rebalancing.`,
+          goalWarnings > 0
+            ? `${goalWarnings} milestone goal${goalWarnings !== 1 ? "s are" : " is"} currently behind scheduled funding trajectory.`
+            : hasPortfolioData
+              ? `All active retirement and education milestones are on track.`
+              : `No portfolio holdings recorded yet to evaluate milestone funding trajectories.`,
+        ];
 
   const risks: string[] = [];
   activeActions

@@ -61,6 +61,10 @@ const PERMISSIONS = {
   
   // Encrypted Sync & Backup
   SYNC_MANAGE: "sync:manage",
+
+  // Standalone Client Desk (CRM)
+  CRM_EXPORT: "crm:export",
+  CRM_ADMIN: "crm:admin",
 };
 
 // 3. Deterministic Role-to-Permissions Mapping Matrix
@@ -88,6 +92,7 @@ const ROLE_PERMISSIONS = {
     PERMISSIONS.DECISIONS_READ,
     PERMISSIONS.DECISIONS_WRITE,
     PERMISSIONS.SYNC_MANAGE,
+    PERMISSIONS.CRM_EXPORT,
   ],
 
   [ROLES.ANALYST]: [
@@ -119,6 +124,7 @@ const ROLE_PERMISSIONS = {
     PERMISSIONS.TASKS_READ,
     PERMISSIONS.TASKS_WRITE,
     PERMISSIONS.SYNC_MANAGE,
+    PERMISSIONS.CRM_EXPORT,
   ],
 
   [ROLES.COMPLIANCE]: [
@@ -132,6 +138,7 @@ const ROLE_PERMISSIONS = {
     PERMISSIONS.TASKS_READ,
     PERMISSIONS.DECISIONS_READ,
     PERMISSIONS.AUDIT_READ,
+    PERMISSIONS.CRM_EXPORT,
   ],
 };
 

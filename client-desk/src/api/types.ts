@@ -383,13 +383,102 @@ export interface ExportResponse {
   rowCount: number;
 }
 
+export interface PortfolioSummaryProjection {
+  available: boolean;
+  stale: boolean;
+  linkStatus: PortfolioLinkStatus;
+  lastSyncedAt?: string | null;
+  lastError?: string | null;
+  summary: {
+    portfolioId: string;
+    wealthClientId: string;
+    portfolioName?: string;
+    currency: string | null;
+    holdingsCount: number;
+    knownValuedCount: number;
+    unknownValuedCount: number;
+    totalRecordedValue: string | null;
+    cashBalance: string | null;
+    dataQuality?: string;
+    dataPrivacyMode?: string;
+    version?: number;
+    asOf?: string;
+  } | null;
+}
+
+export type PortfolioLinkScope = "EVENT_DATES" | "MINIMAL_LABELS" | "SUMMARY";
+
+export type PortfolioLinkStatus =
+  | "PENDING_SYNC"
+  | "ACTIVE"
+  | "STALE"
+  | "ERROR"
+  | "REVOKED"
+  | "DENIED";
+
+export interface PortfolioCandidate {
+  wealthClientId: string;
+  clientName: string;
+  portfolioId: string;
+  portfolioName: string;
+  currency: string | null;
+  holdingsCount: number;
+  hasFixedIncomeTerms: boolean;
+  dataPrivacyMode: string;
+  reviewedLinkId?: string | null;
+  asOf?: string | null;
+  alreadyLinked?: boolean;
+}
+
+export interface CrmPortfolioLink {
+  id: string;
+  firmId: string;
+  crmClientId: string;
+  wealthClientId: string;
+  portfolioId: string;
+  scopes: PortfolioLinkScope[];
+  status: PortfolioLinkStatus;
+  consentRef: string;
+  linkedBy: string;
+  linkedAt: string;
+  lastSyncedAt?: string | null;
+  lastError?: string | null;
+  revokedAt?: string | null;
+  sourceVersion: number;
+  version: number;
+}
+
+export interface CrosswalkPreviewResponse {
+  dryRun: boolean;
+  readOnly: boolean;
+  firmId: string;
+  generatedAt: string;
+  counts: {
+    alreadyLinked: number;
+    exactExternalRefMatches: number;
+    contactCandidates: number;
+    wealthOnly: number;
+    crmOnly: number;
+    conflicts: number;
+  };
+  rows: Array<{
+    category: string;
+    wealthClientId?: string | null;
+    wealthClientName?: string | null;
+    crmClientId?: string | null;
+    crmClientName?: string | null;
+    portfolioIds?: string[];
+    reason: string;
+  }>;
+}
+
 export interface ClientDetailResponse {
   client: CrmClient;
   onboardingCases: OnboardingCase[];
   opportunities: CrmOpportunity[];
   openTasks: CrmTask[];
   financialEvents: CrmFinancialEvent[];
-  portfolioLinks: unknown[];
+  portfolioLinks: CrmPortfolioLink[];
 }
 
 export interface ApiErrorPayload {

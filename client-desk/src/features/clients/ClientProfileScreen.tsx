@@ -27,6 +27,7 @@ import type {
 } from "../../api/types";
 import { InteractionLoggerModal } from "../../components/InteractionLoggerModal";
 import { Badge, EmptyState, ErrorBanner, LoadingPanel, Modal } from "../../components/ui";
+import { PortfolioLinkPanel } from "../integration/PortfolioLinkPanel";
 import { formatDateTimeIst, formatInrDecimal, formatReadableDate, getTodayIst } from "../../utils/date";
 import { evaluateHandoffAvailability, type PendingHandoff } from "../../utils/handoff";
 
@@ -670,41 +671,57 @@ export function ClientProfileScreen({
               description="Record manual bond/FD maturities, renewals, or review dates to auto-schedule reminders."
             />
           ) : (
-            detail.financialEvents.map((ev) => (
-              <div key={ev.id} className="card row-between">
-                <div>
-                  <div className="row-wrap">
-                    <strong>{ev.instrumentLabel || ev.type}</strong>
-                    <Badge tone={ev.status === "CONFIRMED" ? "success" : "warn"}>{ev.status}</Badge>
-                    <Badge>{ev.origin}</Badge>
+            detail.financialEvents.map((ev) => {
+              const isLinked = ev.origin === "ASSETARRAY_LINKED";
+              return (
+                <div key={ev.id} className="card row-between">
+                  <div className="stack-sm">
+                    <div className="row-wrap">
+                      <strong>{ev.instrumentLabel || ev.type}</strong>
+                      <Badge tone={ev.status === "CONFIRMED" ? "success" : "warn"}>{ev.status}</Badge>
+                      <Badge tone={isLinked ? "info" : "neutral"}>{ev.origin}</Badge>
+                    </div>
+                    <div className="tabular-nums" style={{ fontSize: 13, color: "var(--text-muted)" }}>
+                      {ev.type} · {formatReadableDate(ev.eventDate)} · Lead days:{" "}
+                      {(ev.leadDays || []).join(", ") || "None"}
+                    </div>
+                    {isLinked && (
+                      <div className="tabular-nums" style={{ fontSize: 12, color: "var(--text-muted)" }}>
+                        Provenance: <strong>{ev.provenance}</strong> · Source Rev:{" "}
+                        <strong>v{ev.sourceRevision}</strong> · Source As-Of:{" "}
+                        <strong>{formatDateTimeIst(ev.sourceAsOf)}</strong>
+                      </div>
+                    )}
                   </div>
-                  <div className="tabular-nums" style={{ fontSize: 13, color: "var(--text-muted)" }}>
-                    {ev.type} · {formatReadableDate(ev.eventDate)} · Lead days:{" "}
-                    {(ev.leadDays || []).join(", ") || "None"}
-                  </div>
+                  {isLinked ? (
+                    <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
+                      Managed via AssetArray / Portfolio Link revocation
+                    </span>
+                  ) : (
+                    ev.status !== "CANCELLED" && (
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-danger"
+                        onClick={async () => {
+                          setError(null);
+                          try {
+                            await cancelFinancialEvent(ev.id, ev.version, "Cancelled by adviser");
+                            onNotify("Financial date cancelled.");
+                            await loadAll();
+                          } catch (err) {
+                            setError(
+                              err instanceof Error ? err.message : "Could not cancel financial date."
+                            );
+                          }
+                        }}
+                      >
+                        Cancel Date
+                      </button>
+                    )
+                  )}
                 </div>
-                {ev.status !== "CANCELLED" && (
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-danger"
-                    onClick={async () => {
-                      setError(null);
-                      try {
-                        await cancelFinancialEvent(ev.id, ev.version, "Cancelled by adviser");
-                        onNotify("Financial date cancelled.");
-                        await loadAll();
-                      } catch (err) {
-                        setError(
-                          err instanceof Error ? err.message : "Could not cancel financial date."
-                        );
-                      }
-                    }}
-                  >
-                    Cancel Date
-                  </button>
-                )}
-              </div>
-            ))
+              );
+            })
           )}
         </div>
       )}
@@ -803,20 +820,12 @@ export function ClientProfileScreen({
       )}
 
       {tab === "portfolio" && (
-        <section className="card stack-sm" aria-label="AssetArray Portfolio Link">
-          <div className="row-between">
-            <h2 style={{ margin: 0, fontSize: 17 }}>Portfolio Link</h2>
-            <Badge tone="info">Coming in M2 / Manual Mode</Badge>
-          </div>
-          <p style={{ margin: 0, color: "var(--text-secondary)" }}>
-            Client Desk M1 operates standalone with zero dependency on AssetArray portfolio
-            services. In M2, authorized AssetArray portfolios can be linked here with explicit
-            consent, read-only summary metrics, and automatic maturity event sync.
-          </p>
-          <p style={{ margin: 0, fontSize: 13, color: "var(--text-muted)" }}>
-            Current mode: Manual Financial Dates &amp; Follow-ups active.
-          </p>
-        </section>
+        <PortfolioLinkPanel
+          client={client}
+          portfolioLinks={detail.portfolioLinks || []}
+          onChanged={loadAll}
+          onNotify={onNotify}
+        />
       )}
 
       {tab === "archive" && (

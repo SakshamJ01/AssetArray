@@ -12,7 +12,9 @@ import type {
   CrmImportJob,
   CrmInteraction,
   CrmOpportunity,
+  CrmPortfolioLink,
   CrmTask,
+  CrosswalkPreviewResponse,
   ExportResponse,
   FinancialEventStatus,
   FinancialEventType,
@@ -22,6 +24,9 @@ import type {
   OnboardingStepStatus,
   OpportunityStage,
   PipelineReport,
+  PortfolioCandidate,
+  PortfolioLinkScope,
+  PortfolioSummaryProjection,
   TimelineItem,
   TodayResponse,
   WorkspaceSettings,
@@ -576,4 +581,78 @@ export async function requestCsvExport(
     body: { kind, format: "csv" },
     idempotencyKey: createIdempotencyKey("export"),
   });
+}
+
+// M2 AssetArray Portfolio Integration & Crosswalk
+export async function getClientLinkCandidates(
+  clientId: string
+): Promise<{ candidates: PortfolioCandidate[] }> {
+  const res = await apiRequest<{
+    candidates?: PortfolioCandidate[];
+    items?: PortfolioCandidate[];
+  }>(`/clients/${encodeURIComponent(clientId)}/link-candidates`);
+  return {
+    candidates: Array.isArray(res?.candidates)
+      ? res.candidates
+      : Array.isArray(res?.items)
+        ? res.items
+        : [],
+  };
+}
+
+export async function createPortfolioLink(
+  clientId: string,
+  payload: {
+    wealthClientId: string;
+    portfolioId: string;
+    scopes: PortfolioLinkScope[];
+    consentRef: string;
+  },
+  idempotencyKey = createIdempotencyKey("portfolio-link-create")
+): Promise<{ link: CrmPortfolioLink }> {
+  return apiRequest(`/clients/${encodeURIComponent(clientId)}/portfolio-links`, {
+    method: "POST",
+    body: payload,
+    idempotencyKey,
+  });
+}
+
+export async function getPortfolioLink(
+  linkId: string
+): Promise<{ link: CrmPortfolioLink }> {
+  return apiRequest(`/portfolio-links/${encodeURIComponent(linkId)}`);
+}
+
+export async function revokePortfolioLink(
+  linkId: string,
+  expectedVersion: number,
+  reason?: string,
+  idempotencyKey = createIdempotencyKey("portfolio-link-revoke")
+): Promise<{ link: CrmPortfolioLink; cancelledTasksCount?: number }> {
+  return apiRequest(`/portfolio-links/${encodeURIComponent(linkId)}/revoke`, {
+    method: "POST",
+    body: { expectedVersion, reason },
+    idempotencyKey,
+  });
+}
+
+export async function resyncPortfolioLink(
+  linkId: string,
+  idempotencyKey = createIdempotencyKey("portfolio-link-resync")
+): Promise<{ link: CrmPortfolioLink }> {
+  return apiRequest(`/portfolio-links/${encodeURIComponent(linkId)}/resync`, {
+    method: "POST",
+    body: {},
+    idempotencyKey,
+  });
+}
+
+export async function getClientPortfolioSummary(
+  clientId: string
+): Promise<PortfolioSummaryProjection> {
+  return apiRequest(`/clients/${encodeURIComponent(clientId)}/portfolio-summary`);
+}
+
+export async function getCrosswalkPreview(): Promise<CrosswalkPreviewResponse> {
+  return apiRequest("/migration/crosswalk-preview");
 }

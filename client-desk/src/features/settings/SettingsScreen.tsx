@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { updateWorkspaceSettings } from "../../api/endpoints";
 import type { CrmUser, WeekendShiftPolicy, WorkspaceSettings } from "../../api/types";
 import { Badge, ErrorBanner } from "../../components/ui";
+import { CrosswalkPreviewPanel } from "../integration/CrosswalkPreviewPanel";
 
 export function SettingsScreen({
   user,
@@ -95,7 +96,7 @@ export function SettingsScreen({
           <h2 style={{ margin: 0, fontSize: 17 }}>Workspace &amp; Reminder Preferences</h2>
           <div className="row-wrap">
             {!isAdmin && <Badge tone="warn">Read-only</Badge>}
-            <Badge tone="info">M1 Standalone</Badge>
+            <Badge tone="info">Client Desk</Badge>
           </div>
         </div>
 
@@ -186,6 +187,8 @@ export function SettingsScreen({
           {saving ? "Saving..." : "Save Workspace Settings"}
         </button>
       </form>
+
+      {isAdmin && <CrosswalkPreviewPanel />}
     </div>
   );
 }

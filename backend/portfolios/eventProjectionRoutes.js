@@ -143,6 +143,43 @@ function createEventProjectionRouter(dbManager, commit, clientAccess) {
         if (reminderOffsets.length || current?.reminderOffsets?.length) {
           await syncPortfolioReminders(dbManager.getCollection("workflowTasks"), result, session);
         }
+        const outboxCol = dbManager.getCollection("crmOutboxEvents");
+        if (outboxCol) {
+          const outboxEventId = crypto.randomUUID();
+          await outboxCol.insertOne({
+            eventId: outboxEventId,
+            topic: "portfolio.event.changed.v1",
+            firmId: result.firmId,
+            aggregateType: "PORTFOLIO_EVENT",
+            aggregateId: result.eventId,
+            aggregateVersion: result.sourceRevision,
+            payload: {
+              schemaVersion: 1,
+              eventId: outboxEventId,
+              type: "portfolio.event.changed.v1",
+              firmId: result.firmId,
+              wealthClientId: result.wealthClientId,
+              portfolioId: result.portfolioId,
+              linkId: result.linkId,
+              sourceEventId: result.sourceEventId,
+              sourceRevision: result.sourceRevision,
+              kind: result.kind,
+              instrumentRef: result.instrumentRef,
+              eventDate: result.eventDate,
+              dateTimezone: result.dateTimezone,
+              status: result.status,
+              sourceVerifiedOn: result.sourceVerifiedOn || null,
+              sourceAsOf: result.occurredAt,
+              occurredAt: result.occurredAt,
+              provenance: result.provenance,
+              reminderOffsets: result.reminderOffsets ?? [],
+            },
+            occurredAt: result.occurredAt,
+            state: "PENDING",
+            attempts: 0,
+            availableAt: result.occurredAt,
+          }, { session });
+        }
         return result;
       }, event => ({
         firmId: event.firmId, actorId: event.userId, entityType: "PORTFOLIO_EVENT", entityId: event.eventId,

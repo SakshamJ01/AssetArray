@@ -26,6 +26,9 @@ const { normalizeRole, hasPermission, getRolePermissions, PERMISSIONS } = requir
 const { verifyGoogleIdToken, registeredGoogleEmail, isGoogleCredential } = require("../auth/googleIdentity");
 const { createCrmAccess } = require("./crmAccess");
 const { createCrmService } = require("./crmService");
+const { createWealthProjectionService } = require("../wealth/wealthProjectionService");
+const { createCrmIntegrationService } = require("./crmIntegrationService");
+const { createCrmIntegrationRouter } = require("./crmIntegrationRoutes");
 
 function createCrmRouter({
   dbManager,
@@ -43,6 +46,8 @@ function createCrmRouter({
   isDbConnected = () => dbManager?.isConnected === true,
   getClientIp = (req) => req.ip || req.socket?.remoteAddress || "unknown",
   serviceOverride = null,
+  wealthProjectionService = null,
+  integrationServiceOverride = null,
 }) {
   const router = express.Router();
   const crmAccess = createCrmAccess(dbManager);
@@ -53,6 +58,22 @@ function createCrmRouter({
       auditedCommit,
       auditLogger,
       crmAccess,
+    });
+  const wealthService =
+    wealthProjectionService ||
+    createWealthProjectionService({
+      dbManager,
+      auditedCommit,
+      auditLogger,
+    });
+  const integrationService =
+    integrationServiceOverride ||
+    createCrmIntegrationService({
+      dbManager,
+      auditedCommit,
+      auditLogger,
+      crmAccess,
+      wealthProjectionService: wealthService,
     });
 
   const requireCrmSession = createRequireCrmSession({
@@ -564,7 +585,28 @@ function createCrmRouter({
     requireCrmPermission(PERMISSIONS.CLIENT_READ),
     handleAsync(async (req, res) => {
       const result = await service.getClientDetail(req, req.params.id);
-      res.json(result);
+      const linksCol = dbManager.getCollection("crmPortfolioLinks");
+      let portfolioLinks = Array.isArray(result.portfolioLinks) ? result.portfolioLinks : [];
+      if (!Array.isArray(result.portfolioLinks) && linksCol) {
+        portfolioLinks = await linksCol
+          .find({ firmId: req.tenant.firmId, crmClientId: req.params.id }, { projection: { _id: 0 } })
+          .sort({ linkedAt: -1 })
+          .toArray();
+      }
+      if (portfolioLinks.length > 0) {
+        const events = Array.isArray(result.financialEvents) ? result.financialEvents : [];
+        const eventsCountByLink = new Map();
+        for (const ev of events) {
+          if (ev.linkId && ev.status !== "CANCELLED") {
+            eventsCountByLink.set(ev.linkId, (eventsCountByLink.get(ev.linkId) || 0) + 1);
+          }
+        }
+        portfolioLinks = portfolioLinks.map((link) => ({
+          ...link,
+          eventsCount: eventsCountByLink.get(link.id) || 0,
+        }));
+      }
+      res.json({ ...result, portfolioLinks });
     }),
   );
 
@@ -839,6 +881,16 @@ function createCrmRouter({
     handleAsync(async (req, res) => {
       const result = await service.getAuditLogs(req, req.query);
       res.json(result);
+    }),
+  );
+
+  router.use(
+    "/",
+    createCrmIntegrationRouter({
+      integrationService,
+      service,
+      requireCrmPermission,
+      handleAsync,
     }),
   );
 

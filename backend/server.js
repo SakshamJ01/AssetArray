@@ -92,7 +92,9 @@ const { TAX_AVAILABILITY, isTaxAnalysis } = require("./tax/availability");
 const { createPortfolioAnalyticsRouter } = require("./portfolios/portfolioAnalyticsRoutes");
 const { createAuditRouter } = require("./audit/auditRoutes");
 const { createCrmRouter } = require("./crm/crmRoutes");
-const { createOutboxWorker } = require("./crm/outboxWorker");
+const { createOutboxWorker, PORTFOLIO_EVENT_TOPIC, applyIncomingPortfolioEvent } = require("./crm/outboxWorker");
+const { createWealthProjectionService } = require("./wealth/wealthProjectionService");
+const { createWealthRouter } = require("./wealth/wealthRoutes");
 
 if (!Number.isSafeInteger(RATE_LIMIT_WINDOW_MS) || RATE_LIMIT_WINDOW_MS <= 0 ||
     !Number.isSafeInteger(RATE_LIMIT_MAX) || RATE_LIMIT_MAX <= 0) {
@@ -116,6 +118,13 @@ const crmOutboxWorker = createOutboxWorker({
   dbManager,
   auditedCommit,
   auditLogger,
+});
+crmOutboxWorker.registerConsumer(PORTFOLIO_EVENT_TOPIC, applyIncomingPortfolioEvent);
+const wealthProjectionService = createWealthProjectionService({
+  dbManager,
+  auditedCommit,
+  auditLogger,
+  clientAccess,
 });
 let isConnecting = false;
 
@@ -1687,7 +1696,7 @@ app.use("/api/v4/reports", requireAuth, resolveTenant, createReportingRouter(wor
 app.use("/api/v4/portal", requireAuth, resolveTenant, createPortalRouter());
 
 // ==========================================
-// ASSETARRAY CLIENT DESK (STANDALONE CRM M1)
+// ASSETARRAY CLIENT DESK (STANDALONE CRM M1 + M2)
 // ==========================================
 app.use("/api/crm/v1", createCrmRouter({
   dbManager,
@@ -1704,16 +1713,20 @@ app.use("/api/crm/v1", createCrmRouter({
   authLockWindowMs: AUTH_LOCK_WINDOW_MS,
   isDbConnected: () => isDbConnected,
   getClientIp,
+  wealthProjectionService,
 }));
 
-// M2 Wealth Integration hook (implemented in Milestone B3)
-app.use("/api/wealth/v1", (_req, res) => {
-  res.status(503).json({
-    code: "WEALTH_INTEGRATION_UNAVAILABLE",
-    error: "Wealth integration module is not enabled on this milestone.",
-    message: "Wealth integration module is not enabled on this milestone.",
-  });
-});
+// M2 Wealth Integration API
+app.use("/api/wealth/v1", createWealthRouter({
+  dbManager,
+  auditedCommit,
+  auditLogger,
+  clientAccess,
+  wealthProjectionService,
+  tokenSecret: TOKEN_SECRET,
+  authRequired: AUTH_REQUIRED,
+  isDbConnected: () => isDbConnected,
+}));
 
 
 app.use((_req, res) => {

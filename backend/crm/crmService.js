@@ -298,38 +298,79 @@ function createCrmService({ dbManager, auditedCommit, auditLogger, crmAccess }) 
       .digest("hex");
 
     const idemCol = col("crmIdempotency");
-    const existing = await idemCol.findOne({ firmId, userId, key, method, path });
-    if (existing) {
-      if (existing.requestHash !== requestHash) {
-        throw httpError(409, "IDEMPOTENCY_CONFLICT", "Idempotency-Key was already used with a different request payload.");
+    const keyFilter = { firmId, userId, key, method, path };
+    const deadline = Date.now() + 4000;
+    let claimed = false;
+
+    while (!claimed) {
+      try {
+        await idemCol.insertOne({
+          ...keyFilter,
+          requestHash,
+          status: "IN_PROGRESS",
+          expiresAt: new Date(Date.now() + 60_000),
+        });
+        claimed = true;
+      } catch (err) {
+        if (err?.code !== 11000) throw err;
+
+        const existing = await idemCol.findOne(keyFilter);
+        if (!existing) {
+          if (Date.now() >= deadline) {
+            throw httpError(409, "IDEMPOTENCY_CONFLICT", "Idempotency-Key state is unavailable; please retry.");
+          }
+          continue;
+        }
+        if (existing.requestHash !== requestHash) {
+          throw httpError(409, "IDEMPOTENCY_CONFLICT", "Idempotency-Key was already used with a different request payload.");
+        }
+        if (existing.status !== "IN_PROGRESS" && existing.status !== "FAILED") {
+          return { replay: true, statusCode: existing.statusCode, responseBody: existing.responseBody };
+        }
+        if (existing.status === "FAILED") {
+          const reclaim = await idemCol.updateOne(
+            { ...keyFilter, status: "FAILED", requestHash },
+            { $set: { status: "IN_PROGRESS", expiresAt: new Date(Date.now() + 60_000) } },
+          );
+          if (reclaim.matchedCount === 1) {
+            claimed = true;
+            break;
+          }
+        }
+        if (Date.now() >= deadline) {
+          throw httpError(409, "IDEMPOTENCY_CONFLICT", "A request with this Idempotency-Key is already in progress.");
+        }
+        await new Promise((resolve) => setTimeout(resolve, 25));
       }
-      return { replay: true, statusCode: existing.statusCode, responseBody: existing.responseBody };
     }
 
-    const result = await handler();
+    let result;
     try {
-      await idemCol.insertOne({
-        firmId,
-        userId,
-        key,
-        method,
-        path,
-        requestHash,
-        statusCode: result.statusCode,
-        responseBody: result.responseBody,
-        expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
-      });
+      result = await handler();
     } catch (err) {
-      if (err?.code === 11000) {
-        const raced = await idemCol.findOne({ firmId, userId, key, method, path });
-        if (raced) {
-          if (raced.requestHash !== requestHash) {
-            throw httpError(409, "IDEMPOTENCY_CONFLICT", "Idempotency-Key was already used with a different request payload.");
-          }
-          return { replay: true, statusCode: raced.statusCode, responseBody: raced.responseBody };
+      try {
+        if (typeof idemCol.deleteOne === "function") {
+          await idemCol.deleteOne({ ...keyFilter, status: "IN_PROGRESS" });
+        } else {
+          await idemCol.updateOne({ ...keyFilter, status: "IN_PROGRESS" }, { $set: { status: "FAILED" } });
         }
+      } catch {
+        // Preserve original handler error
       }
+      throw err;
     }
+
+    await idemCol.updateOne(
+      { ...keyFilter, status: "IN_PROGRESS" },
+      {
+        $set: {
+          status: "COMPLETED",
+          statusCode: result.statusCode,
+          responseBody: result.responseBody,
+          expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
+        },
+      },
+    );
     return { replay: false, ...result };
   }
 
@@ -757,28 +798,112 @@ function createCrmService({ dbManager, auditedCommit, auditLogger, crmAccess }) 
         if (res.matchedCount !== 1) {
           throw httpError(409, "VERSION_CONFLICT", "Client record was modified by another request.");
         }
+        const firmId = req.tenant.firmId;
+        const activeLinks = await col("crmPortfolioLinks")
+          .find(
+            {
+              firmId,
+              crmClientId: clientId,
+              status: { $in: ["PENDING_SYNC", "ACTIVE", "STALE", "ERROR"] },
+            },
+            { session, projection: { _id: 0, id: 1 } },
+          )
+          .toArray();
+        const revokedLinkIds = activeLinks.map((l) => l.id);
+        let revokedLinksCount = 0;
+        let cancelledEventsCount = 0;
         let cancelledTasksCount = 0;
+
+        if (revokedLinkIds.length > 0) {
+          const linkRes = await col("crmPortfolioLinks").updateMany(
+            {
+              firmId,
+              id: { $in: revokedLinkIds },
+              status: { $in: ["PENDING_SYNC", "ACTIVE", "STALE", "ERROR"] },
+            },
+            {
+              $set: {
+                status: "REVOKED",
+                revokedAt: now,
+                revokedBy: req.user.id,
+                revokeReason: "Client archived: " + archiveReason,
+                updatedAt: now,
+              },
+              $inc: { version: 1 },
+            },
+            { session },
+          );
+          revokedLinksCount = linkRes.modifiedCount || 0;
+
+          const eventRes = await col("crmFinancialEvents").updateMany(
+            {
+              firmId,
+              linkId: { $in: revokedLinkIds },
+              origin: "ASSETARRAY_LINKED",
+              status: { $ne: "CANCELLED" },
+            },
+            {
+              $set: {
+                status: "CANCELLED",
+                cancelReason: "Client archived: " + archiveReason,
+                updatedAt: now,
+              },
+              $inc: { version: 1 },
+            },
+            { session },
+          );
+          cancelledEventsCount = eventRes.modifiedCount || 0;
+
+          const linkedTaskRes = await col("crmTasks").updateMany(
+            {
+              firmId,
+              linkId: { $in: revokedLinkIds },
+              source: "FINANCIAL_EVENT",
+              status: { $in: PENDING_TASK_STATUSES },
+            },
+            {
+              $set: {
+                status: "CANCELLED",
+                cancelledReason: "Client archived: " + archiveReason,
+                sourceCancelled: true,
+                updatedAt: now,
+              },
+              $inc: { version: 1 },
+            },
+            { session },
+          );
+          cancelledTasksCount += linkedTaskRes.modifiedCount || 0;
+        }
+
         if (taskPolicy === "CANCEL_OPEN") {
           const taskRes = await col("crmTasks").updateMany(
-            { firmId: req.tenant.firmId, clientId, status: { $in: PENDING_TASK_STATUSES } },
+            { firmId, clientId, status: { $in: PENDING_TASK_STATUSES } },
             {
               $set: { status: "CANCELLED", cancelledReason: `Client archived: ${archiveReason}`, updatedAt: now },
               $inc: { version: 1 },
             },
             { session },
           );
-          cancelledTasksCount = taskRes.modifiedCount || 0;
+          cancelledTasksCount += taskRes.modifiedCount || 0;
         }
         return {
           client: { ...current, ...patch, version: current.version + 1 },
           cancelledTasksCount,
+          revokedLinksCount,
+          cancelledEventsCount,
         };
       },
       (res) =>
         actorAudit(req, "CRM_CLIENT_ARCHIVED", "CRM_CLIENT", clientId, {
           reason: archiveReason,
           afterSnapshot: res.client,
-          metadata: { clientId, taskPolicy, cancelledTasksCount: res.cancelledTasksCount },
+          metadata: {
+            clientId,
+            taskPolicy,
+            cancelledTasksCount: res.cancelledTasksCount,
+            revokedLinksCount: res.revokedLinksCount,
+            cancelledEventsCount: res.cancelledEventsCount,
+          },
         }),
     );
     return outcome;
@@ -2025,6 +2150,13 @@ function createCrmService({ dbManager, auditedCommit, auditLogger, crmAccess }) 
         const current = await col("crmFinancialEvents").findOne({ firmId, id: eventId }, { session, projection: { _id: 0 } });
         if (!current) throw httpError(404, "NOT_FOUND", "Financial event not found.");
         await crmAccess.assertClientAccess(req, current.clientId, { session });
+        if (current.origin === "ASSETARRAY_LINKED") {
+          throw httpError(
+            409,
+            "LINKED_EVENT_READ_ONLY",
+            "Linked AssetArray financial events are read-only; update or revoke via the portfolio link.",
+          );
+        }
         if (current.version !== body.expectedVersion) {
           throw httpError(409, "VERSION_CONFLICT", "Financial event changed concurrently.");
         }
@@ -2098,6 +2230,13 @@ function createCrmService({ dbManager, auditedCommit, auditLogger, crmAccess }) 
         const current = await col("crmFinancialEvents").findOne({ firmId, id: eventId }, { session, projection: { _id: 0 } });
         if (!current) throw httpError(404, "NOT_FOUND", "Financial event not found.");
         await crmAccess.assertClientAccess(req, current.clientId, { session });
+        if (current.origin === "ASSETARRAY_LINKED") {
+          throw httpError(
+            409,
+            "LINKED_EVENT_READ_ONLY",
+            "Linked AssetArray financial events are read-only; update or revoke via the portfolio link.",
+          );
+        }
         if (current.version !== body.expectedVersion) {
           throw httpError(409, "VERSION_CONFLICT", "Financial event changed concurrently.");
         }

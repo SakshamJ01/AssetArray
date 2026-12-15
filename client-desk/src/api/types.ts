@@ -481,6 +481,146 @@ export interface ClientDetailResponse {
   portfolioLinks: CrmPortfolioLink[];
 }
 
+// M3 Team Assignments
+export interface FirmUserSummary {
+  id: string;
+  username: string;
+  displayName: string;
+  role: UserRole | string;
+}
+
+export interface ClientAssignment {
+  id: string;
+  firmId: string;
+  clientId: string;
+  userId: string;
+  permissionSet: string[];
+  status: string;
+  assignedBy?: string;
+  assignedAt?: string;
+  updatedAt?: string;
+}
+
+export interface ClientAssignmentsResponse {
+  clientId: string;
+  ownerId: string;
+  version: number;
+  assignments: ClientAssignment[];
+  firmUsers: FirmUserSummary[];
+}
+
+export interface UpdateClientAssignmentsInput {
+  expectedVersion: number;
+  userIds: string[];
+  ownerId?: string;
+  reassignOpenTasks?: boolean;
+}
+
+export interface UpdateClientAssignmentsResponse {
+  clientId: string;
+  ownerId: string;
+  version: number;
+  assignments: ClientAssignment[];
+}
+
+// M3 Approved Communication Templates
+export type TemplateChannel = "CALL" | "WHATSAPP" | "EMAIL";
+
+export interface CrmTemplate {
+  id: string;
+  firmId: string;
+  title: string;
+  channel: TemplateChannel;
+  bodyTemplate: string;
+  category?: string | null;
+  archivedAt?: string | null;
+  archivedBy?: string | null;
+  createdBy?: string;
+  updatedBy?: string;
+  createdAt?: string;
+  updatedAt?: string;
+  version: number;
+}
+
+export interface RenderTemplateInput {
+  templateId: string;
+  nextDate?: string;
+  instrumentLabel?: string;
+}
+
+export interface RenderTemplateResponse {
+  templateId: string;
+  channel: TemplateChannel;
+  destination?: string | null;
+  renderedText: string;
+  handoffOnly: boolean;
+  autoSent: boolean;
+}
+
+// M3 Calendar .ics Export
+export interface CalendarIcsExportResponse {
+  filename: string;
+  contentType: string;
+  ics: string;
+}
+
+// M3 Scoped Audit Log
+export type AuditEntityTypeFilter =
+  | "ALL"
+  | "CRM_CLIENT"
+  | "CRM_TASK"
+  | "CRM_PORTFOLIO_LINK"
+  | "CRM_EXPORT"
+  | "SECURITY_EVENT";
+
+export interface AuditLogItem {
+  id: string;
+  firmId?: string;
+  actorId?: string;
+  actorUsername?: string;
+  actorRole?: string;
+  action: string;
+  entityType: string;
+  entityId?: string | null;
+  timestamp: string;
+  reason?: string | null;
+  metadata?: Record<string, unknown>;
+  beforeSnapshot?: Record<string, unknown> | null;
+  afterSnapshot?: Record<string, unknown> | null;
+}
+
+// M4 Optional Consent-Based Redacted AI Draft Assist
+export interface AiStatusResponse {
+  enabled: boolean;
+  mode: "REDACTED_DRAFT_ASSIST" | "DISABLED" | string;
+  disclaimer: string;
+}
+
+export type AiDraftPurpose =
+  | "FOLLOW_UP"
+  | "MATURITY_CHECKIN"
+  | "ONBOARDING_NUDGE";
+
+export type AiDraftChannel = "WHATSAPP" | "EMAIL" | "CALL_SCRIPT";
+
+export interface AiDraftInput {
+  consentConfirmed: boolean;
+  purpose: AiDraftPurpose;
+  channel: AiDraftChannel;
+  contextNote?: string;
+  nextDate?: string;
+}
+
+export interface AiDraftResponse {
+  reviewRequired: boolean;
+  autoSend: boolean;
+  channel: AiDraftChannel;
+  purpose: AiDraftPurpose;
+  redactedContext?: Record<string, unknown> | string;
+  draftText: string;
+  disclaimer: string;
+}
+
 export interface ApiErrorPayload {
   code: string;
   error: string;

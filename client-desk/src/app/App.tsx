@@ -309,6 +309,7 @@ export function App() {
           {route === "clients" && selectedClientId && (
             <ClientProfileScreen
               clientId={selectedClientId}
+              userRole={user.role}
               defaultFollowUpDays={activeSettings.defaultFollowUpDays}
               onBack={() => setSelectedClientId(null)}
               onNotify={(msg) => {

@@ -29,6 +29,8 @@ const { createCrmService } = require("./crmService");
 const { createWealthProjectionService } = require("../wealth/wealthProjectionService");
 const { createCrmIntegrationService } = require("./crmIntegrationService");
 const { createCrmIntegrationRouter } = require("./crmIntegrationRoutes");
+const { createCrmPhase3Service } = require("./crmPhase3Service");
+const { createCrmPhase3Router } = require("./crmPhase3Routes");
 
 function createCrmRouter({
   dbManager,
@@ -48,6 +50,8 @@ function createCrmRouter({
   serviceOverride = null,
   wealthProjectionService = null,
   integrationServiceOverride = null,
+  phase3ServiceOverride = null,
+  aiDraftingEnabled,
 }) {
   const router = express.Router();
   const crmAccess = createCrmAccess(dbManager);
@@ -74,6 +78,22 @@ function createCrmRouter({
       auditLogger,
       crmAccess,
       wealthProjectionService: wealthService,
+    });
+  const isAiDraftingEnabled =
+    typeof aiDraftingEnabled === "function"
+      ? () => Boolean(aiDraftingEnabled())
+      : typeof aiDraftingEnabled === "boolean"
+      ? () => aiDraftingEnabled
+      : () => process.env.AI_DRAFTING_ENABLED === "true";
+  const phase3Service =
+    phase3ServiceOverride ||
+    createCrmPhase3Service({
+      dbManager,
+      auditedCommit,
+      auditLogger,
+      crmAccess,
+      service,
+      isAiDraftingEnabled,
     });
 
   const requireCrmSession = createRequireCrmSession({
@@ -888,6 +908,16 @@ function createCrmRouter({
     "/",
     createCrmIntegrationRouter({
       integrationService,
+      service,
+      requireCrmPermission,
+      handleAsync,
+    }),
+  );
+
+  router.use(
+    "/",
+    createCrmPhase3Router({
+      phase3Service,
       service,
       requireCrmPermission,
       handleAsync,

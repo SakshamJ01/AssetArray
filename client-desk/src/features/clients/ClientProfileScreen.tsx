@@ -7,29 +7,54 @@ import {
   createFinancialEvent,
   createOnboardingCase,
   createOpportunity,
+  generateClientAiDraft,
+  getAiStatus,
+  getClientAssignments,
   getClientDetail,
   getClientTimeline,
+  listTemplates,
+  renderClientTemplate,
   restoreClient,
   transitionOpportunity,
   updateClient,
+  updateClientAssignments,
   updateOnboardingStep,
 } from "../../api/endpoints";
 import type {
+  AiDraftChannel,
+  AiDraftPurpose,
+  AiDraftResponse,
+  AiStatusResponse,
+  ClientAssignmentsResponse,
   ClientDetailResponse,
   ClientPriority,
   ContactChannel,
+  CrmTemplate,
   FinancialEventStatus,
   FinancialEventType,
   LifecycleStatus,
   OnboardingStepStatus,
   OpportunityStage,
   TimelineItem,
+  UserRole,
 } from "../../api/types";
 import { InteractionLoggerModal } from "../../components/InteractionLoggerModal";
-import { Badge, EmptyState, ErrorBanner, LoadingPanel, Modal } from "../../components/ui";
+import {
+  Badge,
+  EmptyState,
+  ErrorBanner,
+  LoadingPanel,
+  Modal,
+  StatusNotice,
+} from "../../components/ui";
 import { PortfolioLinkPanel } from "../integration/PortfolioLinkPanel";
 import { formatDateTimeIst, formatInrDecimal, formatReadableDate, getTodayIst } from "../../utils/date";
-import { evaluateHandoffAvailability, type PendingHandoff } from "../../utils/handoff";
+import {
+  buildMailtoDraftHref,
+  buildWhatsAppDraftHref,
+  evaluateHandoffAvailability,
+  type PendingHandoff,
+} from "../../utils/handoff";
 
 type ProfileTab =
   | "timeline"
@@ -44,20 +69,54 @@ const LEAD_DAY_CHOICES = [30, 14, 7];
 
 export function ClientProfileScreen({
   clientId,
+  userRole = "ADVISOR",
   defaultFollowUpDays,
   onBack,
   onNotify,
 }: {
   clientId: string;
+  userRole?: UserRole | string;
   defaultFollowUpDays: number;
   onBack: () => void;
   onNotify: (msg: string) => void;
 }) {
+  const isAdmin = String(userRole || "ADVISOR").toUpperCase() === "ADMIN";
   const [detail, setDetail] = useState<ClientDetailResponse | null>(null);
   const [timeline, setTimeline] = useState<TimelineItem[]>([]);
   const [tab, setTab] = useState<ProfileTab>("timeline");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+
+  // M3 Team & Access (ADMIN only)
+  const [assignmentsData, setAssignmentsData] =
+    useState<ClientAssignmentsResponse | null>(null);
+  const [assignmentsLoading, setAssignmentsLoading] = useState(false);
+  const [assignmentsSaving, setAssignmentsSaving] = useState(false);
+  const [assignmentsError, setAssignmentsError] = useState<string | null>(null);
+  const [assignmentsNotice, setAssignmentsNotice] = useState<string | null>(null);
+  const [selectedOwnerId, setSelectedOwnerId] = useState("");
+  const [selectedUserIds, setSelectedUserIds] = useState<string[]>([]);
+  const [reassignOpenTasks, setReassignOpenTasks] = useState(false);
+
+  // M3 & M4 Draft & Templates Modal
+  const [draftOpen, setDraftOpen] = useState(false);
+  const [draftLoading, setDraftLoading] = useState(false);
+  const [draftError, setDraftError] = useState<string | null>(null);
+  const [draftNotice, setDraftNotice] = useState<string | null>(null);
+  const [templates, setTemplates] = useState<CrmTemplate[]>([]);
+  const [selectedTemplateId, setSelectedTemplateId] = useState("");
+  const [tplNextDate, setTplNextDate] = useState("");
+  const [tplInstrumentLabel, setTplInstrumentLabel] = useState("");
+  const [tplRendering, setTplRendering] = useState(false);
+  const [renderedDraft, setRenderedDraft] = useState("");
+  const [aiStatus, setAiStatus] = useState<AiStatusResponse | null>(null);
+  const [aiPurpose, setAiPurpose] = useState<AiDraftPurpose>("FOLLOW_UP");
+  const [aiChannel, setAiChannel] = useState<AiDraftChannel>("WHATSAPP");
+  const [aiContextNote, setAiContextNote] = useState("");
+  const [aiNextDate, setAiNextDate] = useState("");
+  const [aiConsentConfirmed, setAiConsentConfirmed] = useState(false);
+  const [aiGenerating, setAiGenerating] = useState(false);
+  const [aiDraft, setAiDraft] = useState<AiDraftResponse | null>(null);
 
   // Modals
   const [logOpen, setLogOpen] = useState(false);
@@ -119,9 +178,38 @@ export function ClientProfileScreen({
     }
   }, [clientId]);
 
+  const loadAssignments = useCallback(async () => {
+    if (!isAdmin) return;
+    setAssignmentsLoading(true);
+    setAssignmentsError(null);
+    try {
+      const res = await getClientAssignments(clientId);
+      setAssignmentsData(res);
+      setSelectedOwnerId(res.ownerId || "");
+      setSelectedUserIds(
+        (res.assignments || [])
+          .filter((a) => !a.status || a.status === "ACTIVE")
+          .map((a) => a.userId)
+      );
+      setReassignOpenTasks(false);
+    } catch (err) {
+      setAssignmentsError(
+        err instanceof Error ? err.message : "Failed to load team assignments."
+      );
+    } finally {
+      setAssignmentsLoading(false);
+    }
+  }, [clientId, isAdmin]);
+
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  useEffect(() => {
+    if (isAdmin) {
+      void loadAssignments();
+    }
+  }, [isAdmin, loadAssignments]);
 
   useEffect(() => {
     if (!pendingHandoff) return;
@@ -164,6 +252,141 @@ export function ClientProfileScreen({
     clientName: client.displayName,
   });
 
+  async function openDraftModal() {
+    setDraftOpen(true);
+    setDraftLoading(true);
+    setDraftError(null);
+    setDraftNotice(null);
+    setAiConsentConfirmed(false);
+    try {
+      const [tplRes, aiRes] = await Promise.all([
+        listTemplates(),
+        getAiStatus().catch(
+          (): AiStatusResponse => ({
+            enabled: false,
+            mode: "DISABLED",
+            disclaimer:
+              "Drafts require human review. Never automated financial advice.",
+          })
+        ),
+      ]);
+      const activeTemplates = (tplRes.items || []).filter((t) => !t.archivedAt);
+      setTemplates(activeTemplates);
+      setSelectedTemplateId((prev) =>
+        prev && activeTemplates.some((t) => t.id === prev)
+          ? prev
+          : activeTemplates[0]?.id || ""
+      );
+      setAiStatus(aiRes);
+    } catch (err) {
+      setDraftError(
+        err instanceof Error ? err.message : "Failed to load draft templates."
+      );
+    } finally {
+      setDraftLoading(false);
+    }
+  }
+
+  async function handleSaveAssignments(e: React.FormEvent) {
+    e.preventDefault();
+    if (!isAdmin || !assignmentsData) return;
+    setAssignmentsSaving(true);
+    setAssignmentsError(null);
+    setAssignmentsNotice(null);
+    try {
+      const res = await updateClientAssignments(client.id, {
+        expectedVersion: assignmentsData.version,
+        userIds: selectedUserIds,
+        ownerId: selectedOwnerId || assignmentsData.ownerId,
+        reassignOpenTasks,
+      });
+      setAssignmentsData((prev) =>
+        prev
+          ? {
+              ...prev,
+              ownerId: res.ownerId,
+              version: res.version,
+              assignments: res.assignments,
+            }
+          : prev
+      );
+      setSelectedOwnerId(res.ownerId);
+      setSelectedUserIds(
+        (res.assignments || [])
+          .filter((a) => !a.status || a.status === "ACTIVE")
+          .map((a) => a.userId)
+      );
+      setAssignmentsNotice("Team assignments saved.");
+      onNotify("Client team assignments updated.");
+      await loadAll();
+    } catch (err) {
+      setAssignmentsError(
+        err instanceof Error ? err.message : "Could not save team assignments."
+      );
+    } finally {
+      setAssignmentsSaving(false);
+    }
+  }
+
+  async function handleRenderTemplate(e: React.FormEvent) {
+    e.preventDefault();
+    if (!selectedTemplateId) return;
+    setTplRendering(true);
+    setDraftError(null);
+    setDraftNotice(null);
+    try {
+      const res = await renderClientTemplate(client.id, {
+        templateId: selectedTemplateId,
+        nextDate: tplNextDate || undefined,
+        instrumentLabel: tplInstrumentLabel.trim() || undefined,
+      });
+      setRenderedDraft(res.renderedText);
+      setDraftNotice("Template preview generated (manual handoff only — never auto-sent).");
+    } catch (err) {
+      setDraftError(
+        err instanceof Error ? err.message : "Could not render template."
+      );
+    } finally {
+      setTplRendering(false);
+    }
+  }
+
+  async function handleGenerateAiDraft(e: React.FormEvent) {
+    e.preventDefault();
+    if (!aiConsentConfirmed) return;
+    setAiGenerating(true);
+    setDraftError(null);
+    setDraftNotice(null);
+    try {
+      const res = await generateClientAiDraft(client.id, {
+        consentConfirmed: true,
+        purpose: aiPurpose,
+        channel: aiChannel,
+        contextNote: aiContextNote.trim() || undefined,
+        nextDate: aiNextDate || undefined,
+      });
+      setAiDraft(res);
+      setDraftNotice("Redacted AI draft generated. Human review required before sending.");
+    } catch (err) {
+      setDraftError(
+        err instanceof Error ? err.message : "Could not generate redacted draft."
+      );
+    } finally {
+      setAiGenerating(false);
+    }
+  }
+
+  async function copyText(text: string, label: string) {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+      }
+      setDraftNotice(`${label} copied to clipboard (manual handoff only).`);
+    } catch {
+      setDraftNotice(`Ready to copy ${label.toLowerCase()} manually from the preview box.`);
+    }
+  }
+
   async function handleSaveEdit(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
@@ -180,6 +403,9 @@ export function ClientProfileScreen({
       setEditOpen(false);
       onNotify("Client profile updated.");
       await loadAll();
+      if (isAdmin) {
+        await loadAssignments();
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Update failed.");
     }
@@ -347,6 +573,13 @@ export function ClientProfileScreen({
             >
               + Log Interaction
             </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => void openDraftModal()}
+            >
+              Draft Message
+            </button>
             <button type="button" className="btn btn-sm" onClick={() => setEditOpen(true)}>
               Edit
             </button>
@@ -358,6 +591,117 @@ export function ClientProfileScreen({
           </p>
         )}
       </section>
+
+      {isAdmin && (
+        <section className="card stack-md" aria-label="Team & Access">
+          <div className="row-between">
+            <div>
+              <h2 style={{ margin: 0, fontSize: 17 }}>Team &amp; Access</h2>
+              <p className="page-subtitle">
+                Assign firm advisers or reassign primary ownership (CAS protected).
+              </p>
+            </div>
+            {assignmentsData && (
+              <Badge tone="info">
+                {selectedUserIds.length} Assigned · v{assignmentsData.version}
+              </Badge>
+            )}
+          </div>
+
+          {assignmentsError && (
+            <ErrorBanner
+              message={assignmentsError}
+              onDismiss={() => setAssignmentsError(null)}
+            />
+          )}
+          {assignmentsNotice && (
+            <StatusNotice
+              message={assignmentsNotice}
+              onDismiss={() => setAssignmentsNotice(null)}
+            />
+          )}
+
+          {assignmentsLoading && !assignmentsData ? (
+            <LoadingPanel label="Loading team assignments..." />
+          ) : assignmentsData ? (
+            <form className="stack-md" onSubmit={handleSaveAssignments}>
+              <div className="form-grid form-grid-2">
+                <label className="field">
+                  <span className="field-label">Primary Owner</span>
+                  <select
+                    className="select"
+                    aria-label="Primary Owner"
+                    value={selectedOwnerId}
+                    disabled={assignmentsSaving}
+                    onChange={(e) => setSelectedOwnerId(e.target.value)}
+                  >
+                    {assignmentsData.firmUsers.map((u) => (
+                      <option key={u.id} value={u.id}>
+                        {u.displayName} ({u.role})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="row-wrap" style={{ alignSelf: "end", minHeight: 44 }}>
+                  <input
+                    type="checkbox"
+                    checked={reassignOpenTasks}
+                    disabled={assignmentsSaving}
+                    onChange={(e) => setReassignOpenTasks(e.target.checked)}
+                  />
+                  <span>Reassign open tasks to primary owner</span>
+                </label>
+              </div>
+
+              <div className="stack-sm">
+                <span className="field-label">Assigned Firm Users</span>
+                <div className="row-wrap">
+                  {assignmentsData.firmUsers.map((u) => {
+                    const checked = selectedUserIds.includes(u.id);
+                    return (
+                      <label
+                        key={u.id}
+                        className="row-wrap"
+                        style={{
+                          border: "1px solid var(--border-subtle)",
+                          borderRadius: "var(--radius-sm)",
+                          padding: "6px 10px",
+                          minHeight: 40,
+                        }}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          disabled={assignmentsSaving}
+                          onChange={(e) =>
+                            setSelectedUserIds((prev) =>
+                              e.target.checked
+                                ? [...prev, u.id]
+                                : prev.filter((id) => id !== u.id)
+                            )
+                          }
+                        />
+                        <span>
+                          {u.displayName} ({u.role})
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                className="btn btn-primary"
+                disabled={assignmentsSaving}
+                style={{ alignSelf: "flex-start" }}
+              >
+                {assignmentsSaving ? "Saving..." : "Save Team & Access"}
+              </button>
+            </form>
+          ) : null}
+        </section>
+      )}
 
       <div className="tabs" role="tablist" aria-label="Client profile sections">
         {(
@@ -894,6 +1238,281 @@ export function ClientProfileScreen({
           void loadAll();
         }}
       />
+
+      <Modal open={draftOpen} title="Draft & Templates" onClose={() => setDraftOpen(false)}>
+        <div className="stack-md">
+          {draftError && (
+            <ErrorBanner message={draftError} onDismiss={() => setDraftError(null)} />
+          )}
+          {draftNotice && (
+            <StatusNotice message={draftNotice} onDismiss={() => setDraftNotice(null)} />
+          )}
+
+          {draftLoading ? (
+            <LoadingPanel label="Loading approved templates and workspace policy..." />
+          ) : (
+            <>
+              <form className="card stack-sm" onSubmit={handleRenderTemplate}>
+                <strong>Approved Firm Templates</strong>
+                {templates.length === 0 ? (
+                  <p style={{ margin: 0, fontSize: 13, color: "var(--text-muted)" }}>
+                    No active approved templates published yet. Administrators can create templates in Settings.
+                  </p>
+                ) : (
+                  <>
+                    <label className="field">
+                      <span className="field-label">Select Approved Template</span>
+                      <select
+                        className="select"
+                        aria-label="Select Approved Template"
+                        value={selectedTemplateId}
+                        onChange={(e) => setSelectedTemplateId(e.target.value)}
+                      >
+                        {templates.map((t) => (
+                          <option key={t.id} value={t.id}>
+                            {t.title} ({t.channel})
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <div className="form-grid form-grid-2">
+                      <label className="field">
+                        <span className="field-label">Next Date (optional)</span>
+                        <input
+                          type="date"
+                          className="input"
+                          value={tplNextDate}
+                          onChange={(e) => setTplNextDate(e.target.value)}
+                        />
+                      </label>
+                      <label className="field">
+                        <span className="field-label">Instrument Label (optional)</span>
+                        <input
+                          className="input"
+                          value={tplInstrumentLabel}
+                          onChange={(e) => setTplInstrumentLabel(e.target.value)}
+                          placeholder="e.g., HDFC FD #4021"
+                        />
+                      </label>
+                    </div>
+                    <button
+                      type="submit"
+                      className="btn btn-primary"
+                      disabled={tplRendering || !selectedTemplateId}
+                      style={{ alignSelf: "flex-start" }}
+                    >
+                      {tplRendering ? "Rendering..." : "Generate Handoff Preview"}
+                    </button>
+                  </>
+                )}
+
+                {renderedDraft && (
+                  <div className="stack-sm">
+                    <label className="field">
+                      <span className="field-label">Personalized Handoff Preview (Never Auto-Sent)</span>
+                      <textarea
+                        className="textarea"
+                        value={renderedDraft}
+                        onChange={(e) => setRenderedDraft(e.target.value)}
+                      />
+                    </label>
+                    <div className="row-wrap">
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => void copyText(renderedDraft, "Template draft")}
+                      >
+                        Copy Draft
+                      </button>
+                      {(() => {
+                        const waHref = buildWhatsAppDraftHref(
+                          client.phone,
+                          renderedDraft,
+                          client.contactConsent
+                        );
+                        const mailHref = buildMailtoDraftHref(
+                          client.email,
+                          `Follow-up for ${client.displayName}`,
+                          renderedDraft,
+                          client.contactConsent
+                        );
+                        return (
+                          <>
+                            {waHref ? (
+                              <a
+                                href={waHref}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="btn btn-sm"
+                              >
+                                Open WhatsApp Handoff
+                              </a>
+                            ) : (
+                              <button type="button" className="btn btn-sm" disabled>
+                                Open WhatsApp Handoff
+                              </button>
+                            )}
+                            {mailHref ? (
+                              <a href={mailHref} className="btn btn-sm">
+                                Open Email Handoff
+                              </a>
+                            ) : (
+                              <button type="button" className="btn btn-sm" disabled>
+                                Open Email Handoff
+                              </button>
+                            )}
+                          </>
+                        );
+                      })()}
+                    </div>
+                  </div>
+                )}
+              </form>
+
+              <section className="card stack-sm" aria-label="AI Draft Assist">
+                <div className="row-between">
+                  <strong>AI Draft Assist (Redacted)</strong>
+                  <Badge tone={aiStatus?.enabled ? "info" : "neutral"}>
+                    {aiStatus?.enabled ? "REDACTED_DRAFT_ASSIST" : "DISABLED"}
+                  </Badge>
+                </div>
+
+                {!aiStatus?.enabled ? (
+                  <StatusNotice message="AI Draft Assist is disabled by workspace policy (manual templates remain active)" />
+                ) : (
+                  <form className="stack-sm" onSubmit={handleGenerateAiDraft}>
+                    <div className="form-grid form-grid-2">
+                      <label className="field">
+                        <span className="field-label">Purpose</span>
+                        <select
+                          className="select"
+                          aria-label="AI Draft Purpose"
+                          value={aiPurpose}
+                          onChange={(e) => setAiPurpose(e.target.value as AiDraftPurpose)}
+                        >
+                          <option value="FOLLOW_UP">Follow-up</option>
+                          <option value="MATURITY_CHECKIN">Maturity Check-in</option>
+                          <option value="ONBOARDING_NUDGE">Onboarding Nudge</option>
+                        </select>
+                      </label>
+                      <label className="field">
+                        <span className="field-label">Channel</span>
+                        <select
+                          className="select"
+                          aria-label="AI Draft Channel"
+                          value={aiChannel}
+                          onChange={(e) => setAiChannel(e.target.value as AiDraftChannel)}
+                        >
+                          <option value="WHATSAPP">WhatsApp</option>
+                          <option value="EMAIL">Email</option>
+                          <option value="CALL_SCRIPT">Call Script</option>
+                        </select>
+                      </label>
+                    </div>
+                    <div className="form-grid form-grid-2">
+                      <label className="field">
+                        <span className="field-label">Context Note (optional)</span>
+                        <input
+                          className="input"
+                          value={aiContextNote}
+                          onChange={(e) => setAiContextNote(e.target.value)}
+                          placeholder="Brief context (PII automatically scrubbed)"
+                        />
+                      </label>
+                      <label className="field">
+                        <span className="field-label">Next Date (optional)</span>
+                        <input
+                          type="date"
+                          className="input"
+                          value={aiNextDate}
+                          onChange={(e) => setAiNextDate(e.target.value)}
+                        />
+                      </label>
+                    </div>
+                    <label className="row-wrap" style={{ minHeight: 36 }}>
+                      <input
+                        type="checkbox"
+                        checked={aiConsentConfirmed}
+                        onChange={(e) => setAiConsentConfirmed(e.target.checked)}
+                      />
+                      <span>I confirm consent to generate a redacted draft (PII scrubbed)</span>
+                    </label>
+                    <button
+                      type="submit"
+                      className="btn btn-primary"
+                      disabled={!aiConsentConfirmed || aiGenerating}
+                      style={{ alignSelf: "flex-start" }}
+                    >
+                      {aiGenerating ? "Generating Redacted Draft..." : "Generate Redacted Draft"}
+                    </button>
+
+                    {aiDraft && (
+                      <div className="stack-sm">
+                        <div className="banner banner-warn" role="status">
+                          <div className="row-wrap">
+                            <Badge tone="warn">REVIEW_REQUIRED</Badge>
+                            <span>
+                              {aiDraft.disclaimer ||
+                                "Human review required before sending. Not financial advice."}
+                            </span>
+                          </div>
+                        </div>
+                        <textarea
+                          className="textarea"
+                          aria-label="AI Redacted Draft Preview"
+                          value={aiDraft.draftText}
+                          readOnly
+                        />
+                        <div className="row-wrap">
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            onClick={() => void copyText(aiDraft.draftText, "Redacted AI draft")}
+                          >
+                            Copy AI Draft
+                          </button>
+                          {(() => {
+                            const waHref = buildWhatsAppDraftHref(
+                              client.phone,
+                              aiDraft.draftText,
+                              client.contactConsent
+                            );
+                            const mailHref = buildMailtoDraftHref(
+                              client.email,
+                              `Follow-up for ${client.displayName}`,
+                              aiDraft.draftText,
+                              client.contactConsent
+                            );
+                            return (
+                              <>
+                                {waHref && (
+                                  <a
+                                    href={waHref}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="btn btn-sm"
+                                  >
+                                    Open WhatsApp Handoff
+                                  </a>
+                                )}
+                                {mailHref && (
+                                  <a href={mailHref} className="btn btn-sm">
+                                    Open Email Handoff
+                                  </a>
+                                )}
+                              </>
+                            );
+                          })()}
+                        </div>
+                      </div>
+                    )}
+                  </form>
+                )}
+              </section>
+            </>
+          )}
+        </div>
+      </Modal>
 
       <Modal open={editOpen} title="Edit Client" onClose={() => setEditOpen(false)}>
         <form className="stack-md" onSubmit={handleSaveEdit}>

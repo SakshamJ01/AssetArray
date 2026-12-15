@@ -2653,17 +2653,112 @@ function createCrmService({ dbManager, auditedCommit, auditLogger, crmAccess }) 
     return exported;
   }
 
+const SENSITIVE_AUDIT_KEYS = new Set([
+  "phone",
+  "normalizedPhone",
+  "clientPhone",
+  "email",
+  "normalizedEmail",
+  "clientEmail",
+  "notes",
+  "note",
+  "sourceNote",
+  "password",
+  "passwordHash",
+  "passwordSalt",
+  "googleId",
+  "token",
+  "accessToken",
+  "refreshToken",
+  "csrfToken",
+  "secret",
+  "pan",
+  "aadhaar",
+  "taxId",
+  "address",
+]);
+
+function redactAuditValue(value, depth = 0) {
+  if (value === null || value === undefined) return value;
+  if (depth > 8) return "[REDACTED_DEPTH]";
+  if (Array.isArray(value)) {
+    return value.map((item) => redactAuditValue(item, depth + 1));
+  }
+  if (typeof value === "object") {
+    const out = {};
+    for (const [k, v] of Object.entries(value)) {
+      if (SENSITIVE_AUDIT_KEYS.has(k)) {
+        out[k] = v !== null && v !== undefined && v !== "" ? "[REDACTED]" : v === "" ? "" : null;
+      } else {
+        out[k] = redactAuditValue(v, depth + 1);
+      }
+    }
+    return out;
+  }
+  return value;
+}
+
   async function getAuditLogs(req, query = {}) {
     if (!auditLogger) return { items: [] };
     const firmId = req.tenant.firmId;
     const limit = parseLimit(query.limit, 50, 200);
-    const opts = { limit, requireStorage: false };
-    if (query.entityType) opts.entityType = String(query.entityType).toUpperCase();
-    if (query.entityId) opts.entityId = String(query.entityId);
-    if (!crmAccess.isAdmin(req)) {
-      opts.clientIds = await crmAccess.listAccessibleClientIds(req);
+    const clientId =
+      query.clientId !== undefined && query.clientId !== null && String(query.clientId).trim() !== ""
+        ? String(query.clientId).trim()
+        : null;
+    if (clientId) {
+      await crmAccess.assertClientAccess(req, clientId);
     }
-    const items = await auditLogger.getEvents(firmId, opts);
+    const action =
+      query.action !== undefined && query.action !== null && String(query.action).trim() !== ""
+        ? String(query.action).trim()
+        : null;
+    const entityType = query.entityType ? String(query.entityType).trim().toUpperCase() : null;
+    const entityId = query.entityId ? String(query.entityId).trim() : null;
+
+    let rawItems = [];
+    if (auditLogger.auditCollection) {
+      const filter = { firmId: String(firmId) };
+      if (entityType) filter.entityType = entityType;
+      if (entityId) filter.entityId = entityId;
+      if (action) filter.action = action;
+      if (clientId) {
+        filter.$or = [
+          { "metadata.clientId": clientId },
+          { entityType: "CRM_CLIENT", entityId: clientId },
+        ];
+      } else if (!crmAccess.isAdmin(req)) {
+        const accessibleIds = await crmAccess.listAccessibleClientIds(req);
+        filter["metadata.clientId"] = { $in: accessibleIds };
+      }
+      rawItems = await auditLogger.auditCollection
+        .find(filter, { projection: { _id: 0 } })
+        .sort({ timestamp: -1, id: -1 })
+        .limit(limit)
+        .toArray();
+    } else {
+      const opts = { limit: action ? 200 : limit, requireStorage: false };
+      if (entityType) opts.entityType = entityType;
+      if (entityId) opts.entityId = entityId;
+      if (clientId) opts.clientId = clientId;
+      else if (!crmAccess.isAdmin(req)) {
+        opts.clientIds = await crmAccess.listAccessibleClientIds(req);
+      }
+      rawItems = await auditLogger.getEvents(firmId, opts);
+      if (action) {
+        rawItems = rawItems.filter((ev) => ev.action === action).slice(0, limit);
+      }
+    }
+
+    const items = rawItems.map((ev) => {
+      const { _id: _omit, ...rest } = ev;
+      return {
+        ...rest,
+        beforeSnapshot: redactAuditValue(rest.beforeSnapshot),
+        afterSnapshot: redactAuditValue(rest.afterSnapshot),
+        metadata: redactAuditValue(rest.metadata),
+      };
+    });
     return { items };
   }
 

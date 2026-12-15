@@ -145,6 +145,7 @@ export interface RequestOptions {
   idempotencyKey?: string;
   skipAuthRetry?: boolean;
   signal?: AbortSignal;
+  accept?: string;
 }
 
 export async function apiRequest<T>(
@@ -157,7 +158,7 @@ export async function apiRequest<T>(
 
   const execute = async (): Promise<Response> => {
     const headers: Record<string, string> = {
-      Accept: "application/json",
+      Accept: options.accept || "application/json",
     };
     if (options.body !== undefined) {
       headers["Content-Type"] = "application/json";
@@ -228,6 +229,20 @@ export async function apiRequest<T>(
       contentType,
       csv,
       rowCount: Math.max(0, csv.trim().split(/\r?\n/).length - 1),
+    } as unknown as T;
+  }
+
+  if (
+    contentType.includes("text/calendar") ||
+    (pathOnly.endsWith(".ics") && !contentType.includes("application/json"))
+  ) {
+    const ics = await res.text();
+    const disposition = res.headers.get("content-disposition") || "";
+    const match = /filename="?([^";\r\n]+)"?/i.exec(disposition);
+    return {
+      filename: (match?.[1] || "client-desk-calendar.ics").trim(),
+      contentType: contentType || "text/calendar; charset=utf-8",
+      ics,
     } as unknown as T;
   }
 

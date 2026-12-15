@@ -2,7 +2,11 @@ import React, { useEffect, useState } from "react";
 import { updateWorkspaceSettings } from "../../api/endpoints";
 import type { CrmUser, WeekendShiftPolicy, WorkspaceSettings } from "../../api/types";
 import { Badge, ErrorBanner } from "../../components/ui";
+import { AuditLogPanel } from "../audit/AuditLogPanel";
 import { CrosswalkPreviewPanel } from "../integration/CrosswalkPreviewPanel";
+import { TemplatesPanel } from "../templates/TemplatesPanel";
+
+type SettingsTab = "workspace" | "templates" | "audit";
 
 export function SettingsScreen({
   user,
@@ -19,9 +23,16 @@ export function SettingsScreen({
   onSignOut: () => void;
   onNotify: (msg: string) => void;
 }) {
+  const roleUpper = String(user.role || "").toUpperCase();
   const isAdmin =
-    String(user.role || "").toUpperCase() === "ADMIN" ||
+    roleUpper === "ADMIN" ||
     Boolean(permissions?.some((p) => p === "crm:admin" || p === "CRM_ADMIN"));
+  const canViewAudit =
+    isAdmin ||
+    roleUpper === "COMPLIANCE" ||
+    Boolean(permissions?.some((p) => p === "audit:read" || p === "AUDIT_READ"));
+
+  const [tab, setTab] = useState<SettingsTab>("workspace");
 
   const [firmName, setFirmName] = useState(settings.firmName || "");
   const [timezone, setTimezone] = useState(settings.timezone || "Asia/Kolkata");
@@ -91,7 +102,41 @@ export function SettingsScreen({
         </button>
       </section>
 
-      <form className="card stack-md" onSubmit={handleSave}>
+      <div className="tabs" role="tablist" aria-label="Settings sections">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === "workspace"}
+          className="tab-btn"
+          onClick={() => setTab("workspace")}
+        >
+          Workspace &amp; Crosswalk
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === "templates"}
+          className="tab-btn"
+          onClick={() => setTab("templates")}
+        >
+          Communication Templates
+        </button>
+        {canViewAudit && (
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "audit"}
+            className="tab-btn"
+            onClick={() => setTab("audit")}
+          >
+            Audit Log
+          </button>
+        )}
+      </div>
+
+      {tab === "workspace" && (
+        <>
+          <form className="card stack-md" onSubmit={handleSave}>
         <div className="row-between">
           <h2 style={{ margin: 0, fontSize: 17 }}>Workspace &amp; Reminder Preferences</h2>
           <div className="row-wrap">
@@ -188,7 +233,15 @@ export function SettingsScreen({
         </button>
       </form>
 
-      {isAdmin && <CrosswalkPreviewPanel />}
+          {isAdmin && <CrosswalkPreviewPanel />}
+        </>
+      )}
+
+      {tab === "templates" && (
+        <TemplatesPanel isAdmin={isAdmin} onNotify={onNotify} />
+      )}
+
+      {tab === "audit" && canViewAudit && <AuditLogPanel />}
     </div>
   );
 }

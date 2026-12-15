@@ -1,8 +1,14 @@
 import { apiRequest, clearAuthState, createIdempotencyKey, setInMemoryCsrfToken } from "./client";
 import { setScopeIdentity } from "./queryStore";
 import type {
+  AiDraftInput,
+  AiDraftResponse,
+  AiStatusResponse,
+  AuditLogItem,
   AuthSessionResponse,
+  CalendarIcsExportResponse,
   CalendarItem,
+  ClientAssignmentsResponse,
   ClientDetailResponse,
   ClientPriority,
   ContactChannel,
@@ -14,6 +20,7 @@ import type {
   CrmOpportunity,
   CrmPortfolioLink,
   CrmTask,
+  CrmTemplate,
   CrosswalkPreviewResponse,
   ExportResponse,
   FinancialEventStatus,
@@ -27,8 +34,13 @@ import type {
   PortfolioCandidate,
   PortfolioLinkScope,
   PortfolioSummaryProjection,
+  RenderTemplateInput,
+  RenderTemplateResponse,
+  TemplateChannel,
   TimelineItem,
   TodayResponse,
+  UpdateClientAssignmentsInput,
+  UpdateClientAssignmentsResponse,
   WorkspaceSettings,
   WorkloadReport,
 } from "./types";
@@ -655,4 +667,123 @@ export async function getClientPortfolioSummary(
 
 export async function getCrosswalkPreview(): Promise<CrosswalkPreviewResponse> {
   return apiRequest("/migration/crosswalk-preview");
+}
+
+// M3 Client Assignments
+export async function getClientAssignments(
+  clientId: string
+): Promise<ClientAssignmentsResponse> {
+  return apiRequest(`/clients/${encodeURIComponent(clientId)}/assignments`);
+}
+
+export async function updateClientAssignments(
+  clientId: string,
+  payload: UpdateClientAssignmentsInput
+): Promise<UpdateClientAssignmentsResponse> {
+  return apiRequest(`/clients/${encodeURIComponent(clientId)}/assignments`, {
+    method: "PUT",
+    body: payload,
+  });
+}
+
+// M3 Approved Templates
+export async function listTemplates(params?: {
+  includeArchived?: boolean;
+}): Promise<{ items: CrmTemplate[] }> {
+  return apiRequest(
+    `/templates${qs({ includeArchived: params?.includeArchived ? 1 : undefined })}`
+  );
+}
+
+export async function createTemplate(
+  payload: {
+    title: string;
+    channel: TemplateChannel;
+    bodyTemplate: string;
+    category?: string;
+  },
+  idempotencyKey = createIdempotencyKey("tpl-create")
+): Promise<{ template: CrmTemplate }> {
+  return apiRequest("/templates", {
+    method: "POST",
+    body: payload,
+    idempotencyKey,
+  });
+}
+
+export async function updateTemplate(
+  templateId: string,
+  payload: {
+    expectedVersion: number;
+    title?: string;
+    channel?: TemplateChannel;
+    bodyTemplate?: string;
+    category?: string | null;
+  }
+): Promise<{ template: CrmTemplate }> {
+  return apiRequest(`/templates/${encodeURIComponent(templateId)}`, {
+    method: "PATCH",
+    body: payload,
+  });
+}
+
+export async function archiveTemplate(
+  templateId: string,
+  expectedVersion: number,
+  idempotencyKey = createIdempotencyKey("tpl-archive")
+): Promise<{ template: CrmTemplate }> {
+  return apiRequest(`/templates/${encodeURIComponent(templateId)}/archive`, {
+    method: "POST",
+    body: { expectedVersion },
+    idempotencyKey,
+  });
+}
+
+export async function renderClientTemplate(
+  clientId: string,
+  payload: RenderTemplateInput
+): Promise<RenderTemplateResponse> {
+  return apiRequest(`/clients/${encodeURIComponent(clientId)}/render-template`, {
+    method: "POST",
+    body: payload,
+  });
+}
+
+// M3 Calendar .ics Export
+export async function exportCalendarIcs(
+  from: string,
+  to: string
+): Promise<CalendarIcsExportResponse> {
+  return apiRequest<CalendarIcsExportResponse>(
+    `/calendar/export.ics${qs({ from, to })}`,
+    {
+      accept: "text/calendar, application/json",
+    }
+  );
+}
+
+// M3 Scoped Audit Query
+export async function listAuditLogs(params?: {
+  entityType?: string;
+  entityId?: string;
+  clientId?: string;
+  action?: string;
+  limit?: number;
+}): Promise<{ items: AuditLogItem[] }> {
+  return apiRequest(`/audit${qs(params || {})}`);
+}
+
+// M4 Optional Consent-Based Redacted AI Draft Assist
+export async function getAiStatus(): Promise<AiStatusResponse> {
+  return apiRequest("/ai/status");
+}
+
+export async function generateClientAiDraft(
+  clientId: string,
+  payload: AiDraftInput
+): Promise<AiDraftResponse> {
+  return apiRequest(`/clients/${encodeURIComponent(clientId)}/ai-draft`, {
+    method: "POST",
+    body: payload,
+  });
 }

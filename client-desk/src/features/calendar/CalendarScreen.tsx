@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
-import { getCalendarItems } from "../../api/endpoints";
+import { exportCalendarIcs, getCalendarItems } from "../../api/endpoints";
 import type { CalendarItem } from "../../api/types";
 import { Badge, EmptyState, ErrorBanner, LoadingPanel } from "../../components/ui";
 import { addDaysYmd, formatReadableDate, getTodayIst } from "../../utils/date";
+import { triggerIcsDownload } from "../../utils/handoff";
 
 export function CalendarScreen({
   onOpenClient,
@@ -16,7 +17,23 @@ export function CalendarScreen({
   const [items, setItems] = useState<CalendarItem[]>([]);
   const [timezone, setTimezone] = useState("Asia/Kolkata");
   const [loading, setLoading] = useState(true);
+  const [exporting, setExporting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  async function handleExportIcs() {
+    setExporting(true);
+    setError(null);
+    try {
+      const res = await exportCalendarIcs(from, to);
+      triggerIcsDownload("client-desk-calendar.ics", res.ics);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Could not export .ics calendar."
+      );
+    } finally {
+      setExporting(false);
+    }
+  }
 
   const load = useCallback(async () => {
     setError(null);
@@ -58,6 +75,14 @@ export function CalendarScreen({
             Follow-up tasks and manual financial dates ({timezone})
           </p>
         </div>
+        <button
+          type="button"
+          className="btn btn-sm"
+          disabled={exporting}
+          onClick={() => void handleExportIcs()}
+        >
+          {exporting ? "Exporting .ics..." : "Export .ics"}
+        </button>
       </div>
 
       <section className="card stack-md" aria-label="Calendar range filter">

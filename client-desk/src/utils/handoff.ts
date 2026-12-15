@@ -86,5 +86,55 @@ export function triggerCsvDownload(filename: string, csvContent: string): void {
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  setTimeout(() => {
+    if (typeof URL.revokeObjectURL === "function") {
+      URL.revokeObjectURL(url);
+    }
+  }, 1000);
+}
+
+export function triggerIcsDownload(filename: string, icsContent: string): void {
+  const safeName =
+    filename.replace(/[^A-Za-z0-9._-]/g, "_") || "client-desk-calendar.ics";
+  const blob = new Blob([icsContent], { type: "text/calendar;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = safeName;
+  a.rel = "noopener noreferrer";
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => {
+    if (typeof URL.revokeObjectURL === "function") {
+      URL.revokeObjectURL(url);
+    }
+  }, 1000);
+}
+
+export function buildWhatsAppDraftHref(
+  phone?: string | null,
+  message?: string,
+  contactConsent?: ContactConsent | null
+): string | null {
+  if (contactConsent === false || contactConsent === "OPTED_OUT") return null;
+  const waDigits = normalizeWhatsAppDigits(phone);
+  if (!waDigits) return null;
+  return `https://wa.me/${waDigits}?text=${encodeURIComponent(message || "")}`;
+}
+
+export function buildMailtoDraftHref(
+  email?: string | null,
+  subject?: string,
+  body?: string,
+  contactConsent?: ContactConsent | null
+): string | null {
+  if (contactConsent === false || contactConsent === "OPTED_OUT") return null;
+  const trimmed = (email || "").trim();
+  if (!trimmed || !trimmed.includes("@")) return null;
+  const params = new URLSearchParams();
+  if (subject) params.set("subject", subject);
+  if (body) params.set("body", body);
+  const query = params.toString();
+  return query ? `mailto:${trimmed}?${query}` : `mailto:${trimmed}`;
 }

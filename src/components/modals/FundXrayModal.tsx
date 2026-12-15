@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from "react";
 import {
   Modal,
+  Platform,
   View,
   Text,
   StyleSheet,
@@ -42,38 +43,29 @@ export const FundXrayModal: React.FC<FundXrayModalProps> = ({
       setCurrentClientId(selectedClientId);
     } else if (client?.id) {
       setCurrentClientId(client.id);
+    } else if (clients && clients[0]?.id) {
+      setCurrentClientId(clients[0].id);
     }
-  }, [selectedClientId, client?.id]);
+  }, [selectedClientId, client?.id, clients]);
+
+  useEffect(() => {
+    if (!visible) return;
+    if (Platform.OS !== "web" || typeof window === "undefined" || typeof window.addEventListener !== "function") {
+      return;
+    }
+    const handleKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !event.defaultPrevented) {
+        event.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", handleKey);
+    return () => window.removeEventListener("keydown", handleKey);
+  }, [visible, onClose]);
 
   const activeClient = clients?.find((c) => c.id === currentClientId) || client;
 
-  const holdings: PortfolioHolding[] =
-    activeClient?.portfolio && activeClient.portfolio.length > 0
-      ? activeClient.portfolio
-      : [
-          {
-            id: "h_demo_1",
-            assetName: "HDFC Nifty 50 ETF",
-            assetClass: "Mutual Funds",
-            ticker: "HDFCNIFTY",
-            quantity: "500",
-            investedValue: "150000",
-            currentValue: "185000",
-            targetWeight: "50",
-            notes: "",
-          },
-          {
-            id: "h_demo_2",
-            assetName: "Parag Parikh Flexi Cap Fund",
-            assetClass: "Mutual Funds",
-            ticker: "PPFAS",
-            quantity: "2000",
-            investedValue: "200000",
-            currentValue: "280000",
-            targetWeight: "50",
-            notes: "",
-          },
-        ];
+  const holdings: PortfolioHolding[] = activeClient?.portfolio ?? [];
 
   const analysis = FundXrayService.analyzePortfolioOverlap(holdings);
 
@@ -96,7 +88,11 @@ export const FundXrayModal: React.FC<FundXrayModalProps> = ({
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
       <View style={[styles.modalOverlay, { backgroundColor: colors.overlay }]}>
-        <View style={[styles.modalContainer, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+        <View
+          accessibilityViewIsModal={true}
+          accessibilityLabel="Look-Through Fund X-Ray"
+          style={[styles.modalContainer, { backgroundColor: colors.surface, borderColor: colors.border }]}
+        >
           {/* Header */}
           <View style={[styles.header, { borderBottomColor: colors.border }]}>
             <View style={styles.headerLeft}>
@@ -112,7 +108,12 @@ export const FundXrayModal: React.FC<FundXrayModalProps> = ({
                 </Text>
               </View>
             </View>
-            <TouchableOpacity onPress={onClose} style={styles.closeBtn}>
+            <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel="Close Fund X-Ray modal"
+              onPress={onClose}
+              style={styles.closeBtn}
+            >
               <Ionicons name="close" size={22} color={colors.textMuted} />
             </TouchableOpacity>
           </View>
@@ -163,106 +164,151 @@ export const FundXrayModal: React.FC<FundXrayModalProps> = ({
           )}
 
           <ScrollView style={styles.scrollBody} contentContainerStyle={styles.scrollContent}>
-            {/* KPI Cards Row */}
-            <View style={styles.kpiRow}>
-              <View style={[styles.kpiCard, { backgroundColor: colors.surfaceMuted, borderColor: colors.border }]}>
-                <Text style={[styles.kpiLabel, { color: colors.textMuted }]}>Overlap Score</Text>
-                <Text
-                  style={[
-                    styles.kpiValue,
-                    {
-                      color:
-                        analysis.overlapScore > 50 ? colors.danger : colors.success,
-                    },
-                  ]}
-                >
-                  {analysis.overlapScore}%
+            {holdings.length === 0 ? (
+              <View style={[styles.emptyCard, { backgroundColor: colors.surfaceMuted, borderColor: colors.border }]}>
+                <Ionicons name="scan-outline" size={28} color={colors.textMuted} />
+                <Text style={[styles.emptyTitle, { color: colors.textPrimary }]}>
+                  Add holdings to analyze
                 </Text>
-                <Text style={[styles.kpiSub, { color: colors.textSecondary }]}>
-                  {analysis.overlapScore > 50 ? "High Duplicate Exposure" : "Healthy Diversification"}
+                <Text style={[styles.emptySub, { color: colors.textMuted }]}>
+                  No equity or mutual fund holdings are recorded for this client yet. Add holdings to compute look-through stock overlap and expense drag.
                 </Text>
               </View>
+            ) : (
+              <>
+                {/* KPI Cards Row */}
+                <View style={styles.kpiRow}>
+                  <View style={[styles.kpiCard, { backgroundColor: colors.surfaceMuted, borderColor: colors.border }]}>
+                    <Text style={[styles.kpiLabel, { color: colors.textMuted }]}>Overlap Score</Text>
+                    <Text
+                      style={[
+                        styles.kpiValue,
+                        {
+                          color:
+                            analysis.overlapScore > 50 ? colors.danger : colors.success,
+                        },
+                      ]}
+                    >
+                      {analysis.overlapScore}%
+                    </Text>
+                    <Text style={[styles.kpiSub, { color: colors.textSecondary }]}>
+                      {analysis.overlapScore > 50 ? "High Duplicate Exposure" : "Healthy Diversification"}
+                    </Text>
+                  </View>
 
-              <View style={[styles.kpiCard, { backgroundColor: colors.surfaceMuted, borderColor: colors.border }]}>
-                <Text style={[styles.kpiLabel, { color: colors.textMuted }]}>Est. Annual Fee Drag</Text>
-                <Text style={[styles.kpiValue, { color: colors.brand }]}>
-                  ₹{analysis.estimatedAnnualFeeDrag.toLocaleString("en-IN")}
-                </Text>
-                <Text style={[styles.kpiSub, { color: colors.textSecondary }]}>
-                  Avg Expense: {analysis.averageExpenseRatio}%
-                </Text>
-              </View>
-            </View>
-
-            {/* Strategic Recommendations */}
-            <View style={[styles.recomBox, { backgroundColor: colors.surfaceMuted, borderColor: colors.brand }]}>
-              <View style={styles.recomHeader}>
-                <Ionicons name="bulb-outline" size={18} color={colors.brand} />
-                <Text style={[styles.recomTitle, { color: colors.textPrimary }]}>
-                  Consolidation & Alpha Insights
-                </Text>
-              </View>
-              {analysis.consolidationRecommendations.map((rec, idx) => (
-                <Text key={idx} style={[styles.recomText, { color: colors.textSecondary }]}>
-                  • {rec}
-                </Text>
-              ))}
-            </View>
-
-            {/* Top Consolidated Stock Exposure */}
-            <View style={styles.headingRow}>
-              <Text style={[styles.sectionHeading, { color: colors.textPrimary }]}>
-                Consolidated Underlying Stock Weights (Look-Through)
-              </Text>
-            </View>
-
-            {analysis.topOverlappingStocks.slice(0, 7).map((item) => (
-              <View
-                key={item.stockTicker}
-                style={[styles.stockCard, { backgroundColor: colors.surface, borderColor: colors.border }]}
-              >
-                <View style={styles.stockLeft}>
-                  <Text style={[styles.stockName, { color: colors.textPrimary }]}>
-                    {item.stockName} <Text style={{ color: colors.textMuted }}>({item.stockTicker})</Text>
-                  </Text>
-                  <Text style={[styles.stockSector, { color: colors.textMuted }]}>
-                    {item.sector} • Held across {item.fundsContaining.length} fund(s)
-                  </Text>
-                  <View style={styles.fundTagsRow}>
-                    {item.fundsContaining.map((f, i) => (
-                      <View
-                        key={i}
-                        style={[styles.fundTag, { backgroundColor: colors.neutralSoft }]}
-                      >
-                        <Text style={[styles.fundTagText, { color: colors.textSecondary }]}>
-                          {f.fundName.split(" ")[0]}: {f.weightInFund}%
-                        </Text>
-                      </View>
-                    ))}
+                  <View style={[styles.kpiCard, { backgroundColor: colors.surfaceMuted, borderColor: colors.border }]}>
+                    <Text style={[styles.kpiLabel, { color: colors.textMuted }]}>Est. Annual Fee Drag</Text>
+                    <Text style={[styles.kpiValue, { color: colors.brand }]}>
+                      ₹{analysis.estimatedAnnualFeeDrag.toLocaleString("en-IN")}
+                    </Text>
+                    <Text style={[styles.kpiSub, { color: colors.textSecondary }]}>
+                      Avg Expense: {analysis.averageExpenseRatio}%
+                    </Text>
                   </View>
                 </View>
 
-                <View style={styles.stockRight}>
-                  <Text style={[styles.weightText, { color: colors.textPrimary }]}>
-                    {item.totalConsolidatedWeight}%
-                  </Text>
-                  <Text style={[styles.valueText, { color: colors.textMuted }]}>
-                    ₹{(item.totalConsolidatedValue / 1000).toFixed(1)}k
+                {/* Strategic Recommendations */}
+                <View style={[styles.recomBox, { backgroundColor: colors.surfaceMuted, borderColor: colors.brand }]}>
+                  <View style={styles.recomHeader}>
+                    <Ionicons name="bulb-outline" size={18} color={colors.brand} />
+                    <Text style={[styles.recomTitle, { color: colors.textPrimary }]}>
+                      Consolidation & Alpha Insights
+                    </Text>
+                  </View>
+                  {analysis.consolidationRecommendations.map((rec, idx) => (
+                    <Text key={idx} style={[styles.recomText, { color: colors.textSecondary }]}>
+                      • {rec}
+                    </Text>
+                  ))}
+                </View>
+
+                {/* Top Consolidated Stock Exposure */}
+                <View style={styles.headingRow}>
+                  <Text style={[styles.sectionHeading, { color: colors.textPrimary }]}>
+                    Consolidated Underlying Stock Weights (Look-Through)
                   </Text>
                 </View>
-              </View>
-            ))}
+
+                {analysis.topOverlappingStocks.slice(0, 7).map((item) => (
+                  <View
+                    key={item.stockTicker}
+                    style={[styles.stockCard, { backgroundColor: colors.surface, borderColor: colors.border }]}
+                  >
+                    <View style={styles.stockLeft}>
+                      <Text style={[styles.stockName, { color: colors.textPrimary }]}>
+                        {item.stockName} <Text style={{ color: colors.textMuted }}>({item.stockTicker})</Text>
+                      </Text>
+                      <Text style={[styles.stockSector, { color: colors.textMuted }]}>
+                        {item.sector} • Held across {item.fundsContaining.length} fund(s)
+                      </Text>
+                      <View style={styles.fundTagsRow}>
+                        {item.fundsContaining.map((f, i) => (
+                          <View
+                            key={i}
+                            style={[styles.fundTag, { backgroundColor: colors.neutralSoft }]}
+                          >
+                            <Text style={[styles.fundTagText, { color: colors.textSecondary }]}>
+                              {f.fundName.split(" ")[0]}: {f.weightInFund}%
+                            </Text>
+                          </View>
+                        ))}
+                      </View>
+                    </View>
+
+                    <View style={styles.stockRight}>
+                      <Text style={[styles.weightText, { color: colors.textPrimary }]}>
+                        {item.totalConsolidatedWeight}%
+                      </Text>
+                      <Text style={[styles.valueText, { color: colors.textMuted }]}>
+                        ₹{(item.totalConsolidatedValue / 1000).toFixed(1)}k
+                      </Text>
+                    </View>
+                  </View>
+                ))}
+              </>
+            )}
           </ScrollView>
 
           {/* Footer Action */}
           <View style={[styles.footer, { borderTopColor: colors.border, backgroundColor: colors.surface }]}>
             <TouchableOpacity
-              style={[styles.actionBtn, { backgroundColor: colors.brand }]}
+              disabled={holdings.length === 0 || analysis.totalAnalyzedValue === 0}
+              style={[
+                styles.actionBtn,
+                {
+                  backgroundColor:
+                    holdings.length === 0 || analysis.totalAnalyzedValue === 0
+                      ? colors.surfaceMuted
+                      : colors.brand,
+                  opacity: holdings.length === 0 || analysis.totalAnalyzedValue === 0 ? 0.6 : 1,
+                },
+              ]}
               onPress={handleExecuteConsolidation}
             >
-              <Ionicons name="shuffle-outline" size={18} color="#000000" style={{ marginRight: 8 }} />
-              <Text style={styles.actionBtnText}>
-                Eliminate Overlap: Stage Rebalance Order
+              <Ionicons
+                name="shuffle-outline"
+                size={18}
+                color={
+                  holdings.length === 0 || analysis.totalAnalyzedValue === 0
+                    ? colors.textMuted
+                    : "#000000"
+                }
+                style={{ marginRight: 8 }}
+              />
+              <Text
+                style={[
+                  styles.actionBtnText,
+                  {
+                    color:
+                      holdings.length === 0 || analysis.totalAnalyzedValue === 0
+                        ? colors.textMuted
+                        : "#000000",
+                  },
+                ]}
+              >
+                {holdings.length === 0
+                  ? "Add Holdings to Analyze"
+                  : "Eliminate Overlap: Stage Rebalance Order"}
               </Text>
             </TouchableOpacity>
           </View>
@@ -457,5 +503,21 @@ const styles = StyleSheet.create({
     color: "#000000",
     fontSize: 14,
     fontWeight: "700",
+  },
+  emptyCard: {
+    padding: 24,
+    borderRadius: 12,
+    borderWidth: 1,
+    alignItems: "center",
+    gap: 8,
+  },
+  emptyTitle: {
+    fontSize: 15,
+    fontWeight: "700",
+  },
+  emptySub: {
+    fontSize: 12,
+    textAlign: "center",
+    lineHeight: 18,
   },
 });

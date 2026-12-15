@@ -2,7 +2,9 @@ import React, { useState, useEffect } from "react";
 import { Alert, Pressable, StyleSheet, Switch, Text, View, Platform, TextInput } from "react-native";
 import { AppTheme } from "../theme";
 import { radiusTokens, surfaceTokens, semanticStatusColors } from "../theme/tokens";
-import { storageService } from "../platform/storage";
+import { localAuth } from "../platform/auth";
+import { OFFLINE_CACHE_SCOPE, scopedCacheKey } from "../services/accountCache";
+import { readAndProtectWorkspaceValue, writeWorkspaceValue } from "../services/protectedWorkspace";
 import { LegacyBackupRecoveryForm } from "../components/LegacyBackupRecoveryForm";
 import { FirmProfile, defaultFirmProfile } from "../types/wealth";
 import { GoogleSignInButton } from "../components/auth/GoogleSignInButton";
@@ -17,6 +19,8 @@ export interface SettingsScreenProps {
   setIsPro: (val: boolean) => void;
   setIsPaywallVisible: (val: boolean) => void;
   biometricEnabled: boolean;
+  biometricAvailable?: boolean;
+  scope?: string;
   toggleBiometric: (val: boolean) => Promise<void>;
   hapticsEnabled: boolean;
   toggleHaptics: (val: boolean) => Promise<void>;
@@ -54,10 +58,36 @@ interface DataSourceRow {
   coverage: string;
 }
 
+function deriveVaultStatus(syncState: string): DataSourceRow["status"] {
+  const s = (syncState || "").toLowerCase();
+  if (!s || s.includes("offline only") || s.includes("not connected")) return "NOT CONFIGURED";
+  if (s.includes("pushing") || s.includes("pulling") || s.includes("looking for")) return "SYNCING";
+  if (
+    s.includes("failed") ||
+    s.includes("unavailable") ||
+    s.includes("could not") ||
+    s.includes("required")
+  ) {
+    return "UNAVAILABLE";
+  }
+  if (s.includes("pushed") || s.includes("restored") || s.includes("auth active")) return "AVAILABLE";
+  if (s.includes("configured") || s.includes("review") || s.includes("migrated") || s.includes("complete")) {
+    return "CONFIGURED";
+  }
+  return "UNKNOWN";
+}
+
+function isLoopbackBrowser(): boolean {
+  if (typeof window === "undefined" || !window.location?.hostname) return false;
+  const host = window.location.hostname.toLowerCase();
+  return host === "localhost" || host === "127.0.0.1" || host === "[::1]" || host === "::1";
+}
+
 function buildDataSources(
   aiProviderStatus: Record<string, { status: string }> | null | undefined,
   finnhubConfigured: boolean | undefined,
-  syncState: string
+  syncState: string,
+  localOllamaReachable?: boolean | null
 ): DataSourceRow[] {
   const pick = (id: string): DataSourceRow["status"] => {
     const s = aiProviderStatus?.[id]?.status;
@@ -65,12 +95,21 @@ function buildDataSources(
     if (s === "NOT_CONFIGURED" || s === "OFFLINE / NOT_CONFIGURED") return "NOT CONFIGURED";
     if (s === "DEGRADED" || s === "RATE_LIMITED") return "DELAYED";
     if (id === "ollama") {
-      if (typeof window !== "undefined" && (window.location?.hostname === "localhost" || window.location?.hostname === "127.0.0.1")) {
-        return "AVAILABLE";
-      }
+      if (aiProviderStatus) return "NOT CONFIGURED";
+      if (localOllamaReachable === true) return "AVAILABLE";
+      if (localOllamaReachable === false) return "UNAVAILABLE";
+      return "UNKNOWN";
     }
     return aiProviderStatus ? "NOT CONFIGURED" : "UNKNOWN";
   };
+  const ollamaLastUpdated = aiProviderStatus
+    ? "Backend-reported state"
+    : localOllamaReachable === true
+    ? "Local daemon (127.0.0.1:11434)"
+    : localOllamaReachable === false
+    ? "Local daemon unreachable"
+    : "Sign in to check";
+
   return [
     {
       provider: "Gemini 2.5 Flash",
@@ -81,7 +120,7 @@ function buildDataSources(
     {
       provider: "Ollama (Local Engine)",
       status: pick("ollama"),
-      lastUpdated: aiProviderStatus ? "Backend-reported state" : "Local daemon (127.0.0.1:11434)",
+      lastUpdated: ollamaLastUpdated,
       coverage: "Air-Gapped Private Client Memos",
     },
     {
@@ -98,8 +137,8 @@ function buildDataSources(
     },
     {
       provider: "Encrypted Vault",
-      status: "AVAILABLE",
-      lastUpdated: syncState || "PBKDF2 + AES backup",
+      status: deriveVaultStatus(syncState),
+      lastUpdated: syncState || "Local device only",
       coverage: "Client Records & Private Documents",
     },
   ];
@@ -115,6 +154,8 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   setIsPro,
   setIsPaywallVisible,
   biometricEnabled,
+  biometricAvailable,
+  scope,
   toggleBiometric,
   hapticsEnabled,
   toggleHaptics,
@@ -141,11 +182,19 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
 }) => {
   const [firmProfile, setFirmProfile] = useState<FirmProfile>(defaultFirmProfile);
   const [isFirmProfileSaved, setIsFirmProfileSaved] = useState(false);
+  const [firmProfileError, setFirmProfileError] = useState<string | null>(null);
   const [backupPassphrase, setBackupPassphrase] = useState("");
   const [googleLinkOpen, setGoogleLinkOpen] = useState(false);
   const [googleLinkPassword, setGoogleLinkPassword] = useState("");
   const [googleLinkBusy, setGoogleLinkBusy] = useState(false);
   const [googleLinkError, setGoogleLinkError] = useState("");
+  const [probedBiometricAvailable, setProbedBiometricAvailable] = useState(false);
+  const [localOllamaReachable, setLocalOllamaReachable] = useState<boolean | null>(null);
+
+  const resolvedScope = scope?.trim() || OFFLINE_CACHE_SCOPE;
+  const firmProfileKey = scopedCacheKey("asset_array_firm_profile", resolvedScope);
+  const resolvedBiometricAvailable =
+    typeof biometricAvailable === "boolean" ? biometricAvailable : probedBiometricAvailable;
 
   async function confirmGoogleLink(idToken: string) {
     if (!linkGoogle || !googleLinkPassword || googleLinkBusy) return;
@@ -170,32 +219,93 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   }
 
   useEffect(() => {
-  }, []);
+    if (typeof biometricAvailable === "boolean") return;
+    let active = true;
+    void (async () => {
+      try {
+        const hardware = await localAuth.hasHardwareAsync().catch(() => false);
+        const enrolled = await localAuth.isEnrolledAsync().catch(() => false);
+        if (active) setProbedBiometricAvailable(Boolean(hardware && enrolled));
+      } catch {
+        if (active) setProbedBiometricAvailable(false);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [biometricAvailable]);
 
   useEffect(() => {
-    void storageService.getSecureItem("asset_array_firm_profile").then((raw) => {
-      if (raw) {
-        try {
-          const parsed = JSON.parse(raw);
-          setFirmProfile((prev) => ({ ...prev, ...parsed }));
-        } catch {}
-      }
-    });
-  }, []);
+    if (aiProviderStatus || !isLoopbackBrowser()) {
+      setLocalOllamaReachable(null);
+      return;
+    }
+    let active = true;
+    const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timer = setTimeout(() => controller?.abort(), 1500);
+    void fetch("http://localhost:11434/api/tags", {
+      method: "GET",
+      signal: controller?.signal,
+    })
+      .then((res) => {
+        if (active) setLocalOllamaReachable(res.ok);
+      })
+      .catch(() => {
+        if (active) setLocalOllamaReachable(false);
+      })
+      .finally(() => clearTimeout(timer));
+    return () => {
+      active = false;
+      clearTimeout(timer);
+      controller?.abort();
+    };
+  }, [aiProviderStatus]);
+
+  useEffect(() => {
+    let active = true;
+    setFirmProfile(defaultFirmProfile);
+    setFirmProfileError(null);
+    void readAndProtectWorkspaceValue<FirmProfile>(
+      firmProfileKey,
+      (raw) => {
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          throw new Error("Invalid firm profile record");
+        }
+        return { ...defaultFirmProfile, ...parsed };
+      },
+      defaultFirmProfile
+    )
+      .then((loaded) => {
+        if (active) setFirmProfile(loaded);
+      })
+      .catch(() => {
+        if (active) setFirmProfile(defaultFirmProfile);
+      });
+    return () => {
+      active = false;
+    };
+  }, [firmProfileKey]);
 
   const handleSaveFirmProfile = async () => {
-    await storageService.setSecureItem("asset_array_firm_profile", JSON.stringify(firmProfile));
-    setIsFirmProfileSaved(true);
-    setTimeout(() => setIsFirmProfileSaved(false), 2500);
+    setFirmProfileError(null);
+    try {
+      await writeWorkspaceValue(firmProfileKey, JSON.stringify(firmProfile));
+      setIsFirmProfileSaved(true);
+      setTimeout(() => setIsFirmProfileSaved(false), 2500);
+    } catch (error) {
+      setFirmProfileError(error instanceof Error ? error.message : "Could not save firm profile.");
+    }
   };
 
   const dataSources = React.useMemo(
-    () => buildDataSources(aiProviderStatus, finnhubConfigured, syncState),
-    [aiProviderStatus, finnhubConfigured, syncState]
+    () => buildDataSources(aiProviderStatus, finnhubConfigured, syncState, localOllamaReachable),
+    [aiProviderStatus, finnhubConfigured, syncState, localOllamaReachable]
   );
   const getStatusBadgeStyle = (status: DataSourceRow["status"]) => {
     switch (status) {
       case "AVAILABLE":
+      case "CONFIGURED":
         return {
           bg: "rgba(16, 185, 129, 0.12)",
           border: "rgba(16, 185, 129, 0.3)",
@@ -213,13 +323,30 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
           border: "rgba(245, 158, 11, 0.3)",
           text: semanticStatusColors.warning,
         };
-      default: // NOT CONFIGURED
+      case "UNAVAILABLE":
+        return {
+          bg: "rgba(239, 68, 68, 0.12)",
+          border: "rgba(239, 68, 68, 0.3)",
+          text: semanticStatusColors.negative,
+        };
+      default: // NOT CONFIGURED / UNKNOWN
         return {
           bg: "rgba(148, 163, 184, 0.12)",
           border: "rgba(148, 163, 184, 0.3)",
           text: semanticStatusColors.neutral,
         };
     }
+  };
+
+  const confirmResetLock = () => {
+    const message =
+      "This clears your stored desk PIN and biometric lock on this device and signs you out so you can enroll a new PIN on your next sign-in. Your encrypted cloud backup is not affected.";
+    requestConfirm({
+      title: "Reset Security Lock PIN",
+      message,
+      confirmLabel: "Reset PIN",
+      action: () => void resetLock(),
+    });
   };
 
   const confirmClearAllLocalData = () => {
@@ -279,7 +406,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
       <View style={localStyles.sectionPanel}>
         <Text style={localStyles.sectionTitle}>Security & Access Governance</Text>
         <Text style={localStyles.sectionSubtitle}>
-          Zero-knowledge cryptographic boundaries and hardware biometric credentials.
+          Client-side encrypted backup boundaries and device lock controls.
         </Text>
 
         {Platform.OS === "web" && linkGoogle ? (
@@ -314,15 +441,22 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
         ) : null}
 
         <View style={localStyles.rowItem}>
-          <View style={{ flex: 1 }}>
+          <View style={{ flex: 1, paddingRight: 10 }}>
             <Text style={localStyles.rowTitle}>Biometric Authentication</Text>
             <Text style={localStyles.rowSubtitle}>
-              Require FaceID / Fingerprint verification for portfolio and tax lot access.
+              {resolvedBiometricAvailable
+                ? "Require FaceID / Fingerprint verification for portfolio and tax lot access."
+                : "Unavailable on this browser/device. Use your desk PIN to unlock."}
             </Text>
           </View>
           <Switch
-            value={biometricEnabled}
-            onValueChange={(val) => void toggleBiometric(val)}
+            accessibilityLabel="Biometric Authentication"
+            value={resolvedBiometricAvailable ? biometricEnabled : false}
+            disabled={!resolvedBiometricAvailable}
+            onValueChange={(val) => {
+              if (!resolvedBiometricAvailable) return;
+              void toggleBiometric(val);
+            }}
             trackColor={{ false: "#334155", true: surfaceTokens.brand }}
           />
         </View>
@@ -339,10 +473,10 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
           />
         </View>
 
-        <Pressable style={localStyles.actionRowItem} onPress={() => void resetLock()}>
+        <Pressable accessibilityRole="button" style={localStyles.actionRowItem} onPress={confirmResetLock}>
           <View style={{ flex: 1 }}>
             <Text style={localStyles.rowTitle}>Reset Security Lock PIN</Text>
-            <Text style={localStyles.rowSubtitle}>Clears stored biometric PIN and locks workspace immediately.</Text>
+            <Text style={localStyles.rowSubtitle}>Clears stored desk PIN and biometric lock on this device after confirmation.</Text>
           </View>
           <View style={localStyles.actionBadge}>
             <Text style={localStyles.actionBadgeText}>Reset PIN</Text>
@@ -613,8 +747,15 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
           </View>
         </View>
 
+        {firmProfileError ? (
+          <Text accessibilityRole="alert" style={{ color: semanticStatusColors.negative, fontSize: 11, marginTop: 4 }}>
+            {firmProfileError}
+          </Text>
+        ) : null}
+
         <View style={localStyles.buttonRow}>
           <Pressable
+            accessibilityRole="button"
             style={[localStyles.btnSecondary, { backgroundColor: surfaceTokens.brand, borderColor: surfaceTokens.brand }]}
             onPress={() => void handleSaveFirmProfile()}
           >
@@ -654,7 +795,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
           <Text style={localStyles.timestampText}>v{appVersion}</Text>
         </View>
         <Text style={localStyles.sectionSubtitle}>
-          Professional Financial Advisor Workstation. GIPS-informed calculation methodology with DPDP-aligned data privacy controls.
+          Professional Financial Advisor Workstation. Return analytics are decision-support estimates based on advisor-recorded portfolio ledgers (not GIPS-verified), with local-first privacy controls.
         </Text>
 
         <View style={localStyles.buttonRow}>

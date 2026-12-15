@@ -28,6 +28,14 @@ import type { loadServerClientIdentities } from "../services/secureSync";
 import type { ClientIdentityChange } from "../services/clientIdentityReview";
 import type { PortfolioDateRequest } from "../components/PortfolioDateSharing";
 import type { PortfolioComparisonRequest } from "../components/PortfolioComparison";
+import type { CurrencyCode } from "../services/currency";
+import { currencyDisplay } from "../services/wealthHelpers";
+
+function escapeCsvCell(value: unknown): string {
+  const raw = String(value ?? "");
+  const neutralized = /^(?:[\s\t\r\n]*[=+\-@]|[\t\r\n])/.test(raw) ? `'${raw}` : raw;
+  return `"${neutralized.replace(/"/g, '""')}"`;
+}
 
 export interface ClientsScreenProps {
   theme: AppTheme;
@@ -73,6 +81,7 @@ export interface ClientsScreenProps {
   statementImportGateway?: ReturnType<typeof createStatementImportClient> | null;
   goals?: Goal[];
   onNavigateTab?: (tab: string, params?: any) => void;
+  activeCurrency?: CurrencyCode;
   styles: any;
 }
 
@@ -83,6 +92,7 @@ interface ClientRowItemProps {
   avatarUri: string;
   isDue: boolean;
   formattedDate: string;
+  activeCurrency?: CurrencyCode;
   onToggleSelected: (id: string) => void;
   onSelectClient: (id: string) => void;
   theme: AppTheme;
@@ -97,6 +107,7 @@ const ClientRowItem = React.memo<ClientRowItemProps>(
     avatarUri,
     isDue,
     formattedDate,
+    activeCurrency = "INR",
     onToggleSelected,
     onSelectClient,
     theme,
@@ -110,18 +121,17 @@ const ClientRowItem = React.memo<ClientRowItemProps>(
     }, [client.portfolio]);
 
     const formattedAum = useMemo(() => {
-      if (aum >= 10_000_000) return `₹${(aum / 10_000_000).toFixed(2)} Cr`;
-      if (aum >= 100_000) return `₹${(aum / 100_000).toFixed(2)} L`;
-      if (aum > 0) return `₹${Math.round(aum).toLocaleString("en-IN")}`;
-      return "₹0";
-    }, [aum]);
+      return currencyDisplay(String(aum), activeCurrency);
+    }, [aum, activeCurrency]);
 
+    const holdingsCount = client.portfolio?.length || 0;
     const healthScore = useMemo(() => {
+      if (holdingsCount === 0) return null;
       const base = 78;
-      const countBonus = Math.min(10, (client.portfolio?.length || 0) * 2);
+      const countBonus = Math.min(10, holdingsCount * 2);
       const duePenalty = isDue ? 14 : 0;
       return Math.min(96, Math.max(52, base + countBonus - duePenalty));
-    }, [client.portfolio, isDue]);
+    }, [holdingsCount, isDue]);
 
     return (
       <View style={[styles.clientRowShell, { marginBottom: 8 }]}>
@@ -187,9 +197,41 @@ const ClientRowItem = React.memo<ClientRowItemProps>(
                       {client.riskProfile || "Moderate"}
                     </Text>
                   </View>
-                  <View style={{ paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6, backgroundColor: healthScore >= 75 ? "rgba(16, 185, 129, 0.12)" : "rgba(245, 158, 11, 0.12)", borderWidth: 1, borderColor: healthScore >= 75 ? "rgba(16, 185, 129, 0.3)" : "rgba(245, 158, 11, 0.3)", flexShrink: 0 }}>
-                    <Text style={{ fontSize: 10, fontWeight: "800", color: healthScore >= 75 ? "#10B981" : "#F59E0B", fontVariant: ["tabular-nums"] }}>
-                      H:{healthScore}
+                  <View
+                    style={{
+                      paddingHorizontal: 6,
+                      paddingVertical: 2,
+                      borderRadius: 6,
+                      backgroundColor:
+                        healthScore === null
+                          ? theme.colors.surfaceStrong
+                          : healthScore >= 75
+                          ? "rgba(16, 185, 129, 0.12)"
+                          : "rgba(245, 158, 11, 0.12)",
+                      borderWidth: 1,
+                      borderColor:
+                        healthScore === null
+                          ? "rgba(255, 255, 255, 0.08)"
+                          : healthScore >= 75
+                          ? "rgba(16, 185, 129, 0.3)"
+                          : "rgba(245, 158, 11, 0.3)",
+                      flexShrink: 0,
+                    }}
+                  >
+                    <Text
+                      style={{
+                        fontSize: 10,
+                        fontWeight: "800",
+                        color:
+                          healthScore === null
+                            ? theme.colors.textMuted
+                            : healthScore >= 75
+                            ? "#10B981"
+                            : "#F59E0B",
+                        fontVariant: ["tabular-nums"],
+                      }}
+                    >
+                      {healthScore === null ? "H:—" : `H:${healthScore}`}
                     </Text>
                   </View>
                 </View>
@@ -248,6 +290,7 @@ export const ClientsScreen: React.FC<ClientsScreenProps> = React.memo(({
   statementImportGateway,
   goals = [],
   onNavigateTab,
+  activeCurrency = "INR",
   styles,
 }) => {
   const [localSearch, setLocalSearch] = React.useState(searchQuery);
@@ -255,6 +298,22 @@ export const ClientsScreen: React.FC<ClientsScreenProps> = React.memo(({
   const [showImportModal, setShowImportModal] = React.useState(false);
   const [showAaModal, setShowAaModal] = React.useState(false);
   const [showPortalModal, setShowPortalModal] = React.useState(false);
+  const [exportFeedback, setExportFeedback] = React.useState<{
+    tone: "info" | "success";
+    message: string;
+  } | null>(null);
+
+  React.useEffect(() => {
+    if (Platform.OS !== "web" || typeof window === "undefined") return;
+    if (!showPortalModal) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setShowPortalModal(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [showPortalModal]);
 
   React.useEffect(() => {
     setLocalSearch(searchQuery);
@@ -273,9 +332,10 @@ export const ClientsScreen: React.FC<ClientsScreenProps> = React.memo(({
 
   const exportRosterCsv = () => {
     if (!filteredClients || filteredClients.length === 0) {
-      if (Platform.OS === "web") {
-        window.alert("No client records available to export.");
-      }
+      setExportFeedback({
+        tone: "info",
+        message: "No client records available to export.",
+      });
       return;
     }
 
@@ -292,23 +352,23 @@ export const ClientsScreen: React.FC<ClientsScreenProps> = React.memo(({
       "Preferred Channel",
       "Reminder Date",
       "Priority",
-    ];
+    ].map(escapeCsvCell);
 
     const rows = filteredClients.map((c) => {
       const totalVal = (c.portfolio || []).reduce((sum: number, h) => sum + (parseFloat(h.currentValue) || 0), 0);
       return [
-        `"${c.id}"`,
-        `"${c.name}"`,
-        `"${c.category}"`,
-        `"${c.riskProfile}"`,
-        totalVal,
-        `"${c.allocation || ""}"`,
-        `"${c.city || ""}"`,
-        `"${c.phone || ""}"`,
-        `"${c.email || ""}"`,
-        `"${c.preferredChannel || "Email"}"`,
-        `"${c.reminderDate || ""}"`,
-        `"${c.priority || "Normal"}"`,
+        escapeCsvCell(c.id),
+        escapeCsvCell(c.name),
+        escapeCsvCell(c.category),
+        escapeCsvCell(c.riskProfile),
+        escapeCsvCell(totalVal),
+        escapeCsvCell(c.allocation || ""),
+        escapeCsvCell(c.city || ""),
+        escapeCsvCell(c.phone || ""),
+        escapeCsvCell(c.email || ""),
+        escapeCsvCell(c.preferredChannel || "Email"),
+        escapeCsvCell(c.reminderDate || ""),
+        escapeCsvCell(c.priority || "Normal"),
       ].join(",");
     });
 
@@ -324,6 +384,15 @@ export const ClientsScreen: React.FC<ClientsScreenProps> = React.memo(({
       link.click();
       document.body.removeChild(link);
       URL.revokeObjectURL(url);
+      setExportFeedback({
+        tone: "success",
+        message: `Exported ${filteredClients.length} client record${filteredClients.length === 1 ? "" : "s"} to CSV.`,
+      });
+    } else {
+      setExportFeedback({
+        tone: "info",
+        message: "CSV file download is only available on web.",
+      });
     }
   };
 
@@ -788,6 +857,42 @@ export const ClientsScreen: React.FC<ClientsScreenProps> = React.memo(({
                 </View>
               )}
             </View>
+            {exportFeedback ? (
+              <View
+                accessibilityLiveRegion="polite"
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 8,
+                  paddingHorizontal: 10,
+                  paddingVertical: 6,
+                  marginBottom: 8,
+                  borderRadius: 4,
+                  backgroundColor:
+                    exportFeedback.tone === "success"
+                      ? "rgba(16, 185, 129, 0.12)"
+                      : "rgba(56, 189, 248, 0.12)",
+                  borderWidth: 1,
+                  borderColor:
+                    exportFeedback.tone === "success"
+                      ? "rgba(16, 185, 129, 0.35)"
+                      : "rgba(56, 189, 248, 0.35)",
+                }}
+              >
+                <Text style={{ fontSize: 12, color: theme.colors.textPrimary, flex: 1 }}>
+                  {exportFeedback.message}
+                </Text>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Dismiss export notice"
+                  onPress={() => setExportFeedback(null)}
+                  hitSlop={8}
+                >
+                  <Ionicons name="close" size={14} color={theme.colors.textMuted} />
+                </Pressable>
+              </View>
+            ) : null}
             {filteredClients.length === 0 ? (
               <View style={styles.emptyState}>
                 <Text style={styles.emptyTitle}>No clients yet</Text>
@@ -825,6 +930,7 @@ export const ClientsScreen: React.FC<ClientsScreenProps> = React.memo(({
                   avatarUri={getClientAvatar(client)}
                   isDue={isReminderDue(client.reminderDate)}
                   formattedDate={formatReminderDate(client.reminderDate)}
+                  activeCurrency={activeCurrency}
                   onToggleSelected={toggleSelectedClient}
                   onSelectClient={setSelectedClientId}
                   theme={theme}

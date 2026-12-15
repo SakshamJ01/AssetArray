@@ -91,6 +91,10 @@ const { createPortfolioRouter } = require("./portfolios/portfolioRoutes");
 const { TAX_AVAILABILITY, isTaxAnalysis } = require("./tax/availability");
 const { createPortfolioAnalyticsRouter } = require("./portfolios/portfolioAnalyticsRoutes");
 const { createAuditRouter } = require("./audit/auditRoutes");
+const { createCrmRouter } = require("./crm/crmRoutes");
+const { createOutboxWorker, PORTFOLIO_EVENT_TOPIC, applyIncomingPortfolioEvent } = require("./crm/outboxWorker");
+const { createWealthProjectionService } = require("./wealth/wealthProjectionService");
+const { createWealthRouter } = require("./wealth/wealthRoutes");
 
 if (!Number.isSafeInteger(RATE_LIMIT_WINDOW_MS) || RATE_LIMIT_WINDOW_MS <= 0 ||
     !Number.isSafeInteger(RATE_LIMIT_MAX) || RATE_LIMIT_MAX <= 0) {
@@ -110,6 +114,18 @@ const consumeSharedRate = createSharedRateLimiter({
   getCollection: () => isDbConnected ? dbManager.getCollection("rateLimits") : null,
   secret: TOKEN_SECRET,
 });
+const crmOutboxWorker = createOutboxWorker({
+  dbManager,
+  auditedCommit,
+  auditLogger,
+});
+crmOutboxWorker.registerConsumer(PORTFOLIO_EVENT_TOPIC, applyIncomingPortfolioEvent);
+const wealthProjectionService = createWealthProjectionService({
+  dbManager,
+  auditedCommit,
+  auditLogger,
+  clientAccess,
+});
 let isConnecting = false;
 
 let usersCol;
@@ -122,6 +138,8 @@ let aiResearchCol;
 
 app.disable("x-powered-by");
 app.use(cors({
+  credentials: true,
+  allowedHeaders: ["Content-Type", "Authorization", "X-CSRF-Token", "Idempotency-Key", "If-Match", "X-Request-Id"],
   origin(origin, callback) {
     if (CORS_ORIGIN === "*" || !origin) {
       callback(null, true);
@@ -390,7 +408,13 @@ function activeSessionUser(user) {
   return user?.active === true && (!user.status || user.status === "ACTIVE") && Boolean(normalizeRole(user.role));
 }
 
+const CRM_HEALTH_PATHS = new Set(["/api/crm/v1/health/live", "/api/crm/v1/health/ready"]);
+
 async function rateLimiter(req, res, next) {
+  const normalizedPath = String(req.path || "").replace(/\/+$/, "");
+  if (CRM_HEALTH_PATHS.has(normalizedPath)) {
+    return next();
+  }
   const key = getClientIp(req);
   try {
     const shared = await consumeSharedRate({
@@ -528,6 +552,7 @@ async function initMongo() {
     }
 
     isDbConnected = true;
+    crmOutboxWorker.start();
     console.log(`[MongoDB] Connected successfully to database: ${MONGO_DB_NAME}`);
   } catch (err) {
     isDbConnected = false;
@@ -566,9 +591,11 @@ app.get("/api/ready", async (_req, res) => {
     }
   }
   const transactionalWrites = dbReady && dbManager.supportsTransactions;
+  const dbState = isConnecting ? "connecting" : isDbConnected ? "connected" : "unavailable";
   return res.status(transactionalWrites ? 200 : 503).json({
     ready: transactionalWrites, db: dbReady ? "connected" : "unavailable", transactionalWrites,
     authRequired: AUTH_REQUIRED, release,
+    ...(transactionalWrites ? {} : { retryAfterSeconds: 5, dbState }),
   });
 });
 
@@ -1667,6 +1694,39 @@ app.use("/api/v4/activity", requireAuth, resolveTenant, createActivityRouter(und
 app.use("/api/v4/ai", requireAuth, resolveTenant, createAiRouter());
 app.use("/api/v4/reports", requireAuth, resolveTenant, createReportingRouter(workflowReports, clientAccess));
 app.use("/api/v4/portal", requireAuth, resolveTenant, createPortalRouter());
+
+// ==========================================
+// ASSETARRAY CLIENT DESK (STANDALONE CRM M1 + M2)
+// ==========================================
+app.use("/api/crm/v1", createCrmRouter({
+  dbManager,
+  auditedCommit,
+  auditLogger,
+  tokenSecret: TOKEN_SECRET,
+  refreshSecret: REFRESH_SECRET,
+  accessTtlSeconds: ACCESS_TOKEN_TTL_SECONDS,
+  refreshTtlSeconds: REFRESH_TOKEN_TTL_SECONDS,
+  authRequired: AUTH_REQUIRED,
+  googleClientId: GOOGLE_CLIENT_ID,
+  consumeSharedRate,
+  authMaxFailures: AUTH_MAX_FAILURES,
+  authLockWindowMs: AUTH_LOCK_WINDOW_MS,
+  isDbConnected: () => isDbConnected,
+  getClientIp,
+  wealthProjectionService,
+}));
+
+// M2 Wealth Integration API
+app.use("/api/wealth/v1", createWealthRouter({
+  dbManager,
+  auditedCommit,
+  auditLogger,
+  clientAccess,
+  wealthProjectionService,
+  tokenSecret: TOKEN_SECRET,
+  authRequired: AUTH_REQUIRED,
+  isDbConnected: () => isDbConnected,
+}));
 
 
 app.use((_req, res) => {

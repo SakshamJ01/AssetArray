@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Pressable, ScrollView, Text, useWindowDimensions, View } from "react-native";
+import { Platform, Pressable, ScrollView, Text, useWindowDimensions, View } from "react-native";
 import { AppTheme } from "../theme";
 import { PerformanceChart, HoldingsTreemap, NO_TRAJECTORY } from "../components/charts";
 import { RebalanceModal } from "../components/modals/RebalanceModal";
@@ -40,7 +40,7 @@ export interface PortfoliosScreenProps {
   };
   isMarketRefreshing: boolean;
   refreshLiveMarketPrices: () => Promise<void> | void;
-  marketStatus?: "LIVE" | "SIMULATED" | "OFFLINE";
+  marketStatus?: "LIVE" | "SIMULATED" | "REFERENCE" | "OFFLINE";
   currencyDisplay: (value: string) => string;
   activeModal?: string | null;
   onCloseActiveModal?: () => void;
@@ -55,7 +55,7 @@ export const PortfoliosScreen: React.FC<PortfoliosScreenProps> = React.memo(({
   taxReporting,
   isMarketRefreshing,
   refreshLiveMarketPrices,
-  marketStatus = "OFFLINE",
+  marketStatus = "REFERENCE",
   currencyDisplay,
   activeModal,
   onCloseActiveModal,
@@ -76,13 +76,26 @@ export const PortfoliosScreen: React.FC<PortfoliosScreenProps> = React.memo(({
   const [activeVisualization, setActiveVisualization] = useState<"both" | "chart" | "heatmap">("both");
 
   React.useEffect(() => {
-    if (activeModal === "rebalance") setIsRebalanceOpen(true);
-    else if (activeModal === "stress") setIsStressTestOpen(true);
-    else if (activeModal === "attribution") setIsAttributionOpen(true);
-    else if (activeModal === "tax-harvest") setIsTaxStudioOpen(true);
-    else if (activeModal === "whatif") setIsScenarioOpen(true);
-    else if (activeModal === "memo") setIsMemoOpen(true);
+    setIsRebalanceOpen(activeModal === "rebalance");
+    setIsStressTestOpen(activeModal === "stress");
+    setIsAttributionOpen(activeModal === "attribution");
+    setIsTaxStudioOpen(activeModal === "tax-harvest");
+    setIsScenarioOpen(activeModal === "whatif");
+    setIsMemoOpen(activeModal === "memo");
   }, [activeModal]);
+
+  React.useEffect(() => {
+    if (Platform.OS !== "web" || typeof window === "undefined") return;
+    if (!isMemoOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setIsMemoOpen(false);
+        onCloseActiveModal?.();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [isMemoOpen, onCloseActiveModal]);
 
   const healthResult = React.useMemo(() => {
     return calculateHealthScore(
@@ -544,7 +557,7 @@ export const PortfoliosScreen: React.FC<PortfoliosScreenProps> = React.memo(({
             }}
           >
             {marketStatus === "LIVE"
-              ? "Provider-connected live prices refresh portfolio valuations."
+              ? "Provider-connected on-demand quotes available. Saved portfolio valuations remain unchanged."
               : "On-demand quotes are for reference. They do not replace saved portfolio values."}
           </Text>
         </View>
@@ -916,15 +929,17 @@ export const PortfoliosScreen: React.FC<PortfoliosScreenProps> = React.memo(({
         portfolioName="All Discretionary Portfolios"
       />
 
-      <CommitteeMemoModal
-        visible={isMemoOpen}
-        onClose={() => {
-          setIsMemoOpen(false);
-          onCloseActiveModal?.();
-        }}
-        client={unifiedClient}
-        theme={theme}
-      />
+      {isMemoOpen ? (
+        <CommitteeMemoModal
+          visible={isMemoOpen}
+          onClose={() => {
+            setIsMemoOpen(false);
+            onCloseActiveModal?.();
+          }}
+          client={unifiedClient}
+          theme={theme}
+        />
+      ) : null}
 
       <StatementImportModal
         visible={isImportOpen}

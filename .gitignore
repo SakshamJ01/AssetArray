@@ -17,3 +17,4 @@ backend/tmp-server.out.log
 .claude/
 scratch/
 AssetArray_Full_Project_Documentation.pdf
+*.tsbuildinfo

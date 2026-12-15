@@ -1,6 +1,7 @@
-import React, { useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   Modal,
+  Platform,
   View,
   Text,
   StyleSheet,
@@ -36,25 +37,46 @@ export const ScenarioSandboxModal: React.FC<ScenarioSandboxModalProps> = ({
   const [customEquityShock, setCustomEquityShock] = useState<number | null>(null);
 
   const basePreset = PRESET_SCENARIOS[selectedPresetKey];
-  const activeParams: ScenarioShockParams = {
-    ...basePreset,
-    equityShockPct:
-      customEquityShock !== null ? customEquityShock : basePreset.equityShockPct,
-  };
-
-  const currentTotalValue = holdings.reduce(
-    (sum, h) => sum + (parseFloat(h.currentValue) || 0),
-    0
+  const activeParams: ScenarioShockParams = useMemo(
+    () => ({
+      ...basePreset,
+      equityShockPct:
+        customEquityShock !== null ? customEquityShock : basePreset.equityShockPct,
+    }),
+    [basePreset, customEquityShock]
   );
 
-  const result = simulateScenario(holdings, activeParams, portfolioName);
+  const currentTotalValue = useMemo(
+    () => holdings.reduce((sum, h) => sum + (parseFloat(h.currentValue) || 0), 0),
+    [holdings]
+  );
+
+  const result = useMemo(
+    () => simulateScenario(holdings, activeParams, portfolioName),
+    [holdings, activeParams, portfolioName]
+  );
   const isPositive = result.percentChange >= 0;
   const changeColor = isPositive ? colors.accent : colors.danger;
 
+  useEffect(() => {
+    if (Platform.OS !== "web" || typeof window === "undefined") return;
+    if (!visible) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [visible, onClose]);
+
+  if (!visible) return null;
+
   return (
-    <Modal visible={visible} animationType="slide" transparent>
+    <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
       <View style={[styles.overlay, { backgroundColor: colors.overlay }, isMobile && { padding: 8 }]}>
         <View
+          accessibilityViewIsModal
           style={[
             styles.modalContainer,
             { backgroundColor: colors.surface, borderColor: colors.border },
@@ -64,14 +86,19 @@ export const ScenarioSandboxModal: React.FC<ScenarioSandboxModalProps> = ({
           {/* Header */}
           <View style={[styles.header, isMobile && { padding: 14 }]}>
             <View style={{ flex: 1 }}>
-              <Text style={[styles.headerTitle, { color: colors.textPrimary }, isMobile && { fontSize: 16 }]}>
+              <Text accessibilityRole="header" style={[styles.headerTitle, { color: colors.textPrimary }, isMobile && { fontSize: 16 }]}>
                 What-If Scenario Sandbox
               </Text>
               <Text style={[styles.headerSub, { color: colors.textMuted }]}>
                 Macro Stress-Testing & Monte Carlo Risk • {portfolioName}
               </Text>
             </View>
-            <Pressable onPress={onClose} style={styles.closeBtn}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Close What-If Scenario Sandbox"
+              onPress={onClose}
+              style={styles.closeBtn}
+            >
               <Ionicons name="close-circle" size={26} color={colors.textMuted} />
             </Pressable>
           </View>
@@ -254,40 +281,46 @@ export const ScenarioSandboxModal: React.FC<ScenarioSandboxModalProps> = ({
             </Text>
 
             <View style={styles.distRow}>
-              {result.valueDistribution.map((point) => {
-                const isTail = point.percentile === 5 || point.percentile === 10;
-                const isMedian = point.percentile === 50;
-                const isBull = point.percentile === 90 || point.percentile === 95;
-                return (
-                  <View
-                    key={point.percentile}
-                    style={[
-                      styles.distCard,
-                      {
-                        backgroundColor: isTail
-                          ? colors.dangerSoft
-                          : isMedian
-                          ? colors.surfaceStrong
-                          : colors.surfaceMuted,
-                        borderColor: isTail ? colors.danger : colors.border,
-                        borderRadius: 4,
-                      },
-                    ]}
-                  >
-                    <Text
+              {result.valueDistribution.length === 0 ? (
+                <Text style={{ color: colors.textMuted, fontSize: 12 }}>
+                  No holdings available to project scenario distribution.
+                </Text>
+              ) : (
+                result.valueDistribution.map((point) => {
+                  const isTail = point.percentile === 5 || point.percentile === 10;
+                  const isMedian = point.percentile === 50;
+                  const isBull = point.percentile === 90 || point.percentile === 95;
+                  return (
+                    <View
+                      key={point.percentile}
                       style={[
-                        styles.distPct,
-                        { color: isTail ? colors.danger : isBull ? colors.accent : colors.textMuted },
+                        styles.distCard,
+                        {
+                          backgroundColor: isTail
+                            ? colors.dangerSoft
+                            : isMedian
+                            ? colors.surfaceStrong
+                            : colors.surfaceMuted,
+                          borderColor: isTail ? colors.danger : colors.border,
+                          borderRadius: 4,
+                        },
                       ]}
                     >
-                      P{point.percentile} {isTail ? "(Downside)" : isMedian ? "(Median)" : isBull ? "(Upside)" : ""}
-                    </Text>
-                    <Text style={[styles.distVal, { color: colors.textPrimary, fontVariant: ["tabular-nums"] }]}>
-                      ₹{Math.round(point.value / 1000).toLocaleString("en-IN")}k
-                    </Text>
-                  </View>
-                );
-              })}
+                      <Text
+                        style={[
+                          styles.distPct,
+                          { color: isTail ? colors.danger : isBull ? colors.accent : colors.textMuted },
+                        ]}
+                      >
+                        P{point.percentile} {isTail ? "(Downside)" : isMedian ? "(Median)" : isBull ? "(Upside)" : ""}
+                      </Text>
+                      <Text style={[styles.distVal, { color: colors.textPrimary, fontVariant: ["tabular-nums"] }]}>
+                        ₹{Math.round(point.value / 1000).toLocaleString("en-IN")}k
+                      </Text>
+                    </View>
+                  );
+                })
+              )}
             </View>
 
             {/* Fiduciary Risk Commentary */}
@@ -384,6 +417,7 @@ const styles = StyleSheet.create({
   },
   stepperRow: {
     flexDirection: "row",
+    flexWrap: "wrap",
     gap: 8,
     marginBottom: 16,
   },

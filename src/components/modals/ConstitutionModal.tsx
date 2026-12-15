@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from "react";
 import {
   Modal,
+  Platform,
   View,
   Text,
   StyleSheet,
@@ -10,7 +11,6 @@ import {
   Alert,
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
-import AsyncStorage from "@react-native-async-storage/async-storage";
 import { Client, PortfolioHolding } from "../../types/wealth";
 import { ConstitutionService } from "../../services/intelligence/constitutionService";
 
@@ -44,57 +44,37 @@ export const ConstitutionModal: React.FC<ConstitutionModalProps> = ({
       setCurrentClientId(selectedClientId);
     } else if (client?.id) {
       setCurrentClientId(client.id);
+    } else if (clients && clients[0]?.id) {
+      setCurrentClientId(clients[0].id);
     }
-  }, [selectedClientId, client?.id]);
+  }, [selectedClientId, client?.id, clients]);
+
+  useEffect(() => {
+    if (!visible) return;
+    if (Platform.OS !== "web" || typeof window === "undefined" || typeof window.addEventListener !== "function") {
+      return;
+    }
+    const handleKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !event.defaultPrevented) {
+        event.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", handleKey);
+    return () => window.removeEventListener("keydown", handleKey);
+  }, [visible, onClose]);
 
   const activeClient = clients?.find((c) => c.id === currentClientId) || client;
 
-  const holdings: PortfolioHolding[] =
-    activeClient?.portfolio && activeClient.portfolio.length > 0
-      ? activeClient.portfolio
-      : [
-          {
-            id: "h_demo_1",
-            assetName: "Tata Consultancy Services Ltd.",
-            assetClass: "Stocks",
-            ticker: "TCS",
-            quantity: "100",
-            investedValue: "300000",
-            currentValue: "380000",
-            targetWeight: "40",
-            notes: "",
-          },
-          {
-            id: "h_demo_2",
-            assetName: "HDFC Nifty 50 ETF",
-            assetClass: "Mutual Funds",
-            ticker: "HDFCNIFTY",
-            quantity: "500",
-            investedValue: "200000",
-            currentValue: "250000",
-            targetWeight: "40",
-            notes: "",
-          },
-          {
-            id: "h_demo_3",
-            assetName: "Liquid Cash Reserve",
-            assetClass: "Cash",
-            ticker: "CASH",
-            quantity: "1",
-            investedValue: "30000",
-            currentValue: "30000",
-            targetWeight: "20",
-            notes: "",
-          },
-        ];
+  const holdings: PortfolioHolding[] = activeClient?.portfolio ?? [];
 
   const [activeTab, setActiveTab] = useState<"rules" | "crash" | "precheck">("rules");
 
-  // Pre-trade impulse check state
+  // Pre-trade impulse check state (empty defaults — never prefilled with synthetic holdings)
   const [proposedAction, setProposedAction] = useState<"BUY" | "SELL">("SELL");
-  const [proposedAsset, setProposedAsset] = useState<string>("Tata Consultancy Services Ltd.");
-  const [proposedAmount, setProposedAmount] = useState<string>("150000");
-  const [impulseReason, setImpulseReason] = useState<string>("Market is falling, fear of correction");
+  const [proposedAsset, setProposedAsset] = useState<string>("");
+  const [proposedAmount, setProposedAmount] = useState<string>("");
+  const [impulseReason, setImpulseReason] = useState<string>("");
   const [coolingOffActive, setCoolingOffActive] = useState<boolean>(false);
   const [cooldownRemainingSeconds, setCooldownRemainingSeconds] = useState<number>(86400); // 24 hrs
 
@@ -117,6 +97,14 @@ export const ConstitutionModal: React.FC<ConstitutionModalProps> = ({
   const crashSims = ConstitutionService.simulateCrashScenarios(totalValue, 75);
 
   const handleRunImpulseCheck = () => {
+    if (totalValue <= 0) {
+      Alert.alert(
+        "Portfolio Holdings Required",
+        "Add portfolio holdings before evaluating order size against Investment Constitution thresholds.",
+        [{ text: "OK" }]
+      );
+      return;
+    }
     const amt = parseFloat(proposedAmount) || 0;
     const isPanicSell = proposedAction === "SELL" && amt > totalValue * 0.2;
     if (isPanicSell) {
@@ -145,7 +133,11 @@ export const ConstitutionModal: React.FC<ConstitutionModalProps> = ({
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
       <View style={[styles.modalOverlay, { backgroundColor: colors.overlay }]}>
-        <View style={[styles.modalContainer, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+        <View
+          accessibilityViewIsModal={true}
+          accessibilityLabel="Investment Constitution"
+          style={[styles.modalContainer, { backgroundColor: colors.surface, borderColor: colors.border }]}
+        >
           {/* Header */}
           <View style={[styles.header, { borderBottomColor: colors.border }]}>
             <View style={styles.headerLeft}>
@@ -161,7 +153,12 @@ export const ConstitutionModal: React.FC<ConstitutionModalProps> = ({
                 </Text>
               </View>
             </View>
-            <TouchableOpacity onPress={onClose} style={styles.closeBtn}>
+            <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel="Close Investment Constitution modal"
+              onPress={onClose}
+              style={styles.closeBtn}
+            >
               <Ionicons name="close" size={22} color={colors.textMuted} />
             </TouchableOpacity>
           </View>
@@ -264,7 +261,17 @@ export const ConstitutionModal: React.FC<ConstitutionModalProps> = ({
           </View>
 
           <ScrollView style={styles.scrollBody} contentContainerStyle={styles.scrollContent}>
-            {activeTab === "rules" ? (
+            {holdings.length === 0 ? (
+              <View style={[styles.emptyCard, { backgroundColor: colors.surfaceMuted, borderColor: colors.border }]}>
+                <Ionicons name="scale-outline" size={28} color={colors.textMuted} />
+                <Text style={[styles.emptyTitle, { color: colors.textPrimary }]}>
+                  Add holdings to analyze
+                </Text>
+                <Text style={[styles.emptySub, { color: colors.textMuted }]}>
+                  No portfolio holdings are recorded for this client yet. Add holdings to evaluate Investment Constitution rules, crash drawdowns, and pre-trade order guardrails.
+                </Text>
+              </View>
+            ) : activeTab === "rules" ? (
               <>
                 {/* Score Banner */}
                 <View
@@ -481,6 +488,8 @@ export const ConstitutionModal: React.FC<ConstitutionModalProps> = ({
                     <TextInput
                       style={[styles.textInput, { color: colors.textPrimary, borderColor: colors.border, backgroundColor: colors.surface }]}
                       value={proposedAsset}
+                      placeholder="Enter security or fund name"
+                      placeholderTextColor={colors.textMuted}
                       onChangeText={setProposedAsset}
                     />
                   </View>
@@ -490,6 +499,8 @@ export const ConstitutionModal: React.FC<ConstitutionModalProps> = ({
                     <TextInput
                       style={[styles.textInput, { color: colors.textPrimary, borderColor: colors.border, backgroundColor: colors.surface }]}
                       value={proposedAmount}
+                      placeholder="e.g. 100000"
+                      placeholderTextColor={colors.textMuted}
                       keyboardType="numeric"
                       onChangeText={setProposedAmount}
                     />
@@ -500,6 +511,8 @@ export const ConstitutionModal: React.FC<ConstitutionModalProps> = ({
                     <TextInput
                       style={[styles.textInput, { color: colors.textPrimary, borderColor: colors.border, backgroundColor: colors.surface }]}
                       value={impulseReason}
+                      placeholder="Reason for trade"
+                      placeholderTextColor={colors.textMuted}
                       onChangeText={setImpulseReason}
                     />
                   </View>
@@ -775,5 +788,21 @@ const styles = StyleSheet.create({
   resetCoolingText: {
     fontSize: 11,
     fontWeight: "600",
+  },
+  emptyCard: {
+    padding: 24,
+    borderRadius: 12,
+    borderWidth: 1,
+    alignItems: "center",
+    gap: 8,
+  },
+  emptyTitle: {
+    fontSize: 15,
+    fontWeight: "700",
+  },
+  emptySub: {
+    fontSize: 12,
+    textAlign: "center",
+    lineHeight: 18,
   },
 });

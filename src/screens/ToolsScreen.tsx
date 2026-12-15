@@ -1,6 +1,7 @@
 import React from "react";
-import { Pressable, Text, TextInput, View } from "react-native";
+import { Platform, Pressable, Text, TextInput, View } from "react-native";
 import { AppTheme } from "../theme";
+import { numericValue } from "../services/wealthHelpers";
 import {
   CalculatorTab,
   CALCULATOR_TABS,
@@ -90,7 +91,7 @@ export interface ToolsScreenProps {
   // Goal Center
   goalDraft: GoalDraft;
   updateGoalDraft: (key: keyof GoalDraft, val: any) => void;
-  saveGoalFromDraft: () => void;
+  saveGoalFromDraft: (overrideDraft?: Partial<GoalDraft>) => void;
   goalCenterStats: {
     totalTarget: number;
     totalCurrent: number;
@@ -181,10 +182,27 @@ export const ToolsScreen: React.FC<ToolsScreenProps> = React.memo(({
 }) => {
   const [showMonteCarlo, setShowMonteCarlo] = React.useState(false);
   const [monteCarloConfig, setMonteCarloConfig] = React.useState({
-    target: 100000000,
+    target: 0,
     years: 15,
-    monthlySip: 100000,
+    monthlySip: 0,
   });
+
+  React.useEffect(() => {
+    if (Platform.OS !== "web" || typeof window === "undefined") return;
+    if (!showMonteCarlo) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setShowMonteCarlo(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [showMonteCarlo]);
+
+  const hasCashFlowInput = Boolean(cashFlowAmount.trim() || cashFlowRate.trim());
+  const hasSipInput = Boolean(sipAmount.trim() || sipRate.trim());
+  const hasGoalPlannerInput = Boolean(goalTargetAmount.trim() || goalExpectedReturn.trim());
+  const hasRetirementInput = Boolean(retirementMonthlyExpense.trim());
 
   return (
     <>
@@ -201,6 +219,8 @@ export const ToolsScreen: React.FC<ToolsScreenProps> = React.memo(({
                 return (
                   <Pressable
                     key={tab}
+                    accessibilityRole="tab"
+                    accessibilityState={{ selected: active }}
                     style={[styles.optionChip, active ? styles.optionChipActive : null]}
                     onPress={() => setActiveCalculator(tab)}
                   >
@@ -219,7 +239,7 @@ export const ToolsScreen: React.FC<ToolsScreenProps> = React.memo(({
 
             {/* Cash Flow */}
             {activeCalculator === "Cash Flow" ? (
-              <>
+              <View key="calculator-cash-flow">
                 <Text style={styles.sectionLabel}>Cash flow calculator</Text>
                 <TextInput
                   value={cashFlowAmount}
@@ -332,18 +352,22 @@ export const ToolsScreen: React.FC<ToolsScreenProps> = React.memo(({
                   </View>
                 ) : (
                   <View style={styles.emptyState}>
-                    <Text style={styles.emptyTitle}>Calculator ready</Text>
+                    <Text style={styles.emptyTitle}>
+                      {hasCashFlowInput ? "Enter positive values" : "Calculator ready"}
+                    </Text>
                     <Text style={styles.emptyText}>
-                      Add amount, rate, and duration to see the interest calculation here.
+                      {hasCashFlowInput
+                        ? "Amount, annual rate, and duration must all be greater than zero."
+                        : "Add amount, rate, and duration to see the interest calculation here."}
                     </Text>
                   </View>
                 )}
-              </>
+              </View>
             ) : null}
 
             {/* SIP */}
             {activeCalculator === "SIP" ? (
-              <>
+              <View key="calculator-sip">
                 <Text style={styles.sectionLabel}>SIP calculator</Text>
                 <TextInput
                   value={sipAmount}
@@ -421,18 +445,22 @@ export const ToolsScreen: React.FC<ToolsScreenProps> = React.memo(({
                   </View>
                 ) : (
                   <View style={styles.emptyState}>
-                    <Text style={styles.emptyTitle}>SIP calculator ready</Text>
+                    <Text style={styles.emptyTitle}>
+                      {hasSipInput ? "Enter positive values" : "SIP calculator ready"}
+                    </Text>
                     <Text style={styles.emptyText}>
-                      Add SIP amount, expected rate, and duration to see the projection here.
+                      {hasSipInput
+                        ? "SIP installment, expected annual return, and duration must all be greater than zero."
+                        : "Add SIP amount, expected rate, and duration to see the projection here."}
                     </Text>
                   </View>
                 )}
-              </>
+              </View>
             ) : null}
 
             {/* Goal Planner */}
             {activeCalculator === "Goal Planner" ? (
-              <>
+              <View key="calculator-goal-planner">
                 <Text style={styles.sectionLabel}>Goal planner</Text>
                 <TextInput
                   value={goalTargetAmount}
@@ -485,9 +513,9 @@ export const ToolsScreen: React.FC<ToolsScreenProps> = React.memo(({
                         style={[styles.goldButton, { flex: 1 }]}
                         onPress={() => {
                           setMonteCarloConfig({
-                            target: Number(goalTargetAmount) || 100000000,
-                            years: Number(goalYears) || 15,
-                            monthlySip: goalPlannerResults.requiredMonthlySip || 50000,
+                            target: numericValue(goalTargetAmount),
+                            years: numericValue(goalYears) || 15,
+                            monthlySip: goalPlannerResults.requiredMonthlySip,
                           });
                           setShowMonteCarlo(true);
                         }}
@@ -498,12 +526,13 @@ export const ToolsScreen: React.FC<ToolsScreenProps> = React.memo(({
                       <Pressable
                         style={[styles.primaryButton, { flex: 1, paddingVertical: 10 }]}
                         onPress={() => {
-                          updateGoalDraft("title", "Planned Wealth Target");
-                          updateGoalDraft("goalType", "Wealth");
-                          updateGoalDraft("targetAmount", goalTargetAmount);
-                          updateGoalDraft("monthlyContribution", String(Math.round(goalPlannerResults.requiredMonthlySip)));
-                          updateGoalDraft("targetYear", String(new Date().getFullYear() + (Number(goalYears) || 5)));
-                          saveGoalFromDraft();
+                          saveGoalFromDraft({
+                            title: "Planned Wealth Target",
+                            goalType: "Wealth",
+                            targetAmount: String(numericValue(goalTargetAmount)),
+                            monthlyContribution: String(Math.round(goalPlannerResults.requiredMonthlySip)),
+                            targetYear: String(new Date().getFullYear() + (numericValue(goalYears) || 5)),
+                          });
                           setActiveCalculator("Goal Planner");
                         }}
                       >
@@ -513,18 +542,22 @@ export const ToolsScreen: React.FC<ToolsScreenProps> = React.memo(({
                   </>
                 ) : (
                   <View style={styles.emptyState}>
-                    <Text style={styles.emptyTitle}>Goal planner ready</Text>
+                    <Text style={styles.emptyTitle}>
+                      {hasGoalPlannerInput ? "Enter positive values" : "Goal planner ready"}
+                    </Text>
                     <Text style={styles.emptyText}>
-                      Add target amount, return, and years to calculate the required SIP.
+                      {hasGoalPlannerInput
+                        ? "Target amount, expected return, and years must all be greater than zero."
+                        : "Add target amount, return, and years to calculate the required SIP."}
                     </Text>
                   </View>
                 )}
-              </>
+              </View>
             ) : null}
 
             {/* Retirement */}
             {activeCalculator === "Retirement" ? (
-              <>
+              <View key="calculator-retirement">
                 <Text style={styles.sectionLabel}>Retirement planner</Text>
                 <TextInput
                   value={retirementMonthlyExpense}
@@ -593,9 +626,9 @@ export const ToolsScreen: React.FC<ToolsScreenProps> = React.memo(({
                         style={[styles.goldButton, { flex: 1 }]}
                         onPress={() => {
                           setMonteCarloConfig({
-                            target: retirementResults.targetCorpus || 100000000,
-                            years: Number(retirementYearsToRetire) || 15,
-                            monthlySip: retirementResults.requiredMonthlySip || 50000,
+                            target: retirementResults.targetCorpus,
+                            years: numericValue(retirementYearsToRetire) || 15,
+                            monthlySip: retirementResults.requiredMonthlySip,
                           });
                           setShowMonteCarlo(true);
                         }}
@@ -606,12 +639,13 @@ export const ToolsScreen: React.FC<ToolsScreenProps> = React.memo(({
                       <Pressable
                         style={[styles.primaryButton, { flex: 1, paddingVertical: 10 }]}
                         onPress={() => {
-                          updateGoalDraft("title", "Retirement Corpus Target");
-                          updateGoalDraft("goalType", "Retirement");
-                          updateGoalDraft("targetAmount", String(Math.round(retirementResults.targetCorpus)));
-                          updateGoalDraft("monthlyContribution", String(Math.round(retirementResults.requiredMonthlySip)));
-                          updateGoalDraft("targetYear", String(new Date().getFullYear() + (Number(retirementYearsToRetire) || 15)));
-                          saveGoalFromDraft();
+                          saveGoalFromDraft({
+                            title: "Retirement Corpus Target",
+                            goalType: "Retirement",
+                            targetAmount: String(Math.round(retirementResults.targetCorpus)),
+                            monthlyContribution: String(Math.round(retirementResults.requiredMonthlySip)),
+                            targetYear: String(new Date().getFullYear() + (numericValue(retirementYearsToRetire) || 15)),
+                          });
                         }}
                       >
                         <Text style={styles.primaryButtonText}>➕ Save to Goal Tracker</Text>
@@ -620,13 +654,17 @@ export const ToolsScreen: React.FC<ToolsScreenProps> = React.memo(({
                   </>
                 ) : (
                   <View style={styles.emptyState}>
-                    <Text style={styles.emptyTitle}>Retirement planner ready</Text>
+                    <Text style={styles.emptyTitle}>
+                      {hasRetirementInput ? "Enter positive values" : "Retirement planner ready"}
+                    </Text>
                     <Text style={styles.emptyText}>
-                      Add expense, inflation, returns, and timeline to estimate retirement corpus.
+                      {hasRetirementInput
+                        ? "Expense, inflation, expected return, and timeline years must be greater than zero."
+                        : "Add expense, inflation, returns, and timeline to estimate retirement corpus."}
                     </Text>
                   </View>
                 )}
-              </>
+              </View>
             ) : null}
           </View>
         </View>
@@ -753,7 +791,7 @@ export const ToolsScreen: React.FC<ToolsScreenProps> = React.memo(({
                 );
               })}
             </View>
-            <Pressable style={styles.goldButton} onPress={saveGoalFromDraft}>
+            <Pressable accessibilityRole="button" style={styles.goldButton} onPress={() => saveGoalFromDraft()}>
               <Text style={styles.goldButtonText}>Save Goal</Text>
             </Pressable>
           </View>
@@ -844,6 +882,7 @@ export const ToolsScreen: React.FC<ToolsScreenProps> = React.memo(({
         visible={showMonteCarlo}
         onClose={() => setShowMonteCarlo(false)}
         theme={theme}
+        initialCapital={0}
         targetCorpus={monteCarloConfig.target}
         years={monteCarloConfig.years}
         monthlyContribution={monteCarloConfig.monthlySip}

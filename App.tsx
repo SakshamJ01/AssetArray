@@ -140,7 +140,13 @@ import { LiveMarketTicker } from "./src/components/LiveMarketTicker";
 import { GlobalStatusBar } from "./src/components/GlobalStatusBar";
 import { ScreenTransition } from "./src/components/ScreenTransition";
 import { dataQualityEngine, DataQualitySummary } from "./src/services/dataQuality";
-import { CurrencyCode, loadCurrencyPreference, saveCurrencyPreference } from "./src/services/currency";
+import { CurrencyCode, CURRENCY_REGISTRY, loadCurrencyPreference, saveCurrencyPreference } from "./src/services/currency";
+import {
+  calculateCashFlow,
+  calculateGoalPlanner,
+  calculateRetirement,
+  calculateSip,
+} from "./src/services/calculators";
 import { VISIBLE_TABS, MOBILE_TABS } from "./src/navigation/tabs";
 import {
   Channel,
@@ -325,6 +331,38 @@ function isValidBackendEndpoint(value: string) {
   }
 }
 
+const VALID_APP_TABS: readonly AppTab[] = [
+  "Dashboard",
+  "Clients",
+  "Portfolios",
+  "Tools",
+  "Workspace",
+  "Settings",
+  "AI Research",
+];
+
+function parseTabFromLocation(): AppTab {
+  if (Platform.OS !== "web" || typeof window === "undefined") return "Dashboard";
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const raw = params.get("tab");
+    if (!raw) return "Dashboard";
+    const normalized = raw.trim().toLowerCase();
+    const matched = VALID_APP_TABS.find(
+      (tab) => tab.toLowerCase() === normalized || tab.toLowerCase().replace(/\s+/g, "-") === normalized
+    );
+    return matched ?? "Dashboard";
+  } catch {
+    return "Dashboard";
+  }
+}
+
+function escapeCsvCell(value: unknown): string {
+  const raw = String(value ?? "");
+  const neutralized = /^(?:[\s\t\r\n]*[=+\-@]|[\t\r\n])/.test(raw) ? `'${raw}` : raw;
+  return `"${neutralized.replace(/"/g, '""')}"`;
+}
+
 function AppContent() {
   const systemColorScheme = useColorScheme();
   const { width: windowWidth } = useWindowDimensions();
@@ -493,8 +531,15 @@ function AppContent() {
   const [retirementYearsAfterRetire, setRetirementYearsAfterRetire] =
     useState("25");
   const [marketResearchNotes, setMarketResearchNotes] = useState("");
-  const [activeTab, setActiveTab] = useState<AppTab>("Dashboard");
+  const [activeTab, setActiveTab] = useState<AppTab>(() => parseTabFromLocation());
   const [portfolioActiveModal, setPortfolioActiveModal] = useState<string | null>(null);
+  const [actionFeedback, setActionFeedback] = useState<{
+    tone: "info" | "success" | "error";
+    title: string;
+    message: string;
+  } | null>(null);
+  const skipNextUrlSync = useRef(false);
+  const hasSyncedInitialTab = useRef(false);
   const [goals, setGoals] = useState<Goal[]>([]);
   const [goalDraft, setGoalDraft] = useState<GoalDraft>(emptyGoalDraft);
   const [advisorMessages, setAdvisorMessages] = useState<AdvisorMessage[]>([]);
@@ -553,18 +598,78 @@ function AppContent() {
           setPendingConfirm(null);
           return;
         }
-        setIsEditorOpen(false);
+        closeEditor();
         setIsBroadcastModalOpen(false);
         setIsSyncModalOpen(false);
-        setIsPortfolioModalOpen(false);
+        closeHoldingModal();
         setIsDocumentVaultOpen(false);
         setAboutSheet(null);
+        setActionFeedback(null);
       }
     };
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, []);
+
+  useEffect(() => {
+    if (Platform.OS !== "web" || typeof window === "undefined") return;
+    const handlePopState = () => {
+      skipNextUrlSync.current = true;
+      setPortfolioActiveModal(null);
+      setActiveTab(parseTabFromLocation());
+      try {
+        const searchParams = new URLSearchParams(window.location.search);
+        let p = searchParams.get("portal") || searchParams.get("clientId");
+        if (!p && window.location.hash) {
+          const hashStr = window.location.hash.startsWith("#") ? window.location.hash.slice(1) : window.location.hash;
+          const hashParams = new URLSearchParams(hashStr.includes("?") ? hashStr.split("?")[1] : hashStr);
+          p = hashParams.get("portal") || hashParams.get("clientId");
+        }
+        if (!p && window.location.pathname.includes("/portal/")) {
+          const match = window.location.pathname.match(/\/portal\/(?:investor-)?([a-zA-Z0-9_-]+)/);
+          if (match) p = match[1];
+        }
+        setPortalClientId(p);
+      } catch {
+        // Ignore malformed URL on popstate
+      }
+    };
+    window.addEventListener("popstate", handlePopState);
+    return () => window.removeEventListener("popstate", handlePopState);
+  }, []);
+
+  useEffect(() => {
+    if (activeTab !== "Portfolios" && portfolioActiveModal !== null) {
+      setPortfolioActiveModal(null);
+    }
+  }, [activeTab, portfolioActiveModal]);
+
+  useEffect(() => {
+    if (Platform.OS !== "web" || typeof window === "undefined" || !window.history) return;
+    if (portalClientId) return;
+    if (skipNextUrlSync.current) {
+      skipNextUrlSync.current = false;
+      return;
+    }
+    try {
+      const url = new URL(window.location.href);
+      const currentParam = url.searchParams.get("tab");
+      if (!hasSyncedInitialTab.current) {
+        hasSyncedInitialTab.current = true;
+        if (!currentParam && activeTab === "Dashboard") return;
+        if (currentParam === activeTab) return;
+        url.searchParams.set("tab", activeTab);
+        window.history.replaceState({}, "", url.pathname + url.search + url.hash);
+        return;
+      }
+      if (currentParam === activeTab) return;
+      url.searchParams.set("tab", activeTab);
+      window.history.pushState({ tab: activeTab }, "", url.pathname + url.search + url.hash);
+    } catch {
+      // Ignore history API errors
+    }
+  }, [activeTab, portalClientId]);
 
   async function loadAccountCache(scope: string) {
     const generation = accountGeneration.current;
@@ -638,6 +743,21 @@ function AppContent() {
     setClientAiRecommendation(null);
     setAdvisorMessageDraft(emptyAdvisorMessageDraft);
     setVaultDocumentDraft(emptyVaultDocumentDraft);
+    setIsEditorOpen(false);
+    setDraft(emptyDraft);
+    setIsSyncModalOpen(false);
+    setAboutSheet(null);
+    setIsPortfolioModalOpen(false);
+    setHoldingDraft(emptyHoldingDraft);
+    setEditingHoldingId(null);
+    setIsBroadcastModalOpen(false);
+    setIsAiCopilotOpen(false);
+    setIsDocumentVaultOpen(false);
+    setIsOnboardingWizardOpen(false);
+    setIsQuickStatementImportOpen(false);
+    setIsPaywallVisible(false);
+    setPortfolioActiveModal(null);
+    setActionFeedback(null);
     setCacheScope(OFFLINE_CACHE_SCOPE);
   }
 
@@ -1042,188 +1162,62 @@ function AppContent() {
     };
   }, [clients]);
 
-  const cashFlowResults = useMemo(() => {
-    const principal = numericValue(cashFlowAmount);
-    const annualRate = numericValue(cashFlowRate);
-    const years = numericValue(cashFlowYears);
+  const cashFlowResults = useMemo(
+    () =>
+      calculateCashFlow({
+        principal: numericValue(cashFlowAmount),
+        annualRate: numericValue(cashFlowRate),
+        years: numericValue(cashFlowYears),
+        frequency: cashFlowFrequency,
+        mode: cashFlowMode,
+      }),
+    [
+      cashFlowAmount,
+      cashFlowFrequency,
+      cashFlowMode,
+      cashFlowRate,
+      cashFlowYears,
+    ]
+  );
 
-    if (!principal || !annualRate || !years) {
-      return {
-        ready: false,
-        payoutPerPeriod: 0,
-        totalInterest: 0,
-        maturityValue: 0,
-        annualInterest: 0,
-        periods: 0,
-      };
-    }
+  const sipResults = useMemo(
+    () =>
+      calculateSip({
+        installment: numericValue(sipAmount),
+        annualRate: numericValue(sipRate),
+        years: numericValue(sipYears),
+        frequency: sipFrequency,
+      }),
+    [sipAmount, sipFrequency, sipRate, sipYears]
+  );
 
-    const periodsPerYear =
-      cashFlowFrequency === "Monthly"
-        ? 12
-        : cashFlowFrequency === "Quarterly"
-        ? 4
-        : 1;
-    const periods = periodsPerYear * years;
-    const annualInterest = principal * (annualRate / 100);
+  const goalPlannerResults = useMemo(
+    () =>
+      calculateGoalPlanner({
+        targetAmount: numericValue(goalTargetAmount),
+        expectedReturn: numericValue(goalExpectedReturn),
+        years: numericValue(goalYears),
+      }),
+    [goalExpectedReturn, goalTargetAmount, goalYears]
+  );
 
-    if (cashFlowMode === "Payout") {
-      const payoutPerPeriod = annualInterest / periodsPerYear;
-      const totalInterest = annualInterest * years;
-      return {
-        ready: true,
-        payoutPerPeriod,
-        totalInterest,
-        maturityValue: principal,
-        annualInterest,
-        periods,
-      };
-    }
-
-    const periodRate = annualRate / 100 / periodsPerYear;
-    const maturityValue = principal * Math.pow(1 + periodRate, periods);
-    const totalInterest = maturityValue - principal;
-    const payoutPerPeriod = totalInterest / periods;
-
-    return {
-      ready: true,
-      payoutPerPeriod,
-      totalInterest,
-      maturityValue,
-      annualInterest,
-      periods,
-    };
-  }, [
-    cashFlowAmount,
-    cashFlowFrequency,
-    cashFlowMode,
-    cashFlowRate,
-    cashFlowYears,
-  ]);
-
-  const sipResults = useMemo(() => {
-    const installment = numericValue(sipAmount);
-    const annualRate = numericValue(sipRate);
-    const years = numericValue(sipYears);
-
-    if (!installment || !annualRate || !years) {
-      return {
-        ready: false,
-        totalInvested: 0,
-        estimatedReturns: 0,
-        maturityValue: 0,
-        installments: 0,
-      };
-    }
-
-    const periodsPerYear = sipFrequency === "Monthly" ? 12 : 4;
-    const installments = periodsPerYear * years;
-    const ratePerPeriod = annualRate / 100 / periodsPerYear;
-    const totalInvested = installment * installments;
-
-    const maturityValue =
-      ratePerPeriod === 0
-        ? totalInvested
-        : installment *
-          (((Math.pow(1 + ratePerPeriod, installments) - 1) / ratePerPeriod) *
-            (1 + ratePerPeriod));
-
-    const estimatedReturns = maturityValue - totalInvested;
-
-    return {
-      ready: true,
-      totalInvested,
-      estimatedReturns,
-      maturityValue,
-      installments,
-    };
-  }, [sipAmount, sipFrequency, sipRate, sipYears]);
-
-  const goalPlannerResults = useMemo(() => {
-    const targetAmount = numericValue(goalTargetAmount);
-    const annualRate = numericValue(goalExpectedReturn);
-    const years = numericValue(goalYears);
-
-    if (!targetAmount || !annualRate || !years) {
-      return {
-        ready: false,
-        requiredMonthlySip: 0,
-        totalInvested: 0,
-        estimatedGrowth: 0,
-      };
-    }
-
-    const periods = years * 12;
-    const monthlyRate = annualRate / 100 / 12;
-    const requiredMonthlySip =
-      monthlyRate === 0
-        ? targetAmount / periods
-        : targetAmount /
-          (((Math.pow(1 + monthlyRate, periods) - 1) / monthlyRate) *
-            (1 + monthlyRate));
-    const totalInvested = requiredMonthlySip * periods;
-
-    return {
-      ready: true,
-      requiredMonthlySip,
-      totalInvested,
-      estimatedGrowth: targetAmount - totalInvested,
-    };
-  }, [goalExpectedReturn, goalTargetAmount, goalYears]);
-
-  const retirementResults = useMemo(() => {
-    const monthlyExpense = numericValue(retirementMonthlyExpense);
-    const inflation = numericValue(retirementInflation);
-    const returnRate = numericValue(retirementReturn);
-    const yearsToRetire = numericValue(retirementYearsToRetire);
-    const retirementYears = numericValue(retirementYearsAfterRetire);
-
-    if (
-      !monthlyExpense ||
-      !inflation ||
-      !returnRate ||
-      !yearsToRetire ||
-      !retirementYears
-    ) {
-      return {
-        ready: false,
-        futureMonthlyExpense: 0,
-        targetCorpus: 0,
-        requiredMonthlySip: 0,
-      };
-    }
-
-    const futureMonthlyExpense =
-      monthlyExpense * Math.pow(1 + inflation / 100, yearsToRetire);
-    const annualExpenseAtRetirement = futureMonthlyExpense * 12;
-    const realReturn = (1 + returnRate / 100) / (1 + inflation / 100) - 1;
-    const targetCorpus =
-      realReturn > 0
-        ? annualExpenseAtRetirement *
-          ((1 - Math.pow(1 + realReturn, -retirementYears)) / realReturn)
-        : annualExpenseAtRetirement * retirementYears;
-    const monthlyRate = returnRate / 100 / 12;
-    const periods = yearsToRetire * 12;
-    const requiredMonthlySip =
-      monthlyRate === 0
-        ? targetCorpus / periods
-        : targetCorpus /
-          (((Math.pow(1 + monthlyRate, periods) - 1) / monthlyRate) *
-            (1 + monthlyRate));
-
-    return {
-      ready: true,
-      futureMonthlyExpense,
-      targetCorpus,
-      requiredMonthlySip,
-    };
-  }, [
-    retirementInflation,
-    retirementMonthlyExpense,
-    retirementReturn,
-    retirementYearsAfterRetire,
-    retirementYearsToRetire,
-  ]);
+  const retirementResults = useMemo(
+    () =>
+      calculateRetirement({
+        monthlyExpense: numericValue(retirementMonthlyExpense),
+        inflation: numericValue(retirementInflation),
+        returnRate: numericValue(retirementReturn),
+        yearsToRetire: numericValue(retirementYearsToRetire),
+        retirementYears: numericValue(retirementYearsAfterRetire),
+      }),
+    [
+      retirementInflation,
+      retirementMonthlyExpense,
+      retirementReturn,
+      retirementYearsAfterRetire,
+      retirementYearsToRetire,
+    ]
+  );
 
   const activeResearchSummary = useMemo(
     () =>
@@ -1323,17 +1317,25 @@ function AppContent() {
     };
   }, [connectedAccounts]);
 
+  const formatCurrency = useCallback(
+    (raw: string) => currencyDisplay(raw, activeCurrency),
+    [activeCurrency]
+  );
+
+  const marketStatus: "LIVE" | "REFERENCE" = finnhubConfigured ? "LIVE" : "REFERENCE";
+
   const dashboardStats = useMemo(
     () => [
       {
         label: "Portfolio Summary",
-        value: currencyDisplay(`${unifiedPortfolioAnalytics.totalCurrent}`),
+        value: currencyDisplay(`${unifiedPortfolioAnalytics.totalCurrent}`, activeCurrency),
       },
       { label: "Client Count", value: `${clients.length}` },
       { label: "Due Today", value: `${dueClients.length}` },
       { label: "High Priority", value: `${highPriorityClients.length}` },
     ],
     [
+      activeCurrency,
       clients.length,
       dueClients.length,
       highPriorityClients.length,
@@ -1375,7 +1377,7 @@ function AppContent() {
       },
       {
         label: "Gain / Loss",
-        value: currencyDisplay(`${unifiedPortfolioAnalytics.totalGainLoss}`),
+        value: currencyDisplay(`${unifiedPortfolioAnalytics.totalGainLoss}`, activeCurrency),
       },
       {
         label: "Top Performer",
@@ -1387,6 +1389,7 @@ function AppContent() {
       },
     ];
   }, [
+    activeCurrency,
     categorySummary,
     unifiedPortfolioAnalytics.holdings.length,
     unifiedPortfolioAnalytics.topPerformers,
@@ -1520,9 +1523,8 @@ function AppContent() {
     if (isPinLocked(attemptKey)) {
       const waitSec = Math.max(1, Math.ceil(pinLockDelayMs(attemptKey) / 1000));
       const msg = `Desk is temporarily locked due to repeated incorrect PIN attempts. Please wait ${waitSec} second${waitSec === 1 ? "" : "s"}.`;
-      if (Platform.OS === "web") {
-        window.alert(msg);
-      } else {
+      setDeskPinError(msg);
+      if (Platform.OS !== "web") {
         Alert.alert("Desk Locked", msg);
       }
       return;
@@ -1538,17 +1540,15 @@ function AppContent() {
     if (lockedUntil > Date.now()) {
       const waitSec = Math.max(1, Math.ceil((lockedUntil - Date.now()) / 1000));
       const msg = `Incorrect PIN. Desk is locked for ${waitSec} seconds due to repeated failed attempts.`;
-      if (Platform.OS === "web") {
-        window.alert(msg);
-      } else {
+      setDeskPinError(msg);
+      if (Platform.OS !== "web") {
         Alert.alert("Desk Locked", msg);
       }
     } else {
       const remaining = 5 - (count % 5);
       const msg = `Incorrect PIN. ${remaining} attempt${remaining === 1 ? "" : "s"} remaining before lockout.`;
-      if (Platform.OS === "web") {
-        window.alert(msg);
-      } else {
+      setDeskPinError(msg);
+      if (Platform.OS !== "web") {
         Alert.alert("Access Denied", msg);
       }
     }
@@ -1572,11 +1572,11 @@ function AppContent() {
 
   function exportAllClientsCsv() {
     if (!clients || clients.length === 0) {
-      if (Platform.OS === "web") {
-        window.alert("No client records available to export.");
-      } else {
-        Alert.alert("No Clients", "No client records available to export.");
-      }
+      setActionFeedback({
+        tone: "info",
+        title: "No client records",
+        message: "No client records available to export.",
+      });
       return;
     }
 
@@ -1593,23 +1593,23 @@ function AppContent() {
       "Preferred Channel",
       "Reminder Date",
       "Priority",
-    ];
+    ].map(escapeCsvCell);
 
     const rows = clients.map((c) => {
       const totalVal = (c.portfolio || []).reduce((sum: number, h) => sum + (parseFloat(h.currentValue) || 0), 0);
       return [
-        `"${c.id}"`,
-        `"${c.name}"`,
-        `"${c.category}"`,
-        `"${c.riskProfile}"`,
-        totalVal,
-        `"${c.allocation || ""}"`,
-        `"${c.city || ""}"`,
-        `"${c.phone || ""}"`,
-        `"${c.email || ""}"`,
-        `"${c.preferredChannel || "Email"}"`,
-        `"${c.reminderDate || ""}"`,
-        `"${c.priority || "Normal"}"`,
+        escapeCsvCell(c.id),
+        escapeCsvCell(c.name),
+        escapeCsvCell(c.category),
+        escapeCsvCell(c.riskProfile),
+        escapeCsvCell(totalVal),
+        escapeCsvCell(c.allocation || ""),
+        escapeCsvCell(c.city || ""),
+        escapeCsvCell(c.phone || ""),
+        escapeCsvCell(c.email || ""),
+        escapeCsvCell(c.preferredChannel || "Email"),
+        escapeCsvCell(c.reminderDate || ""),
+        escapeCsvCell(c.priority || "Normal"),
       ].join(",");
     });
 
@@ -1625,6 +1625,17 @@ function AppContent() {
       link.click();
       document.body.removeChild(link);
       URL.revokeObjectURL(url);
+      setActionFeedback({
+        tone: "success",
+        title: "CSV export ready",
+        message: `Exported ${clients.length} client record${clients.length === 1 ? "" : "s"} with formula-injection protection.`,
+      });
+    } else {
+      setActionFeedback({
+        tone: "info",
+        title: "CSV prepared",
+        message: "Browser download is only available on web.",
+      });
     }
   }
 
@@ -2106,14 +2117,20 @@ function AppContent() {
         const price = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(quote.price);
         return [`${quote.symbol}: ${price} USD · ${new Date(quote.lastUpdated).toLocaleString()}`];
       });
-      const message = rows.join("\n") + "\n\nStored portfolio values were not changed.";
-      if (Platform.OS === "web") window.alert(message);
-      else Alert.alert("USD market quotes", message);
+      const message = `${rows.join(" · ")} — Stored portfolio values were not changed.`;
+      setActionFeedback({
+        tone: "info",
+        title: "USD reference quotes",
+        message,
+      });
     } catch (error) {
       if (generation !== accountGeneration.current) return;
       const message = error instanceof Error ? error.message : "Unable to fetch market quotes.";
-      if (Platform.OS === "web") window.alert(message);
-      else Alert.alert("Market quotes unavailable", message);
+      setActionFeedback({
+        tone: "error",
+        title: "Market quotes unavailable",
+        message,
+      });
     } finally {
       setIsMarketRefreshing(false);
     }
@@ -2147,20 +2164,30 @@ function AppContent() {
     setGoalDraft((current) => ({ ...current, [key]: value }));
   }
 
-  function saveGoalFromDraft() {
-    if (!goalDraft.title.trim() || !goalDraft.targetAmount.trim()) {
-      Alert.alert("Goal missing", "Please enter at least a goal title and target amount.");
+  function saveGoalFromDraft(overrideDraft?: Partial<GoalDraft>) {
+    const resolvedDraft: GoalDraft = overrideDraft ? { ...goalDraft, ...overrideDraft } : goalDraft;
+    if (!resolvedDraft.title.trim() || !resolvedDraft.targetAmount.trim()) {
+      setActionFeedback({
+        tone: "error",
+        title: "Goal details missing",
+        message: "Please enter at least a goal title and target amount.",
+      });
       return;
     }
 
     setGoals((current) => [
       {
         id: `${Date.now()}`,
-        ...goalDraft,
+        ...resolvedDraft,
       },
       ...current,
     ]);
     setGoalDraft(emptyGoalDraft);
+    setActionFeedback({
+      tone: "success",
+      title: "Goal saved",
+      message: `Added "${resolvedDraft.title.trim()}" to the Goal Center.`,
+    });
   }
 
   function updateAdvisorMessageDraft<K extends keyof AdvisorMessageDraft>(
@@ -2658,6 +2685,21 @@ function AppContent() {
     setPinInput("");
     setPinSetup("");
     setIsUnlocked(false);
+    setIsEditorOpen(false);
+    setDraft(emptyDraft);
+    setIsSyncModalOpen(false);
+    setAboutSheet(null);
+    setIsPortfolioModalOpen(false);
+    setHoldingDraft(emptyHoldingDraft);
+    setEditingHoldingId(null);
+    setIsBroadcastModalOpen(false);
+    setIsAiCopilotOpen(false);
+    setIsDocumentVaultOpen(false);
+    setIsOnboardingWizardOpen(false);
+    setIsQuickStatementImportOpen(false);
+    setIsPaywallVisible(false);
+    setPortfolioActiveModal(null);
+    setActionFeedback(null);
     setDarkModeEnabled(systemColorScheme === "dark");
     setHapticsEnabledState(true);
     setHapticsEnabled(true);
@@ -2727,7 +2769,7 @@ function AppContent() {
             {/* Compliance & Security Pills */}
             <View style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "center", gap: 6 }}>
               <View style={{ backgroundColor: "rgba(255,255,255,0.05)", paddingHorizontal: 8, paddingVertical: 3, borderRadius: 4, borderWidth: 1, borderColor: "rgba(255,255,255,0.08)" }}>
-                <Text style={{ color: "#94A3B8", fontSize: 10, fontWeight: "600" }}>🔒 256-Bit TLS</Text>
+                <Text style={{ color: "#94A3B8", fontSize: 10, fontWeight: "600" }}>🔒 HTTPS Transport</Text>
               </View>
               <View style={{ backgroundColor: "rgba(255,255,255,0.05)", paddingHorizontal: 8, paddingVertical: 3, borderRadius: 4, borderWidth: 1, borderColor: "rgba(255,255,255,0.08)" }}>
                 <Text style={{ color: "#94A3B8", fontSize: 10, fontWeight: "600" }}>🛡️ DPDP Aligned</Text>
@@ -3120,7 +3162,7 @@ function AppContent() {
         dueClientsCount={dueClients.length}
         isPro={isPro}
         syncStatus={syncState}
-        marketStatus="REFERENCE"
+        marketStatus={marketStatus}
         dataQualityPct={dataQualityReport?.overallScore ?? 0}
         dataQualityTier={dataQualityReport?.overallTier ?? "MISSING"}
         activeCurrency={activeCurrency}
@@ -3147,9 +3189,87 @@ function AppContent() {
         insetsBottom={insets.bottom}
         contentBottomPadding={contentBottomPadding}
       >
+        {activeCurrency !== "INR" ? (
+          <View
+            accessibilityLiveRegion="polite"
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 8,
+              paddingHorizontal: 12,
+              paddingVertical: 6,
+              marginHorizontal: 12,
+              marginTop: 8,
+              borderRadius: 6,
+              backgroundColor: "rgba(224, 168, 76, 0.12)",
+              borderWidth: 1,
+              borderColor: "rgba(224, 168, 76, 0.35)",
+            }}
+          >
+            <Text style={{ color: theme.colors.textPrimary, fontSize: 11, fontWeight: "600", flex: 1 }}>
+              Indicative static FX ({CURRENCY_REGISTRY[activeCurrency].code}) — display values converted using reference rates; underlying stored records remain in INR.
+            </Text>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Reset display currency to INR"
+              onPress={() => {
+                setActiveCurrency("INR");
+                void saveCurrencyPreference("INR");
+              }}
+              style={{ paddingHorizontal: 8, paddingVertical: 4, borderRadius: 4, backgroundColor: theme.colors.surfaceStrong }}
+            >
+              <Text style={{ color: theme.colors.brand, fontSize: 11, fontWeight: "700" }}>Reset INR</Text>
+            </Pressable>
+          </View>
+        ) : null}
+        {actionFeedback ? (
+          <View
+            accessibilityRole="alert"
+            accessibilityLiveRegion="polite"
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 8,
+              paddingHorizontal: 12,
+              paddingVertical: 8,
+              marginHorizontal: 12,
+              marginTop: 8,
+              borderRadius: 6,
+              backgroundColor:
+                actionFeedback.tone === "error"
+                  ? "rgba(239, 68, 68, 0.14)"
+                  : actionFeedback.tone === "success"
+                  ? "rgba(16, 185, 129, 0.14)"
+                  : "rgba(56, 189, 248, 0.12)",
+              borderWidth: 1,
+              borderColor:
+                actionFeedback.tone === "error"
+                  ? "rgba(239, 68, 68, 0.4)"
+                  : actionFeedback.tone === "success"
+                  ? "rgba(16, 185, 129, 0.4)"
+                  : "rgba(56, 189, 248, 0.35)",
+            }}
+          >
+            <Text style={{ color: theme.colors.textPrimary, fontSize: 12, flex: 1 }}>
+              <Text style={{ fontWeight: "800" }}>{actionFeedback.title}: </Text>
+              {actionFeedback.message}
+            </Text>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Dismiss notification"
+              onPress={() => setActionFeedback(null)}
+              hitSlop={8}
+            >
+              <Ionicons name="close" size={16} color={theme.colors.textSecondary} />
+            </Pressable>
+          </View>
+        ) : null}
             {activeTab === "Dashboard" ? (
         <AdvisorCommandCenter
           key={cacheScope}
+          scope={cacheScope}
           clients={clients}
           goals={goals}
           theme={theme}
@@ -3343,8 +3463,8 @@ function AppContent() {
               taxReporting={taxReporting}
               isMarketRefreshing={isMarketRefreshing}
               refreshLiveMarketPrices={refreshLiveMarketPrices}
-              marketStatus="OFFLINE"
-              currencyDisplay={currencyDisplay}
+              marketStatus={marketStatus}
+              currencyDisplay={formatCurrency}
               activeModal={portfolioActiveModal}
               onCloseActiveModal={() => setPortfolioActiveModal(null)}
               isDesktop={isDesktop}
@@ -3353,7 +3473,7 @@ function AppContent() {
             <PortfolioManagerSection
               selectedClient={selectedClient}
               portfolioStats={portfolioStats}
-              currencyDisplay={currencyDisplay}
+              currencyDisplay={formatCurrency}
               openAddHoldingModal={openAddHoldingModal}
               openEditHoldingModal={openEditHoldingModal}
               deleteHolding={deleteHolding}
@@ -3397,7 +3517,7 @@ function AppContent() {
             saveAdvisorMessageDraftAction={saveAdvisorMessageDraftAction}
             aggregationSnapshot={aggregationSnapshot}
             connectedAccounts={connectedAccounts}
-            currencyDisplay={currencyDisplay}
+            currencyDisplay={formatCurrency}
             styles={styles}
           />
         ) : null}
@@ -3454,15 +3574,17 @@ function AppContent() {
             saveVaultDocumentDraftAction={saveVaultDocumentDraftAction}
             onOpenDocumentVault={() => setIsDocumentVaultOpen(true)}
             vaultDocuments={vaultDocuments}
-            currencyDisplay={currencyDisplay}
+            currencyDisplay={formatCurrency}
             styles={styles}
           />
         ) : null}
 
         {activeTab === "Clients" ? (
           <ClientsScreen
+            key={cacheScope}
             theme={theme}
             isDesktop={isDesktop}
+            activeCurrency={activeCurrency}
             searchQuery={searchQuery}
             setSearchQuery={setSearchQuery}
             categoryFilter={categoryFilter}
@@ -3519,6 +3641,8 @@ function AppContent() {
 
         {activeTab === "Settings" ? (
           <SettingsScreen
+            scope={cacheScope}
+            biometricAvailable={biometricAvailable}
             googleLinked={authSession?.user.googleLinked}
             linkGoogle={authSession ? linkDeskGoogle : undefined}
             theme={theme}

@@ -1,6 +1,7 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import {
   Modal,
+  Platform,
   View,
   Text,
   StyleSheet,
@@ -10,7 +11,6 @@ import {
   Alert,
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
-import AsyncStorage from "@react-native-async-storage/async-storage";
 import { Client } from "../../types/wealth";
 import { ShadowWealthService } from "../../services/intelligence/shadowWealthService";
 import {
@@ -18,6 +18,8 @@ import {
   RealEstateProperty,
   PrivateDebtNote,
 } from "../../types/intelligence";
+import { OFFLINE_CACHE_SCOPE, scopedCacheKey } from "../../services/accountCache";
+import { readWorkspaceRecords, writeWorkspaceValue } from "../../services/protectedWorkspace";
 
 interface ShadowWealthModalProps {
   visible: boolean;
@@ -26,6 +28,7 @@ interface ShadowWealthModalProps {
   clients?: Client[];
   selectedClientId?: string;
   onSelectClient?: (clientId: string) => void;
+  scope?: string;
   isDark: boolean;
   colors: any;
 }
@@ -37,9 +40,11 @@ export const ShadowWealthModal: React.FC<ShadowWealthModalProps> = ({
   clients,
   selectedClientId,
   onSelectClient,
+  scope,
   isDark,
   colors,
 }) => {
+  const effectiveScope = scope?.trim() || OFFLINE_CACHE_SCOPE;
   const [currentClientId, setCurrentClientId] = useState<string>(
     selectedClientId || client?.id || (clients && clients[0]?.id) || "default_cli"
   );
@@ -49,130 +54,98 @@ export const ShadowWealthModal: React.FC<ShadowWealthModalProps> = ({
       setCurrentClientId(selectedClientId);
     } else if (client?.id) {
       setCurrentClientId(client.id);
+    } else if (clients && clients[0]?.id) {
+      setCurrentClientId(clients[0].id);
     }
-  }, [selectedClientId, client?.id]);
+  }, [selectedClientId, client?.id, clients]);
+
+  useEffect(() => {
+    if (!visible) return;
+    if (Platform.OS !== "web" || typeof window === "undefined" || typeof window.addEventListener !== "function") {
+      return;
+    }
+    const handleKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !event.defaultPrevented) {
+        event.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", handleKey);
+    return () => window.removeEventListener("keydown", handleKey);
+  }, [visible, onClose]);
 
   const [activeTab, setActiveTab] = useState<"gold" | "realestate" | "debt">("gold");
   const [showAddForm, setShowAddForm] = useState<boolean>(false);
 
-  const initialGold: PhysicalGoldHolding[] = [
-    {
-      id: "g_1",
-      itemType: "Bar",
-      purity: "24K",
-      grossWeightGrams: 100,
-      netWeightGrams: 100,
-      purchaseDate: "2023-11-15",
-      purchaseCostPerGram: 6150,
-      currentSpotRatePerGram: 7250,
-      lockerLocation: "HDFC Safe Deposit Vault #204, Mumbai",
-      certificateRef: "MMTC-PAMP-9999",
-    },
-    {
-      id: "g_2",
-      itemType: "Coin",
-      purity: "22K",
-      grossWeightGrams: 50,
-      netWeightGrams: 50,
-      purchaseDate: "2024-04-10",
-      purchaseCostPerGram: 5800,
-      currentSpotRatePerGram: 7250,
-      lockerLocation: "ICICI Bank Locker #110, Delhi",
-    },
-  ];
+  const [goldHoldings, setGoldHoldings] = useState<PhysicalGoldHolding[]>([]);
+  const [properties, setProperties] = useState<RealEstateProperty[]>([]);
+  const [privateNotes, setPrivateNotes] = useState<PrivateDebtNote[]>([]);
 
-  const initialProperties: RealEstateProperty[] = [
-    {
-      id: "p_1",
-      propertyType: "Commercial",
-      address: "14th Floor, Maker Maxity, BKC",
-      city: "Mumbai",
-      carpetAreaSqFt: 2200,
-      circleRatePerSqFt: 42000,
-      estimatedMarketValue: 145000000,
-      annualRentalYield: 6.8,
-      propertyTaxDueDate: "2026-12-31",
-      deedDocumentRef: "DEED-MAH-2021-9921",
-    },
-    {
-      id: "p_2",
-      propertyType: "Residential",
-      address: "Villa 18, Palm Meadows, Whitefield",
-      city: "Bengaluru",
-      carpetAreaSqFt: 4500,
-      circleRatePerSqFt: 18000,
-      estimatedMarketValue: 85000000,
-      annualRentalYield: 3.2,
-      propertyTaxDueDate: "2026-10-31",
-      deedDocumentRef: "DEED-BLR-2019-3310",
-    },
-  ];
-
-  const initialDebt: PrivateDebtNote[] = [
-    {
-      id: "d_1",
-      borrowerName: "Apex Logistics Infrastructure LLP",
-      borrowerContact: "+91 98110 55432",
-      principalAmount: 5000000,
-      annualInterestRate: 14.5,
-      interestType: "Simple",
-      issueDate: "2024-01-15",
-      maturityDate: "2026-01-15",
-      collateralDetails: "First charge on 2 Commercial Trucks",
-      accruedInterest: 725000,
-      totalReceivable: 5725000,
-    },
-  ];
-
-  const [goldHoldings, setGoldHoldings] = useState<PhysicalGoldHolding[]>(initialGold);
-  const [properties, setProperties] = useState<RealEstateProperty[]>(initialProperties);
-  const [privateNotes, setPrivateNotes] = useState<PrivateDebtNote[]>(initialDebt);
-
-  // Form input state
-  const [formGoldWeight, setFormGoldWeight] = useState("50");
+  // Form input state (empty defaults — never prefilled with synthetic data)
+  const [formGoldWeight, setFormGoldWeight] = useState("");
   const [formGoldPurity, setFormGoldPurity] = useState<"24K" | "22K" | "18K">("24K");
-  const [formGoldLocker, setFormGoldLocker] = useState("Bank Vault #301");
-  const [formPropAddress, setFormPropAddress] = useState("Plot 42, Sector 15");
-  const [formPropValue, setFormPropValue] = useState("50000000");
-  const [formDebtBorrower, setFormDebtBorrower] = useState("Sunrise Trading Co.");
-  const [formDebtPrincipal, setFormDebtPrincipal] = useState("2000000");
+  const [formGoldLocker, setFormGoldLocker] = useState("");
+  const [formPropAddress, setFormPropAddress] = useState("");
+  const [formPropValue, setFormPropValue] = useState("");
+  const [formDebtBorrower, setFormDebtBorrower] = useState("");
+  const [formDebtPrincipal, setFormDebtPrincipal] = useState("");
 
-  // Load persisted assets for client
+  const goldStorageKey = scopedCacheKey(`shadow_gold_${currentClientId}`, effectiveScope);
+  const propStorageKey = scopedCacheKey(`shadow_properties_${currentClientId}`, effectiveScope);
+  const debtStorageKey = scopedCacheKey(`shadow_debt_${currentClientId}`, effectiveScope);
+
+  // Clear and reload scoped protected assets whenever client or scope changes
   useEffect(() => {
+    let cancelled = false;
+    setGoldHoldings([]);
+    setProperties([]);
+    setPrivateNotes([]);
+    setShowAddForm(false);
+
     const loadShadowWealth = async () => {
       try {
-        const stored = await AsyncStorage.getItem(`ASSETARRAY_SHADOW_${currentClientId}`);
-        if (stored) {
-          const parsed = JSON.parse(stored);
-          if (parsed.gold) setGoldHoldings(parsed.gold);
-          if (parsed.properties) setProperties(parsed.properties);
-          if (parsed.notes) setPrivateNotes(parsed.notes);
-        } else {
-          setGoldHoldings(initialGold);
-          setProperties(initialProperties);
-          setPrivateNotes(initialDebt);
-        }
+        const [loadedGold, loadedProps, loadedNotes] = await Promise.all([
+          readWorkspaceRecords<PhysicalGoldHolding>(goldStorageKey),
+          readWorkspaceRecords<RealEstateProperty>(propStorageKey),
+          readWorkspaceRecords<PrivateDebtNote>(debtStorageKey),
+        ]);
+        if (cancelled) return;
+        setGoldHoldings(loadedGold);
+        setProperties(loadedProps);
+        setPrivateNotes(loadedNotes);
       } catch (err) {
-        console.warn("Failed to load shadow wealth", err);
+        if (!cancelled) {
+          console.warn("Failed to load shadow wealth", err);
+          setGoldHoldings([]);
+          setProperties([]);
+          setPrivateNotes([]);
+        }
       }
     };
-    loadShadowWealth();
-  }, [currentClientId]);
+    void loadShadowWealth();
+    return () => {
+      cancelled = true;
+    };
+  }, [goldStorageKey, propStorageKey, debtStorageKey]);
 
-  const saveShadowWealth = async (
-    gold = goldHoldings,
-    props = properties,
-    notes = privateNotes
-  ) => {
-    try {
-      await AsyncStorage.setItem(
-        `ASSETARRAY_SHADOW_${currentClientId}`,
-        JSON.stringify({ gold, properties: props, notes })
-      );
-    } catch (err) {
-      console.warn("Failed to save shadow wealth", err);
-    }
-  };
+  const saveShadowWealth = useCallback(
+    async (
+      gold = goldHoldings,
+      props = properties,
+      notes = privateNotes
+    ) => {
+      try {
+        await Promise.all([
+          writeWorkspaceValue(goldStorageKey, JSON.stringify(gold)),
+          writeWorkspaceValue(propStorageKey, JSON.stringify(props)),
+          writeWorkspaceValue(debtStorageKey, JSON.stringify(notes)),
+        ]);
+      } catch (err) {
+        console.warn("Failed to save shadow wealth", err);
+      }
+    },
+    [goldStorageKey, propStorageKey, debtStorageKey, goldHoldings, properties, privateNotes]
+  );
 
   const handleAddGold = () => {
     const weight = parseFloat(formGoldWeight) || 0;
@@ -186,56 +159,64 @@ export const ShadowWealthModal: React.FC<ShadowWealthModalProps> = ({
       purchaseDate: new Date().toISOString().split("T")[0],
       purchaseCostPerGram: 7000,
       currentSpotRatePerGram: 7250,
-      lockerLocation: formGoldLocker,
+      lockerLocation: formGoldLocker.trim() || "Unspecified Locker",
     };
     const next = [...goldHoldings, newGold];
     setGoldHoldings(next);
-    saveShadowWealth(next, properties, privateNotes);
+    void saveShadowWealth(next, properties, privateNotes);
+    setFormGoldWeight("");
+    setFormGoldLocker("");
     setShowAddForm(false);
     Alert.alert("✓ Asset Registered", `Added ${weight}g ${formGoldPurity} gold to vault ledger.`);
   };
 
   const handleAddProperty = () => {
     const val = parseFloat(formPropValue) || 0;
-    if (val <= 0) return;
+    const address = formPropAddress.trim();
+    if (val <= 0 || !address) return;
     const newProp: RealEstateProperty = {
       id: `p_${Date.now()}`,
       propertyType: "Residential",
-      address: formPropAddress,
-      city: "Mumbai",
-      carpetAreaSqFt: 1500,
-      circleRatePerSqFt: 25000,
+      address,
+      city: "Unspecified",
+      carpetAreaSqFt: 0,
+      circleRatePerSqFt: 0,
       estimatedMarketValue: val,
-      annualRentalYield: 4.0,
-      propertyTaxDueDate: "2026-12-31",
+      annualRentalYield: 0,
+      propertyTaxDueDate: "",
     };
     const next = [...properties, newProp];
     setProperties(next);
-    saveShadowWealth(goldHoldings, next, privateNotes);
+    void saveShadowWealth(goldHoldings, next, privateNotes);
+    setFormPropAddress("");
+    setFormPropValue("");
     setShowAddForm(false);
-    Alert.alert("✓ Property Deed Registered", `Logged deed for ${formPropAddress} (Est: ₹${(val / 10000000).toFixed(2)} Cr).`);
+    Alert.alert("✓ Property Deed Registered", `Logged deed for ${address} (Est: ₹${(val / 10000000).toFixed(2)} Cr).`);
   };
 
   const handleAddDebtNote = () => {
     const principal = parseFloat(formDebtPrincipal) || 0;
-    if (principal <= 0) return;
+    const borrower = formDebtBorrower.trim();
+    if (principal <= 0 || !borrower) return;
     const newNote: PrivateDebtNote = {
       id: `d_${Date.now()}`,
-      borrowerName: formDebtBorrower,
-      borrowerContact: "+91 99000 11223",
+      borrowerName: borrower,
+      borrowerContact: "",
       principalAmount: principal,
-      annualInterestRate: 12.0,
+      annualInterestRate: 0,
       interestType: "Simple",
       issueDate: new Date().toISOString().split("T")[0],
-      maturityDate: "2027-03-31",
+      maturityDate: "",
       accruedInterest: 0,
       totalReceivable: principal,
     };
     const next = [...privateNotes, newNote];
     setPrivateNotes(next);
-    saveShadowWealth(goldHoldings, properties, next);
+    void saveShadowWealth(goldHoldings, properties, next);
+    setFormDebtBorrower("");
+    setFormDebtPrincipal("");
     setShowAddForm(false);
-    Alert.alert("✓ Private Debt Registered", `Promissory note for ₹${(principal / 100000).toFixed(2)}L to ${formDebtBorrower} logged.`);
+    Alert.alert("✓ Private Debt Registered", `Promissory note for ₹${(principal / 100000).toFixed(2)}L to ${borrower} logged.`);
   };
 
   const summary = ShadowWealthService.computeShadowSummary({
@@ -247,7 +228,11 @@ export const ShadowWealthModal: React.FC<ShadowWealthModalProps> = ({
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
       <View style={[styles.modalOverlay, { backgroundColor: colors.overlay }]}>
-        <View style={[styles.modalContainer, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+        <View
+          accessibilityViewIsModal={true}
+          accessibilityLabel="Shadow Wealth and Physical Assets"
+          style={[styles.modalContainer, { backgroundColor: colors.surface, borderColor: colors.border }]}
+        >
           {/* Header */}
           <View style={[styles.header, { borderBottomColor: colors.border }]}>
             <View style={styles.headerLeft}>
@@ -263,7 +248,12 @@ export const ShadowWealthModal: React.FC<ShadowWealthModalProps> = ({
                 </Text>
               </View>
             </View>
-            <TouchableOpacity onPress={onClose} style={styles.closeBtn}>
+            <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel="Close Shadow Wealth modal"
+              onPress={onClose}
+              style={styles.closeBtn}
+            >
               <Ionicons name="close" size={22} color={colors.textMuted} />
             </TouchableOpacity>
           </View>
@@ -433,6 +423,8 @@ export const ShadowWealthModal: React.FC<ShadowWealthModalProps> = ({
                         <TextInput
                           style={[styles.textInput, { color: colors.textPrimary, borderColor: colors.border, backgroundColor: colors.surface }]}
                           value={formGoldWeight}
+                          placeholder="e.g. 50"
+                          placeholderTextColor={colors.textMuted}
                           keyboardType="numeric"
                           onChangeText={setFormGoldWeight}
                         />
@@ -442,6 +434,8 @@ export const ShadowWealthModal: React.FC<ShadowWealthModalProps> = ({
                         <TextInput
                           style={[styles.textInput, { color: colors.textPrimary, borderColor: colors.border, backgroundColor: colors.surface }]}
                           value={formGoldPurity}
+                          placeholder="24K / 22K / 18K"
+                          placeholderTextColor={colors.textMuted}
                           onChangeText={(v: any) => setFormGoldPurity(v)}
                         />
                       </View>
@@ -451,6 +445,8 @@ export const ShadowWealthModal: React.FC<ShadowWealthModalProps> = ({
                       <TextInput
                         style={[styles.textInput, { color: colors.textPrimary, borderColor: colors.border, backgroundColor: colors.surface }]}
                         value={formGoldLocker}
+                        placeholder="Bank vault or locker location"
+                        placeholderTextColor={colors.textMuted}
                         onChangeText={setFormGoldLocker}
                       />
                     </View>
@@ -471,6 +467,8 @@ export const ShadowWealthModal: React.FC<ShadowWealthModalProps> = ({
                       <TextInput
                         style={[styles.textInput, { color: colors.textPrimary, borderColor: colors.border, backgroundColor: colors.surface }]}
                         value={formPropAddress}
+                        placeholder="Enter property address or unit"
+                        placeholderTextColor={colors.textMuted}
                         onChangeText={setFormPropAddress}
                       />
                     </View>
@@ -479,6 +477,8 @@ export const ShadowWealthModal: React.FC<ShadowWealthModalProps> = ({
                       <TextInput
                         style={[styles.textInput, { color: colors.textPrimary, borderColor: colors.border, backgroundColor: colors.surface }]}
                         value={formPropValue}
+                        placeholder="e.g. 25000000"
+                        placeholderTextColor={colors.textMuted}
                         keyboardType="numeric"
                         onChangeText={setFormPropValue}
                       />
@@ -500,6 +500,8 @@ export const ShadowWealthModal: React.FC<ShadowWealthModalProps> = ({
                       <TextInput
                         style={[styles.textInput, { color: colors.textPrimary, borderColor: colors.border, backgroundColor: colors.surface }]}
                         value={formDebtBorrower}
+                        placeholder="Enter borrower name or entity"
+                        placeholderTextColor={colors.textMuted}
                         onChangeText={setFormDebtBorrower}
                       />
                     </View>
@@ -508,6 +510,8 @@ export const ShadowWealthModal: React.FC<ShadowWealthModalProps> = ({
                       <TextInput
                         style={[styles.textInput, { color: colors.textPrimary, borderColor: colors.border, backgroundColor: colors.surface }]}
                         value={formDebtPrincipal}
+                        placeholder="e.g. 1000000"
+                        placeholderTextColor={colors.textMuted}
                         keyboardType="numeric"
                         onChangeText={setFormDebtPrincipal}
                       />
@@ -525,6 +529,16 @@ export const ShadowWealthModal: React.FC<ShadowWealthModalProps> = ({
 
             {/* List items */}
             {activeTab === "gold" ? (
+              goldHoldings.length === 0 ? (
+                <View style={[styles.emptyCard, { backgroundColor: colors.surfaceMuted, borderColor: colors.border }]}>
+                  <Text style={[styles.emptyTitle, { color: colors.textPrimary }]}>
+                    No shadow assets recorded
+                  </Text>
+                  <Text style={[styles.emptySub, { color: colors.textMuted }]}>
+                    No physical gold bullion or jewelry entries recorded for this client. Use + Add Asset to log a holding.
+                  </Text>
+                </View>
+              ) : (
               <>
                 {goldHoldings.map((g) => {
                   const purityFactor = g.purity === "24K" ? 1 : g.purity === "22K" ? 22 / 24 : 18 / 24;
@@ -552,7 +566,18 @@ export const ShadowWealthModal: React.FC<ShadowWealthModalProps> = ({
                   );
                 })}
               </>
+              )
             ) : activeTab === "realestate" ? (
+              properties.length === 0 ? (
+                <View style={[styles.emptyCard, { backgroundColor: colors.surfaceMuted, borderColor: colors.border }]}>
+                  <Text style={[styles.emptyTitle, { color: colors.textPrimary }]}>
+                    No shadow assets recorded
+                  </Text>
+                  <Text style={[styles.emptySub, { color: colors.textMuted }]}>
+                    No real estate property deeds recorded for this client. Use + Add Asset to log a property.
+                  </Text>
+                </View>
+              ) : (
               <>
                 {properties.map((p) => (
                   <View
@@ -568,14 +593,24 @@ export const ShadowWealthModal: React.FC<ShadowWealthModalProps> = ({
                       </Text>
                     </View>
                     <Text style={[styles.itemSub, { color: colors.textSecondary }]}>
-                      {p.address}, {p.city} ({p.carpetAreaSqFt} sq.ft)
+                      {p.address}{p.city ? `, ${p.city}` : ""}{p.carpetAreaSqFt > 0 ? ` (${p.carpetAreaSqFt} sq.ft)` : ""}
                     </Text>
                     <Text style={[styles.itemMeta, { color: colors.textMuted }]}>
-                      Rental Yield: {p.annualRentalYield}% p.a. • Deed Ref: {p.deedDocumentRef || "Verified"}
+                      Rental Yield: {p.annualRentalYield}% p.a. • Deed Ref: {p.deedDocumentRef || "Recorded"}
                     </Text>
                   </View>
                 ))}
               </>
+              )
+            ) : privateNotes.length === 0 ? (
+              <View style={[styles.emptyCard, { backgroundColor: colors.surfaceMuted, borderColor: colors.border }]}>
+                <Text style={[styles.emptyTitle, { color: colors.textPrimary }]}>
+                  No shadow assets recorded
+                </Text>
+                <Text style={[styles.emptySub, { color: colors.textMuted }]}>
+                  No private debt agreements or promissory notes recorded for this client. Use + Add Asset to log one.
+                </Text>
+              </View>
             ) : (
               <>
                 {privateNotes.map((d) => {
@@ -597,7 +632,7 @@ export const ShadowWealthModal: React.FC<ShadowWealthModalProps> = ({
                         Principal: ₹{(d.principalAmount / 100000).toFixed(1)}L @ {d.annualInterestRate}% p.a. ({d.interestType})
                       </Text>
                       <Text style={[styles.itemMeta, { color: colors.textMuted }]}>
-                        Accrued Interest: ₹{accrued.toLocaleString("en-IN")} • Maturity: {d.maturityDate}
+                        Accrued Interest: ₹{accrued.toLocaleString("en-IN")} • Maturity: {d.maturityDate || "Not set"}
                       </Text>
                     </View>
                   );
@@ -816,5 +851,21 @@ const styles = StyleSheet.create({
   itemMeta: {
     fontSize: 11,
     marginTop: 2,
+  },
+  emptyCard: {
+    padding: 20,
+    borderRadius: 12,
+    borderWidth: 1,
+    alignItems: "center",
+    gap: 6,
+  },
+  emptyTitle: {
+    fontSize: 14,
+    fontWeight: "700",
+  },
+  emptySub: {
+    fontSize: 12,
+    textAlign: "center",
+    lineHeight: 18,
   },
 });

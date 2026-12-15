@@ -64,6 +64,17 @@ function StatementImportContent({ onClose, theme, clientId, gateway }: Statement
     return () => { active = false; };
   }, [gateway, clientId]);
 
+  useEffect(() => {
+    if (Platform.OS !== "web" || typeof window === "undefined") return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !busy) {
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [busy, onClose]);
+
   async function run(action: () => Promise<void>) {
     if (inFlight.current) return;
     inFlight.current = true;
@@ -116,10 +127,10 @@ function StatementImportContent({ onClose, theme, clientId, gateway }: Statement
   return (
     <Modal visible transparent animationType="fade" onRequestClose={() => { if (!busy) onClose(); }}>
       <View style={styles.backdrop}>
-        <View style={[styles.dialog, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
+        <View accessibilityViewIsModal style={[styles.dialog, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
           <View style={styles.row}>
             <Text accessibilityRole="header" style={[styles.heading, text]}>Import statement</Text>
-            {action("Close", onClose)}
+            {action("Close", onClose, busy)}
           </View>
           <ScrollView contentContainerStyle={styles.content}>
             <Text style={secondary}>Import holdings into a server portfolio. Review any position changes before committing.</Text>

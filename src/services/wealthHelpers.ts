@@ -6,6 +6,7 @@ import {
   PortfolioHolding,
 } from "../types/wealth";
 import { normalizeFixedIncomeTerms, readFixedIncomeTerms } from "../../backend/portfolios/fixedIncomeTerms";
+import { convertCurrency, CurrencyCode, CURRENCY_REGISTRY } from "./currency";
 
 export function todayISO() {
   return new Date().toISOString().slice(0, 10);
@@ -47,13 +48,24 @@ export function numericValue(raw: string) {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
-export function currencyDisplay(raw: string) {
+export function currencyDisplay(raw: string, currencyCode: CurrencyCode = "INR"): string {
   const value = numericValue(raw);
-  return value.toLocaleString("en-IN", {
-    style: "currency",
-    currency: "INR",
-    maximumFractionDigits: 0,
+  if (currencyCode === "INR" || !(currencyCode in CURRENCY_REGISTRY)) {
+    return value.toLocaleString("en-IN", {
+      style: "currency",
+      currency: "INR",
+      maximumFractionDigits: 0,
+    });
+  }
+  const converted = convertCurrency(value, "INR", currencyCode);
+  const config = CURRENCY_REGISTRY[currencyCode];
+  const absConverted = Math.abs(converted);
+  const maxDigits = absConverted > 0 && absConverted < 100 ? 2 : 0;
+  const formattedAbs = absConverted.toLocaleString("en-US", {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: maxDigits,
   });
+  return `${converted < 0 ? "-" : ""}${config.symbol}${formattedAbs}`;
 }
 
 export function compactText(text: string, fallback: string) {
@@ -92,7 +104,7 @@ export function resolveBroadcastContact(client: Client, channel: BroadcastChanne
   return client.phone.trim() || client.email.trim();
 }
 
-export function clientInsightList(client: Client): string[] {
+export function clientInsightList(client: Client, currencyCode: CurrencyCode = "INR"): string[] {
   const insights: string[] = [];
   const holdingCount = client.portfolio.length;
   const totalCurrent = client.portfolio.reduce(
@@ -107,7 +119,7 @@ export function clientInsightList(client: Client): string[] {
     insights.push("Portfolio data missing. Add holdings to unlock portfolio review insights.");
   } else {
     insights.push(
-      `Current portfolio tracks ${holdingCount} holding${holdingCount === 1 ? "" : "s"} worth about ${currencyDisplay(`${totalCurrent}`)}.`
+      `Current portfolio tracks ${holdingCount} holding${holdingCount === 1 ? "" : "s"} worth about ${currencyDisplay(`${totalCurrent}`, currencyCode)}.`
     );
   }
   if (biggestHolding && totalCurrent > 0) {

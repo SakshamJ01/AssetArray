@@ -2,7 +2,7 @@ name: CI Pipeline
 
 on:
   push:
-    branches: [ main, 'codex/assetarray-repair' ]
+    branches: [ main, 'codex/assetarray-repair', 'codex/assetarray-repair-and-client-desk' ]
   pull_request:
     branches: [ main ]
 
@@ -23,12 +23,17 @@ jobs:
           cache-dependency-path: |
             package-lock.json
             backend/package-lock.json
+            client-desk/package-lock.json
 
       - name: Install Frontend Dependencies
         run: npm ci
 
       - name: Install Backend Dependencies
         working-directory: ./backend
+        run: npm ci
+
+      - name: Install Client Desk Dependencies
+        working-directory: ./client-desk
         run: npm ci
 
       - name: TypeScript Typecheck
@@ -73,8 +78,27 @@ jobs:
         working-directory: ./backend
         run: npm run check
 
+      - name: Client Desk TypeScript Typecheck
+        id: client_desk_typecheck
+        working-directory: ./client-desk
+        run: npm run typecheck
+
+      - name: Client Desk Vitest Suite
+        id: client_desk_tests
+        working-directory: ./client-desk
+        run: npm test -- --run
+
+      - name: Client Desk Production Build + Manifest + Secret Scan
+        id: client_desk_build
+        working-directory: ./client-desk
+        run: npm run build
+
       - name: Start Isolated MongoDB Replica Set
         run: docker run --detach --name assetarray-ci-mongo --publish 127.0.0.1:27017:27017 mongo:8.0 --replSet assetarray-ci
+
+      - name: Verify Client Desk CRM MongoDB Replica-Set Smoke
+        id: crm_mongo_smoke
+        run: node scripts/smoke-crm-mongo.js
 
       - name: Verify Release Revision, Durable Writes, and Database Recovery
         id: release_smoke
@@ -96,6 +120,13 @@ jobs:
         with:
           name: assetarray-release-manifest
           path: dist/release.json
+          if-no-files-found: error
+
+      - name: Upload Client Desk Release Manifest
+        uses: actions/upload-artifact@v4
+        with:
+          name: client-desk-release-manifest
+          path: client-desk/dist/release.json
           if-no-files-found: error
 
       - name: Upload Isolated CI Evidence

@@ -1,0 +1,19 @@
+{
+  "name": "AssetArray Client Desk",
+  "short_name": "Client Desk",
+  "description": "Standalone mobile-first CRM and daily follow-up workspace for financial advisers.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#f6f7f5",
+  "theme_color": "#14532d",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

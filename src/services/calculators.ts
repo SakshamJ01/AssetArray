@@ -26,7 +26,14 @@ export function calculateCashFlow({
   frequency,
   mode,
 }: CashFlowInput): CashFlowResult {
-  if (!principal || !annualRate || !years || principal <= 0 || annualRate <= 0 || years <= 0) {
+  if (
+    !Number.isFinite(principal) ||
+    !Number.isFinite(annualRate) ||
+    !Number.isFinite(years) ||
+    principal <= 0 ||
+    annualRate <= 0 ||
+    years <= 0
+  ) {
     return {
       ready: false,
       payoutPerPeriod: 0,
@@ -59,6 +66,21 @@ export function calculateCashFlow({
   const totalInterest = maturityValue - principal;
   const payoutPerPeriod = totalInterest / periods;
 
+  if (
+    !Number.isFinite(maturityValue) ||
+    !Number.isFinite(totalInterest) ||
+    !Number.isFinite(payoutPerPeriod)
+  ) {
+    return {
+      ready: false,
+      payoutPerPeriod: 0,
+      totalInterest: 0,
+      maturityValue: 0,
+      annualInterest: 0,
+      periods: 0,
+    };
+  }
+
   return {
     ready: true,
     payoutPerPeriod,
@@ -90,7 +112,14 @@ export function calculateSip({
   years,
   frequency,
 }: SipInput): SipResult {
-  if (!installment || !annualRate || !years || installment <= 0 || annualRate <= 0 || years <= 0) {
+  if (
+    !Number.isFinite(installment) ||
+    !Number.isFinite(annualRate) ||
+    !Number.isFinite(years) ||
+    installment <= 0 ||
+    annualRate <= 0 ||
+    years <= 0
+  ) {
     return {
       ready: false,
       totalInvested: 0,
@@ -112,6 +141,16 @@ export function calculateSip({
         (((Math.pow(1 + ratePerPeriod, installments) - 1) / ratePerPeriod) * (1 + ratePerPeriod));
 
   const estimatedReturns = maturityValue - totalInvested;
+
+  if (!Number.isFinite(maturityValue) || !Number.isFinite(estimatedReturns)) {
+    return {
+      ready: false,
+      totalInvested: 0,
+      estimatedReturns: 0,
+      maturityValue: 0,
+      installments: 0,
+    };
+  }
 
   return {
     ready: true,
@@ -140,7 +179,14 @@ export function calculateGoalPlanner({
   expectedReturn,
   years,
 }: GoalPlannerInput): GoalPlannerResult {
-  if (!targetAmount || !expectedReturn || !years || targetAmount <= 0 || expectedReturn <= 0 || years <= 0) {
+  if (
+    !Number.isFinite(targetAmount) ||
+    !Number.isFinite(expectedReturn) ||
+    !Number.isFinite(years) ||
+    targetAmount <= 0 ||
+    expectedReturn <= 0 ||
+    years <= 0
+  ) {
     return {
       ready: false,
       requiredMonthlySip: 0,
@@ -156,12 +202,26 @@ export function calculateGoalPlanner({
       ? targetAmount / periods
       : targetAmount / (((Math.pow(1 + monthlyRate, periods) - 1) / monthlyRate) * (1 + monthlyRate));
   const totalInvested = requiredMonthlySip * periods;
+  const estimatedGrowth = targetAmount - totalInvested;
+
+  if (
+    !Number.isFinite(requiredMonthlySip) ||
+    !Number.isFinite(totalInvested) ||
+    !Number.isFinite(estimatedGrowth)
+  ) {
+    return {
+      ready: false,
+      requiredMonthlySip: 0,
+      totalInvested: 0,
+      estimatedGrowth: 0,
+    };
+  }
 
   return {
     ready: true,
     requiredMonthlySip,
     totalInvested,
-    estimatedGrowth: targetAmount - totalInvested,
+    estimatedGrowth,
   };
 }
 
@@ -188,12 +248,14 @@ export function calculateRetirement({
   retirementYears,
 }: RetirementInput): RetirementResult {
   if (
-    !monthlyExpense ||
-    !inflation ||
-    !returnRate ||
-    !yearsToRetire ||
-    !retirementYears ||
+    !Number.isFinite(monthlyExpense) ||
+    !Number.isFinite(inflation) ||
+    !Number.isFinite(returnRate) ||
+    !Number.isFinite(yearsToRetire) ||
+    !Number.isFinite(retirementYears) ||
     monthlyExpense <= 0 ||
+    inflation <= 0 ||
+    returnRate <= 0 ||
     yearsToRetire <= 0 ||
     retirementYears <= 0
   ) {
@@ -218,6 +280,19 @@ export function calculateRetirement({
     monthlyRate === 0
       ? targetCorpus / periods
       : targetCorpus / (((Math.pow(1 + monthlyRate, periods) - 1) / monthlyRate) * (1 + monthlyRate));
+
+  if (
+    !Number.isFinite(futureMonthlyExpense) ||
+    !Number.isFinite(targetCorpus) ||
+    !Number.isFinite(requiredMonthlySip)
+  ) {
+    return {
+      ready: false,
+      futureMonthlyExpense: 0,
+      targetCorpus: 0,
+      requiredMonthlySip: 0,
+    };
+  }
 
   return {
     ready: true,

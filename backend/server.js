@@ -28,8 +28,8 @@ if (!securityConfig.isValid) {
 }
 const trustedProxyCidrs = parseTrustedProxyCidrs(process.env.TRUSTED_PROXY_CIDRS || "");
 if (trustedProxyCidrs.length) app.set("trust proxy", trustedProxyCidrs);
-const DEFAULT_PROD_CORS = "https://asset-array.web.app,https://asset-array.firebaseapp.com,https://assetarray.onrender.com";
-const DEFAULT_DEV_CORS = "https://asset-array.web.app,https://asset-array.firebaseapp.com,https://assetarray.onrender.com,http://localhost:8081,http://localhost:3000,http://localhost:4000";
+const DEFAULT_PROD_CORS = "https://asset-array.web.app,https://asset-array.firebaseapp.com,https://asset-array-client-desk.web.app,https://asset-array-client-desk.firebaseapp.com,https://assetarray.onrender.com";
+const DEFAULT_DEV_CORS = "https://asset-array.web.app,https://asset-array.firebaseapp.com,https://asset-array-client-desk.web.app,https://asset-array-client-desk.firebaseapp.com,https://assetarray.onrender.com,http://localhost:8081,http://localhost:3000,http://localhost:4000";
 
 let CORS_ORIGIN = process.env.CORS_ORIGIN;
 if (!CORS_ORIGIN || (IS_PRODUCTION && CORS_ORIGIN === "*")) {
